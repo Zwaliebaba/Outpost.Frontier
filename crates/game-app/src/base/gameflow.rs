@@ -450,9 +450,6 @@ fn run_hotspot_events(
     host: &mut dyn LocationHost,
 ) {
     for (character, event) in host.take_hotspot_events() {
-        if event == super::hotspot::HotspotEvent::Click {
-            host.base_walk_interaction(&*controller);
-        }
         with_nav_bar(controller, server, host, &mut |nav, ui, room, calls| {
             nav.character_hotspot_event(ui, &character, event, room, calls);
         });

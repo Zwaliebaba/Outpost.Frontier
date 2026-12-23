@@ -23,10 +23,12 @@
 //!
 //! The gate's glow rings start with its doors ([`crate::doors`]).
 //!
-//! The effects (the tunnel, the fades, the camera,
-//! the arrival caption), another ship's hand-over and removal, the
-//! targets' drop and the player's behaviour event are not here yet
-//! (D1425).
+//! - **The effects** ([`JumpFx`], made by [`crate::jump_effects`]): the
+//!   steps say when each starts and stops, and
+//!   [`Jumps::shake_amplitude`] how much the jump shakes the camera.
+//!
+//! Another ship's hand-over, the targets' drop and the player's behaviour
+//! event are not here yet (D1425).
 
 use std::collections::BTreeMap;
 
@@ -52,6 +54,9 @@ pub const TUNNEL_FADE_OUT_TIME: f32 = 1.5;
 pub const TUNNEL_FADE_IN_TIME: f32 = 1.5;
 /// The tunnel fades' colour, white.
 pub const TUNNEL_FADE_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// `kJumpShakeAmplitude`: the camera's shake while a ship jumps, radians.
+pub const SHAKE_AMPLITUDE: f32 = 0.015;
 
 /// One glow ring of a [`JumpEffectDesc`]: the three keys' values of one
 /// index.
@@ -82,6 +87,8 @@ pub struct JumpEffectDesc {
     pub jump_in_time: f32,
     /// `kill_time_before_done`.
     pub kill_time_before_done: f32,
+    /// `jump_tunnel_effect`'s id, 0 for none.
+    pub jump_tunnel_effect: u32,
     /// `jump_tunnel`'s id (the gate tunnel), 0 for none.
     pub jump_tunnel: u32,
     /// `jump_ambient`: each value truncated, its low byte kept.
@@ -100,11 +107,57 @@ impl Default for JumpEffectDesc {
             jump_in_tunnel_time: 0.0,
             jump_in_time: 0.0,
             kill_time_before_done: 0.0,
+            jump_tunnel_effect: 0,
             jump_tunnel: 0,
             jump_ambient: [0; 3],
             jump_background_color: [0; 3],
         }
     }
+}
+
+/// `[JumpShipEffect]` (`JumpShipEffectDesc`): the effects every jumping
+/// ship takes, by id, 0 for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JumpShipDesc {
+    /// `jump_out_effect`: as the ship enters the tunnel.
+    pub jump_out: u32,
+    /// `jump_in_effect`: as the player's ship jumps in.
+    pub jump_in: u32,
+    /// `jump_done_effect_player`: the player's jump is done.
+    pub done_player: u32,
+    /// `jump_done_effect_nonplayer`: another ship's is.
+    pub done_nonplayer: u32,
+}
+
+/// `JumpEffectIniLoad`'s `[JumpShipEffect]`: the last section, which
+/// starts empty; all empty without one (the reference's default).
+#[must_use]
+pub fn load_jump_ship_effect(source: &dyn DataSource, path: &[u8]) -> JumpShipDesc {
+    let mut desc = JumpShipDesc::default();
+    let Some(mut reader) = open_ini(source, path) else {
+        return desc;
+    };
+    while reader.read_header() {
+        if !reader.is_header(b"JumpShipEffect") {
+            continue;
+        }
+        desc = JumpShipDesc::default();
+        while reader.read_value() {
+            let to = if reader.is_value(b"jump_out_effect") {
+                &mut desc.jump_out
+            } else if reader.is_value(b"jump_in_effect") {
+                &mut desc.jump_in
+            } else if reader.is_value(b"jump_done_effect_player") {
+                &mut desc.done_player
+            } else if reader.is_value(b"jump_done_effect_nonplayer") {
+                &mut desc.done_nonplayer
+            } else {
+                continue;
+            };
+            *to = create_id(&reader.value_string());
+        }
+    }
+    desc
 }
 
 /// `JumpEffectIniLoad`: the `[JumpGateEffect]` sections in order (none
@@ -126,6 +179,7 @@ pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffect
             continue;
         }
         record.nickname = 0;
+        record.jump_tunnel_effect = 0;
         record.jump_tunnel = 0;
         for ring in &mut rings {
             ring.effect = 0;
@@ -166,6 +220,8 @@ pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffect
                 record.jump_in_time = f(&mut reader);
             } else if reader.is_value(b"kill_time_before_done") {
                 record.kill_time_before_done = f(&mut reader);
+            } else if reader.is_value(b"jump_tunnel_effect") {
+                record.jump_tunnel_effect = create_id(&reader.value_string());
             } else if reader.is_value(b"jump_tunnel") {
                 record.jump_tunnel = create_id(&reader.value_string());
             } else if reader.is_value(b"jump_ambient") || reader.is_value(b"jump_background_color")
@@ -205,6 +261,11 @@ pub struct ShipJump {
     pub jump_in_tunnel_time: f32,
     /// `JumpInTime`.
     pub jump_in_time: f32,
+    /// `KillTimeBeforeDone`: the tunnel's effect stops this long before the
+    /// jump in is over.
+    pub kill_time_before_done: f32,
+    /// `Field_0x6d`: the tunnel's effect was stopped.
+    pub tunnel_effect_stopped: bool,
     /// `Field_0xa4`: the gate's destination system.
     pub dest_system: u32,
     /// The exit pose (`JumpInPosition`, `JumpInOrientation`).
@@ -234,6 +295,8 @@ impl ShipJump {
             jump_out_tunnel_time: 5.0,
             jump_in_tunnel_time: 5.0,
             jump_in_time: 0.5,
+            kill_time_before_done: 0.5,
+            tunnel_effect_stopped: false,
             dest_system: 0,
             exit: Some(exit),
             jump_in_ordered: true,
@@ -267,6 +330,8 @@ impl ShipJump {
             jump_out_tunnel_time: 5.0,
             jump_in_tunnel_time: 5.0,
             jump_in_time: 0.0,
+            kill_time_before_done: 0.5,
+            tunnel_effect_stopped: false,
             dest_system,
             exit: None,
             jump_in_ordered: false,
@@ -285,8 +350,35 @@ impl ShipJump {
             jump.jump_out_tunnel_time = d.jump_out_tunnel_time;
             jump.jump_in_tunnel_time = d.jump_in_tunnel_time;
             jump.jump_in_time = d.jump_in_time;
+            jump.kill_time_before_done = d.kill_time_before_done;
         }
         jump
+    }
+
+    /// `FJumpShipEffect::ShakeAmplitude`: rising over the jump-out time
+    /// (at once without one), steady in the tunnel, falling over the
+    /// jump-in time, else 0.
+    #[must_use]
+    pub fn shake_amplitude(&self) -> f64 {
+        let (full, clock) = (f64::from(SHAKE_AMPLITUDE), f64::from(self.clock));
+        match self.state {
+            1 if self.jump_out_time > 0.0 => full / f64::from(self.jump_out_time) * clock,
+            1..=3 => full,
+            4 if self.jump_in_time > 0.0 => (1.0 - clock / f64::from(self.jump_in_time)) * full,
+            _ => 0.0,
+        }
+    }
+
+    /// The end of `FJumpShipEffect::Update` in the jump in: whether the
+    /// tunnel's effect stops now (once, when less than
+    /// [`Self::kill_time_before_done`] remains).
+    fn stops_tunnel_effect(&mut self) -> bool {
+        if self.state != 4 || self.tunnel_effect_stopped {
+            return false;
+        }
+        let left = f64::from(self.jump_in_time) - f64::from(self.kill_time_before_done);
+        self.tunnel_effect_stopped = left < f64::from(self.clock);
+        self.tunnel_effect_stopped
     }
 
     /// The jump part of the ship's update: the clock runs by `dt` (at most
@@ -320,9 +412,39 @@ impl ShipJump {
     }
 }
 
+/// What a jump asks of its effects (`FJumpShipEffect`'s four companions),
+/// each for the ship id `ship`; an effect id of 0 is an empty name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JumpFx {
+    /// `StartJumpOut`, the player's ship: the tunnel's effect in the gate's
+    /// jump-out frame.
+    Tunnel {
+        ship: u32,
+        effect: u32,
+        position: Vector,
+        orientation: Matrix,
+    },
+    /// `EnterTunnel`: the tunnel's effect goes onto the ship and
+    /// `jump_out_effect` starts there.
+    Enter { ship: u32, effect: u32 },
+    /// `StartJumpIn`, the player's ship: `jump_in_effect` on the ship.
+    JumpIn { ship: u32, effect: u32 },
+    /// `Update`: the tunnel's effect stops.
+    StopTunnel { ship: u32 },
+    /// `FinishJump`: the done effect on the ship, in its effect list.
+    Done { ship: u32, effect: u32 },
+    /// `~FJumpShipEffect`: every effect of the jump stops.
+    End { ship: u32 },
+}
+
 /// What a state change asks of the client.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JumpStep {
+    /// An effect of the jump starts or stops.
+    Effect(JumpFx),
+    /// `BeginJumpIn` on the player's ship: the active camera's cut flag
+    /// (`RaiseActiveSpaceCameraCut`).
+    CameraCut,
     /// State 3: the gate's destination is the pending jump system.
     PendingSystem(u32),
     /// State 4 on the player's ship: `CShip::jump_in` at the exit pose for
@@ -342,6 +464,9 @@ pub enum JumpStep {
     /// Leaving state 5 on the player's ship: its control exclusion is
     /// cleared.
     Ended { ship: ObjHandle },
+    /// States 1 and 4: the ship drops its target (`CShip::set_target` with
+    /// none).
+    DropTarget { ship: u32 },
     /// State 2: the ship's `Action_JumpOut` comes off its list
     /// ([`World::end_jump_out`]).
     EnterTunnel { ship: ObjHandle },
@@ -364,12 +489,15 @@ pub enum JumpStep {
 pub struct Jumps {
     /// The `[JumpGateEffect]` descriptors.
     pub descs: Vec<JumpEffectDesc>,
+    /// `G_JumpShipEffectDesc`: the ships' effects.
+    pub ship_desc: JumpShipDesc,
     /// The jumps, by ship id.
     pub ships: BTreeMap<u32, ShipJump>,
     /// `G_bJumpTunnelFadeOutPending`: the tunnel's fade to white has not
     /// started (set again when the tunnel ends).
     pub fade_out_pending: bool,
-    /// Steps a jump's start asked for, handed out by the next update.
+    /// Steps a jump's start or its jump-in order asked for, taken after the
+    /// delivery that brought it, at the latest by the next update.
     pub queued: Vec<JumpStep>,
     /// The gate tunnels (`G_GateTunnels`, loaded at the space entry).
     pub tunnels: Vec<crate::environment::gate_tunnel::GateTunnel>,
@@ -379,6 +507,7 @@ impl Default for Jumps {
     fn default() -> Self {
         Jumps {
             descs: Vec::new(),
+            ship_desc: JumpShipDesc::default(),
             ships: BTreeMap::new(),
             fade_out_pending: true,
             queued: Vec::new(),
@@ -395,7 +524,8 @@ impl Jumps {
     ///
     /// The player's jump hangs the descriptor's `jump_tunnel` in the gate's
     /// jump-out frame (`frame`, `FJumpShipEffect`'s `+0xa8`) and starts it
-    /// (`StartJumpOut`: the tunnel's state 1, which draws from `rand`).
+    /// (`StartJumpOut`: the tunnel's state 1, which draws from `rand`, then
+    /// its effect in that frame, [`JumpFx::Tunnel`]).
     #[track_caller]
     #[allow(clippy::too_many_arguments)]
     pub fn begin_out(
@@ -409,25 +539,35 @@ impl Jumps {
         frame: Option<(Vector, Matrix)>,
     ) {
         let mut jump = ShipJump::departing(&self.descs, jump_effect, gate_type, dest_system);
+        if self.ships.contains_key(&ship) {
+            self.queued.push(JumpStep::Effect(JumpFx::End { ship }));
+        }
         if player {
             let wanted = if jump_effect == 0 {
                 create_id(b"jump_effect_default")
             } else {
                 jump_effect
             };
-            let tunnel_id = self
+            let (tunnel_id, effect) = self
                 .descs
                 .iter()
                 .find(|d| d.nickname == wanted)
-                .map_or(0, |d| d.jump_tunnel);
+                .map_or((0, 0), |d| (d.jump_tunnel, d.jump_tunnel_effect));
             jump.tunnel = self.tunnels.iter().position(|t| t.id == tunnel_id);
             if let Some(t) = jump.tunnel.and_then(|i| self.tunnels.get_mut(i)) {
                 let (position, rotation) = frame.unwrap_or((Vector::ZERO, Matrix::IDENTITY));
                 t.run.frame = neuron_core::math::Transform::new(rotation, position);
                 t.set_state(rand, 1);
+                self.queued.push(JumpStep::Effect(JumpFx::Tunnel {
+                    ship,
+                    effect,
+                    position,
+                    orientation: rotation,
+                }));
             }
             self.queued.push(JumpStep::PlayerCamera);
         }
+        self.queued.push(JumpStep::DropTarget { ship });
         self.ships.insert(ship, jump);
     }
 
@@ -441,13 +581,24 @@ impl Jumps {
                 Some(jump) => {
                     jump.exit = Some(exit);
                     jump.jump_in_ordered = true;
+                    self.queued.push(JumpStep::CameraCut);
                     true
                 }
                 None => false,
             };
         }
-        self.ships.insert(ship, ShipJump::arriving(exit));
+        if self.ships.insert(ship, ShipJump::arriving(exit)).is_some() {
+            self.queued.push(JumpStep::Effect(JumpFx::End { ship }));
+        }
+        self.queued.push(JumpStep::DropTarget { ship });
         true
+    }
+
+    /// `FJumpShipEffect::ShakeAmplitude` of `ship`'s jump, none without one
+    /// (`HudCameraUpdateShake`).
+    #[must_use]
+    pub fn shake_amplitude(&self, ship: u32) -> Option<f64> {
+        self.ships.get(&ship).map(ShipJump::shake_amplitude)
     }
 
     /// Each jump's update; `handle` finds a ship's world object and
@@ -526,6 +677,7 @@ impl Jumps {
         let mut out = std::mem::take(&mut self.queued);
         let mut done = Vec::new();
         let tunnels = &mut self.tunnels;
+        let effects = self.ship_desc;
         for (&id, jump) in &mut self.ships {
             jump.tick(dt);
             // In the tunnel, once, when no more than the fade time of the
@@ -548,6 +700,26 @@ impl Jumps {
             if let (Some(s), Some(t)) = (tunnel_state, jump.tunnel.and_then(|i| tunnels.get_mut(i)))
             {
                 t.set_state(rand, s);
+            }
+            match changed {
+                Some(2) => out.push(JumpStep::Effect(JumpFx::Enter {
+                    ship: id,
+                    effect: effects.jump_out,
+                })),
+                Some(5) => out.push(JumpStep::Effect(JumpFx::Done {
+                    ship: id,
+                    effect: if id == player {
+                        effects.done_player
+                    } else {
+                        effects.done_nonplayer
+                    },
+                })),
+                _ => {}
+            }
+            // `Update`'s stop; not in the update that starts the jump in
+            // (`Field_0xd8`).
+            if changed.is_none() && jump.stops_tunnel_effect() {
+                out.push(JumpStep::Effect(JumpFx::StopTunnel { ship: id }));
             }
             // `FJumpShipEffect::Update` with the clamped step: the tunnel in
             // states 2 and 3.
@@ -577,6 +749,7 @@ impl Jumps {
                     // (`Slot15c(true)`); its jump goes with it.
                     if id != player {
                         done.push(id);
+                        out.push(JumpStep::Effect(JumpFx::End { ship: id }));
                     }
                 }
                 3 => {
@@ -587,6 +760,8 @@ impl Jumps {
                 5 if id == player => out.push(JumpStep::ArrivalCaption),
                 0 => {
                     done.push(id);
+                    // The jump in's effects end before the exclusion.
+                    out.push(JumpStep::Effect(JumpFx::End { ship: id }));
                     if id == player
                         && let Some(ship) = handle(id)
                     {
@@ -611,6 +786,14 @@ impl Jumps {
                         });
                     }
                     jump.jump_in_ordered = false;
+                    // `StartJumpIn`.
+                    if id == player {
+                        out.push(JumpStep::Effect(JumpFx::JumpIn {
+                            ship: id,
+                            effect: effects.jump_in,
+                        }));
+                    }
+                    out.push(JumpStep::DropTarget { ship: id });
                 }
                 _ => {}
             }
@@ -692,12 +875,19 @@ mod tests {
             jump_in_tunnel_time: 0.1,
             jump_in_time: 0.1,
             kill_time_before_done: 0.0,
+            jump_tunnel_effect: 0,
             jump_tunnel: 0,
             jump_ambient: [0; 3],
             jump_background_color: [255, 255, 255],
         }];
         let mut jumps = Jumps {
             descs: descs.to_vec(),
+            ship_desc: JumpShipDesc {
+                jump_out: 1,
+                jump_in: 2,
+                done_player: 3,
+                done_nonplayer: 4,
+            },
             ..Jumps::default()
         };
         let ship = ObjHandle::from_key(5);
@@ -714,6 +904,8 @@ mod tests {
             steps,
             [
                 JumpStep::PlayerCamera,
+                JumpStep::DropTarget { ship: 7 },
+                JumpStep::Effect(JumpFx::Enter { ship: 7, effect: 1 }),
                 JumpStep::EnterTunnel { ship },
                 JumpStep::FadeOut,
                 JumpStep::PendingSystem(99),
@@ -735,13 +927,18 @@ mod tests {
         assert_eq!(
             steps,
             [
+                JumpStep::CameraCut,
                 JumpStep::JumpIn {
                     ship,
                     position: exit.0,
                     orientation: exit.1,
                     speed: 0.1
                 },
+                JumpStep::Effect(JumpFx::JumpIn { ship: 7, effect: 2 }),
+                JumpStep::DropTarget { ship: 7 },
+                JumpStep::Effect(JumpFx::Done { ship: 7, effect: 3 }),
                 JumpStep::ArrivalCaption,
+                JumpStep::Effect(JumpFx::End { ship: 7 }),
                 JumpStep::Ended { ship }
             ]
         );
@@ -785,7 +982,8 @@ mod tests {
             jump_out_tunnel_time: 0.3,
             jump_in_tunnel_time: 0.1,
             jump_in_time: 0.1,
-            kill_time_before_done: 0.0,
+            kill_time_before_done: 0.06,
+            jump_tunnel_effect: 0x77,
             jump_tunnel: create_id(b"jump"),
             jump_ambient: [10, 20, 30],
             jump_background_color: [0; 3],
@@ -801,6 +999,20 @@ mod tests {
         assert_eq!(jumps.ships[&7].tunnel, Some(0));
         assert_eq!(jumps.tunnels[0].run.state, 1);
         assert_eq!(jumps.tunnels[0].run.frame.translation, gate.0);
+        // The tunnel's effect starts in the gate's frame, before the camera.
+        assert_eq!(
+            jumps.queued,
+            [
+                JumpStep::Effect(JumpFx::Tunnel {
+                    ship: 7,
+                    effect: 0x77,
+                    position: gate.0,
+                    orientation: gate.1,
+                }),
+                JumpStep::PlayerCamera,
+                JumpStep::DropTarget { ship: 7 }
+            ]
+        );
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut beams = 0;
         for _ in 0..12 {
@@ -838,8 +1050,95 @@ mod tests {
                 .as_ref()
                 .is_some_and(|l| l.enabled)
         );
-        // Another ship's jump hangs no tunnel.
+        // Another ship's jump hangs no tunnel, and starts no effect of it;
+        // it takes its effects along as it leaves the client in the tunnel.
         jumps.begin_out(&mut rand, 8, false, 0, 0x40, 99, Some(gate));
         assert_eq!(jumps.ships[&8].tunnel, None);
+        assert_eq!(jumps.queued, [JumpStep::DropTarget { ship: 8 }]);
+        let effects = |steps: Vec<JumpStep>| -> Vec<JumpFx> {
+            let fx = |s| match s {
+                JumpStep::Effect(fx) => Some(fx),
+                _ => None,
+            };
+            steps.into_iter().filter_map(fx).collect()
+        };
+        let mut other = Vec::new();
+        for _ in 0..3 {
+            other.extend(effects(jumps.update(&mut rand, 0.05, 7, &handle)));
+        }
+        assert_eq!(
+            other,
+            [
+                JumpFx::Enter { ship: 8, effect: 0 },
+                JumpFx::End { ship: 8 }
+            ]
+        );
+        // The jump in stops the tunnel's effect once, `kill_time_before_done`
+        // before it is over: past 0.04 s of its 0.1 s, not in the update that
+        // starts it.
+        assert!(jumps.begin_in(7, true, gate));
+        assert_eq!(
+            effects(jumps.update(&mut rand, 0.05, 7, &handle)),
+            [JumpFx::JumpIn { ship: 7, effect: 0 }]
+        );
+        assert_eq!(effects(jumps.update(&mut rand, 0.03, 7, &handle)), []);
+        assert_eq!(
+            effects(jumps.update(&mut rand, 0.03, 7, &handle)),
+            [JumpFx::StopTunnel { ship: 7 }]
+        );
+        assert_eq!(effects(jumps.update(&mut rand, 0.03, 7, &handle)), []);
+        // A new jump over one under way ends its effects first.
+        jumps.begin_out(&mut rand, 7, true, 0, 0x40, 99, Some(gate));
+        assert_eq!(jumps.queued[0], JumpStep::Effect(JumpFx::End { ship: 7 }));
+    }
+
+    /// `ShakeAmplitude`: up over the jump-out time, full in the tunnel, down
+    /// over the jump-in time, none after it.
+    #[test]
+    fn a_jump_shakes_the_camera() {
+        let full = f64::from(SHAKE_AMPLITUDE);
+        let mut j = ShipJump::departing(&[], 0, 0x40, 1);
+        assert_eq!(j.shake_amplitude(), full, "at once without a time");
+        (j.jump_out_time, j.jump_in_time) = (2.0, 1.0);
+        assert_eq!(j.shake_amplitude(), 0.0);
+        j.clock = 0.5;
+        assert_eq!(j.shake_amplitude(), full / 4.0);
+        j.state = 2;
+        assert_eq!(j.shake_amplitude(), full);
+        j.state = 3;
+        assert_eq!(j.shake_amplitude(), full);
+        j.state = 4;
+        assert_eq!(j.shake_amplitude(), full / 2.0);
+        j.state = 5;
+        assert_eq!(j.shake_amplitude(), 0.0);
+        let mut jumps = Jumps::default();
+        assert_eq!(jumps.shake_amplitude(7), None);
+        jumps.ships.insert(7, j);
+        assert_eq!(jumps.shake_amplitude(7), Some(0.0));
+    }
+
+    /// The effects' names: the gate's tunnel effect, cleared at each
+    /// section; the ships' from the last `[JumpShipEffect]`.
+    #[test]
+    fn the_effects_names_are_read() {
+        let src = One(
+            b"[JumpShipEffect]\njump_out_effect = x\njump_in_effect = y\n\
+            [JumpGateEffect]\nnickname = a\njump_tunnel_effect = t\n\
+            [JumpGateEffect]\nnickname = b\n\
+            [JumpShipEffect]\njump_out_effect = o\njump_done_effect_player = p\n\
+            jump_done_effect_nonplayer = n\n",
+        );
+        let d = load_jump_effects(&src, b"j.ini");
+        assert_eq!(d[0].jump_tunnel_effect, create_id(b"t"));
+        assert_eq!(d[1].jump_tunnel_effect, 0);
+        assert_eq!(
+            load_jump_ship_effect(&src, b"j.ini"),
+            JumpShipDesc {
+                jump_out: create_id(b"o"),
+                jump_in: 0,
+                done_player: create_id(b"p"),
+                done_nonplayer: create_id(b"n"),
+            }
+        );
     }
 }

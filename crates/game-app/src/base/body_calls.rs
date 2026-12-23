@@ -175,15 +175,18 @@ impl BodyCalls {
     }
 
     /// `IEngine::SetInstancePosition` of a body's root bone, and with
-    /// `update` the bones under it (`UpdateInstance`).
-    pub fn place_root(&self, root: InstanceId, pos: [f32; 3], update: bool) {
-        if let Some(scene) = self.0.borrow().scene.as_ref() {
+    /// `update` the bones under it with what the body is drawn from
+    /// (`UpdateInstance`, which hands every bone's `FBoneRuntime` its
+    /// matrix).
+    pub fn place_root(&self, body: DeformableId, root: InstanceId, pos: [f32; 3], update: bool) {
+        let s = self.0.borrow();
+        if let Some(scene) = s.scene.as_ref() {
             scene.set_instance_position(
                 Some(root),
                 neuron_core::math::Vector::new(pos[0], pos[1], pos[2]),
             );
-            if update {
-                scene.update_instance(Some(root), 0);
+            if update && let Some(bodies) = s.bodies() {
+                bodies.update(body);
             }
         }
     }

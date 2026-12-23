@@ -170,7 +170,7 @@ impl HitEffects {
         crate::space_camera_third::ShakeHits {
             hull: bits & 1 != 0,
             shield: bits & 2 != 0,
-            jump: None,
+            ..crate::space_camera_third::ShakeHits::default()
         }
     }
 }

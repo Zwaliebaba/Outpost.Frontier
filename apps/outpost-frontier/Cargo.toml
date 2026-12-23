@@ -5,13 +5,6 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[features]
-default = ["walk-mode"]
-# Walk mode in the base rooms (`game-app`'s).
-walk-mode = ["game-app/walk-mode"]
-# The volumetric nebula (`game-app`'s), off by default.
-volumetric-nebula = ["game-app/volumetric-nebula"]
-
 [dependencies]
 game-app.workspace = true
 game-logic.workspace = true
@@ -26,6 +19,16 @@ tracing.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["walk-mode"]
+# Walk mode in the base rooms (`game-app`'s).
+walk-mode = ["game-app/walk-mode"]
+# The tick profile (decision O7, P6.5): the sections' times over the
+# picture and in `tick_profile.jsonl`. A measuring build; off by default.
+tick-profile = ["neuron-core/tick-profile"]
+# The volumetric nebula (`game-app`'s), off by default.
+volumetric-nebula = ["game-app/volumetric-nebula"]
 
 [lib]
 path = "src/lib.rs"
