@@ -37,13 +37,15 @@ same line with `-Nebula` at its end:
 powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
 ```
 
-This time fly into a nebula, look around in it for a few minutes and wait for
-lightning, then look at it from outside. The file on the desktop is
-`frame-times-nebula.zip`; the first one stays.
+The two are compared, so play the same places in both, in the same order and
+with the same settings: load the same save, fly into a nebula, look around in
+it for five minutes, lightning included, then look at it from outside for two.
+The file on the desktop is `frame-times-nebula.zip`; the first one stays.
 
 **What you send:** for each picture its number, how many milliseconds each
 part of the game took, and whether you were in space, in a base or in the
-menu; and your graphics card, the resolution and the monitor's refresh rate.
+menu; and your graphics card, the resolution, the monitor's refresh rate and
+whether the new nebula was in the game.
 No names, no saves and no folders of your computer.
 
 **Your normal game** stays as it is: start it as always. The measuring game
