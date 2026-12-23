@@ -108,20 +108,14 @@ jobs:
           tool: cargo-nextest
       - name: Test workspace
         run: cargo nextest run --locked --workspace --all-targets --target host-tuple --profile ci
-      - name: Test the tick profile
-        # P6.5: the feature is off everywhere else; the client's sections over a run into space.
-        run: |
-          cargo clippy --locked -p neuron-core -p neuron-client -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --all-targets --target host-tuple -- -D warnings
-          cargo test --locked -p neuron-core --features tick-profile --target host-tuple --lib tick_profile
-          cargo test --locked -p game-app -p outpost-frontier --features outpost-frontier/tick-profile --target host-tuple --lib tick_log
-          cargo test --locked -p outpost-frontier --features tick-profile --target host-tuple --test space_scene_draws -- --nocapture
       - name: Check the synthetic render traces
         # Record 0004, point 15: the committed traces are what the generator writes.
         run: python3 crates/neuron-client/tests/fixtures/render/make_render_traces.py --check
 
   features:
-    # The port-only features (decision O7, Gate G6.4). The other jobs build the defaults,
-    # walk mode on and the volumetric nebula off; here each is the other way about.
+    # Gate G6.4: the port-only features (decision O7) all off and all on, in the packages that
+    # have one. The other jobs build the defaults: walk mode on, the volumetric nebula and the
+    # tick profile off. Every other combination runs at night (features.yml).
     name: Features, ${{ matrix.name }}
     runs-on: ubuntu-latest
     strategy:
@@ -129,9 +123,11 @@ jobs:
       matrix:
         include:
           - name: all off
-            packages: -p outpost-frontier -p game-app --no-default-features
+            features: --no-default-features
           - name: all on
-            packages: -p outpost-frontier -p game-app -p neuron-client --features volumetric-nebula
+            features: --features outpost-frontier/volumetric-nebula,outpost-frontier/tick-profile
+    env:
+      PACKAGES: -p neuron-core -p neuron-client -p game-app -p outpost-frontier
     steps:
       - uses: actions/checkout@v6
         with:
@@ -141,16 +137,17 @@ jobs:
       - name: Cache the Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          # Only main saves (owner, 2026-12-01); see the job above.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The Linux host job's: the same dependencies, so no second cache on main.
+          shared-key: host
+          save-if: false
       - name: Lint
-        run: cargo clippy --locked ${{ matrix.packages }} --all-targets --target host-tuple -- -D warnings
+        run: cargo clippy --locked $PACKAGES ${{ matrix.features }} --all-targets --target host-tuple -- -D warnings
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       - name: Test
-        run: cargo nextest run --locked ${{ matrix.packages }} --all-targets --target host-tuple --profile ci
+        run: cargo nextest run --locked $PACKAGES ${{ matrix.features }} --all-targets --target host-tuple --profile ci
 
   policy:
     name: Policy

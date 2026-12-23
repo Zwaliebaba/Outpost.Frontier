@@ -113,9 +113,12 @@ fn string(sys: &mut FontSystem, font: FontId, text: &str) -> FontString {
 }
 
 impl<B: Backend + 'static> Engine<B> {
-    /// `DrawClientTickProfile`: nothing without the feature.
+    /// `DrawClientTickProfile`: nothing without the feature, nor before the
+    /// first client tick, which has no times to show: the game's startup
+    /// picture, and every frame of an engine a tool or a test drives. The
+    /// C++ draws its zeros over the picture once it has the font.
     pub(super) fn draw_tick_profile(&mut self, side: &mut RenderSide<B>, ui: Option<&mut Ui>) {
-        let Some(profile) = tick_profile::current() else {
+        let Some(profile) = tick_profile::current().filter(|p| p.is_started()) else {
             return;
         };
         self.draw_tick_overlay(side, ui, &|section| profile.completed_ms(section));
@@ -290,11 +293,10 @@ mod tests {
         assert!(first.iter().all(|x| *x == first[0]), "{first:?}");
     }
 
-    /// Over a frame: the viewport and the font atlas's colour are put back.
-    #[test]
-    fn the_overlay_puts_the_viewport_and_the_colour_back() {
-        let data =
-            std::env::temp_dir().join(format!("outpost-tick-overlay-{}", std::process::id()));
+    /// An engine over the recording backend; `name` keeps its scratch
+    /// directory apart.
+    fn engine(name: &str) -> (Engine<RecordingBackend>, std::path::PathBuf) {
+        let data = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).expect("the scratch directory");
         let mut config = EngineConfig::new(
             &data,
@@ -305,7 +307,37 @@ mod tests {
             },
         );
         config.font_backend = Some(Box::new(FakeBackend::default()));
-        let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+        let engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+        (engine, data)
+    }
+
+    /// Only a client tick's frame shows the profile (Gate G6.4: the tests
+    /// that count an engine's draws hold with the feature too).
+    #[test]
+    fn the_overlay_waits_for_the_first_client_tick() {
+        let (mut engine, data) = engine("tick-overlay-wait");
+        let render = std::rc::Rc::clone(&engine.render);
+        let mut side = render.borrow_mut();
+        let mut ui = engine.ui.take().expect("the interface");
+        let sys = ui.fonts.as_mut().expect("the fonts");
+        assert_eq!(sys.load_fonts(&fonts(&["Normal"])), 1);
+        let draws = side.stack.shading.device.draw_count;
+        engine.draw_tick_profile(&mut side, Some(&mut ui));
+        assert_eq!(side.stack.shading.device.draw_count, draws);
+        let _tick = tick_profile::frame();
+        engine.draw_tick_profile(&mut side, Some(&mut ui));
+        assert_eq!(
+            side.stack.shading.device.draw_count > draws,
+            tick_profile::ENABLED
+        );
+        drop(side);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Over a frame: the viewport and the font atlas's colour are put back.
+    #[test]
+    fn the_overlay_puts_the_viewport_and_the_colour_back() {
+        let (mut engine, data) = engine("tick-overlay");
         let render = std::rc::Rc::clone(&engine.render);
         let mut side = render.borrow_mut();
         let mut ui = engine.ui.take().expect("the interface");

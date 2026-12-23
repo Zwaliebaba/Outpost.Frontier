@@ -177,7 +177,9 @@ pub struct EngineObject {
     pub orientation: Matrix,
     /// +0x2c the world position.
     pub position: Vector,
-    /// +0x38 the centred radius.
+    /// +0x38 the centred radius of an object without an instance; one with
+    /// an instance has its root's ([`World::centered_radius`]), so read
+    /// that.
     pub radius: f32,
     /// +0x3c its centre.
     pub radius_center: Vector,

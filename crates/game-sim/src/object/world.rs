@@ -58,7 +58,7 @@ mod transfer;
 mod turret;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use neuron_core::hash::name_crc32;
 use neuron_core::id::ObjectIdAllocator;
@@ -71,6 +71,7 @@ use neuron_core::scene::{Engine, HardpointData, Hardpoints, InstanceId};
 use neuron_core::sur::SurPart;
 use neuron_core::vfs::{FsDesc, Host, UtfFileSystem, create_file_system};
 
+use crate::data::archetype::root::Root;
 use crate::data::config::GameData;
 use crate::equip::{EquipEvent, SubObjId};
 
@@ -313,6 +314,16 @@ pub struct WorldConfig {
     pub client_hand_over: bool,
 }
 
+impl WorldConfig {
+    /// Whether the world is in a client's process, whose engine has the
+    /// client's plugins and materials: single player's, or a multiplayer
+    /// client's own (which steps its physics itself).
+    #[must_use]
+    pub fn in_client(&self) -> bool {
+        self.single_player || !self.server_physics
+    }
+}
+
 impl Default for WorldConfig {
     fn default() -> Self {
         Self {
@@ -394,8 +405,53 @@ impl Assets {
     }
 }
 
-/// A `.sur` file's parts, by part id.
-pub type SurParts = Arc<BTreeMap<u32, SurPart>>;
+/// A `.sur` file's parts, by part id, shared by the objects of its
+/// archetype.
+pub type SurParts = Arc<Surfaces>;
+
+/// The parts of a `.sur` file with the collision shapes made of them. A
+/// part's shape depends on the file alone, so the first object that needs it
+/// makes it for all.
+#[derive(Debug, Default)]
+pub struct Surfaces {
+    parts: BTreeMap<u32, SurPart>,
+    /// By part id; `None` for a part without a usable surface.
+    shapes: BTreeMap<u32, OnceLock<Option<Geometry>>>,
+}
+
+impl std::ops::Deref for Surfaces {
+    type Target = BTreeMap<u32, SurPart>;
+    fn deref(&self) -> &Self::Target {
+        &self.parts
+    }
+}
+
+impl Surfaces {
+    fn new(parts: BTreeMap<u32, SurPart>) -> Self {
+        let shapes = parts.keys().map(|&id| (id, OnceLock::new())).collect();
+        Self { parts, shapes }
+    }
+
+    /// The shape and the hardpoint ids of a part, when its surface is
+    /// usable.
+    fn shape(&self, part_id: u32) -> Option<(&Geometry, &[u32])> {
+        let id = if self.parts.contains_key(&part_id) {
+            part_id
+        } else if part_id == 0 && self.parts.len() == 1 {
+            // A simple (non-compound) model's instance has no part name;
+            // its file holds one part.
+            *self.parts.keys().next()?
+        } else {
+            return None;
+        };
+        let part = self.parts.get(&id)?;
+        let shape = self.shapes.get(&id)?.get_or_init(|| {
+            let surface = part.compact_surface()?.ok()?;
+            Some(Geometry::from_surface(&surface))
+        });
+        shape.as_ref().map(|g| (g, part.hardpoint_ids.as_slice()))
+    }
+}
 
 /// One fire call's shooter id and each gun's result ([`World::set_fire_log`]).
 pub type FireCall = (
@@ -588,10 +644,11 @@ impl World {
         let reputation = data.reputation.clone();
         let mut scene = Engine::new();
         scene.add_component(Box::new(Hardpoints::new()));
-        // A single-player server shares the client process's engine and its
-        // render manager (`NeuronComponents.ini`, with `VMesh`); a server
-        // on its own has the server's (`NeuronComponentssrv.ini`, D1420).
-        scene.add_component(Box::new(if config.single_player {
+        // A client's world, and the single-player server that shares its
+        // process, have the client's render manager (`NeuronComponents.ini`,
+        // with `VMesh`); a server on its own has the server's
+        // (`NeuronComponentssrv.ini`, D1420).
+        scene.add_component(Box::new(if config.in_client() {
             neuron_core::scene::mesh_sphere::MeshSpheres::client()
         } else {
             neuron_core::scene::mesh_sphere::MeshSpheres::server()
@@ -1522,6 +1579,15 @@ impl World {
     /// (`Root::load` and `create_instance`); `None` without assets or when
     /// the file does not load.
     pub(crate) fn create_scene_instance(&mut self, path: &[u8]) -> Option<InstanceId> {
+        let archetype = self.scene_archetype(path)?;
+        let instance = self.scene.create_instance(archetype);
+        neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
+        instance
+    }
+
+    /// `Root::load`: the archetype of a file, from the scene when it holds
+    /// it already. The scene keeps it.
+    fn scene_archetype(&mut self, path: &[u8]) -> Option<neuron_core::scene::ArchetypeId> {
         let assets = self.assets.as_ref()?;
         if path.is_empty() {
             return None;
@@ -1529,23 +1595,71 @@ impl World {
         // An archetype the scene already holds needs no file
         // (`CreateArchetypeHandle` finds it by name first).
         if let Ok(Some(archetype)) = self.scene.create_archetype_handle(path, None) {
-            let instance = self.scene.create_instance(archetype);
-            neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
-            return instance;
+            return Some(archetype);
         }
         let mut fs = UtfFileSystem::open(
             &assets.host,
             &FsDesc::read(path).with_implementation(b"UTF"),
         )
         .ok()?;
-        let archetype = self
-            .scene
+        self.scene
             .create_archetype_handle(path, Some(&mut fs))
             .ok()
-            .flatten()?;
-        let instance = self.scene.create_instance(archetype);
-        neuron_core::scene::mesh_sphere::apply_pending(&mut self.scene);
-        instance
+            .flatten()
+    }
+
+    /// Reads the models and collision shapes of every solar archetype, which
+    /// the first system that holds one reads otherwise (port only, P6.2): a
+    /// dedicated server does it as it starts, so that the first player in a
+    /// system does not hold the others up. No object is made and no random
+    /// number drawn. Returns how many archetypes have a model.
+    pub fn read_solar_models(&mut self) -> usize {
+        let solars: Vec<u32> = self.data.archetypes.solars.keys().copied().collect();
+        let mut read = 0;
+        for archetype in solars {
+            let path = self.archetype_path(super::ObjectKind::Solar, archetype);
+            if self.scene_archetype(&path).is_some() {
+                read += 1;
+                if let Some(parts) = self.surface_parts(archetype, &path) {
+                    for &part_id in parts.keys() {
+                        parts.shape(part_id);
+                    }
+                }
+            }
+        }
+        read
+    }
+
+    /// The materials of a planet's archetype loaded before its mesh
+    /// (`PreloadSystemObjectArchetypes`: `CliObjPreloadMaterials`, then the
+    /// archetype), for the scale its atmosphere gives its sphere. Only a
+    /// world in a client's process has them, and only a planet's file
+    /// (`.sph`) needs them.
+    pub(crate) fn load_atmosphere(&mut self, path: &[u8], root: &Root) {
+        if !self.config.in_client()
+            || !path.to_ascii_lowercase().ends_with(b".sph")
+            || matches!(self.scene.create_archetype_handle(path, None), Ok(Some(_)))
+        {
+            return;
+        }
+        let Some(assets) = self.assets.as_ref() else {
+            return;
+        };
+        for (file, _) in &root.material_paths {
+            let file = self.strings.get(*file);
+            let Ok(mut fs) = UtfFileSystem::open(
+                &assets.host,
+                &FsDesc::read(file).with_implementation(b"UTF"),
+            ) else {
+                continue;
+            };
+            if let Some(spheres) = self
+                .scene
+                .component_mut::<neuron_core::scene::mesh_sphere::MeshSpheres>()
+            {
+                spheres.add_materials(&mut fs);
+            }
+        }
     }
 
     /// The `.sur` parts of an archetype file (`PhyArch::LoadSurfaces` of the
@@ -1564,7 +1678,7 @@ impl World {
             sur.extend_from_slice(b".sur");
             let bytes = assets.host.read_file(&sur).ok()?.data;
             let load = neuron_core::sur::load(&bytes);
-            Some(Arc::new(load.parts))
+            Some(Arc::new(Surfaces::new(load.parts)))
         });
         self.surfaces.insert(archetype, parts.clone());
         parts
@@ -1573,39 +1687,17 @@ impl World {
     /// The geometry of a part (`get_phy_part`), or the default part
     /// (`PhyArch::GetDefaultPart`) when the archetype has none for it.
     pub(crate) fn part_geometry(parts: Option<&SurParts>, part_id: u32) -> (Geometry, Vec<u32>) {
-        let part = parts.and_then(|p| {
-            p.get(&part_id).or_else(|| {
-                // A simple (non-compound) model's instance has no part
-                // name; its file holds one part.
-                (part_id == 0 && p.len() == 1)
-                    .then(|| p.values().next())
-                    .flatten()
-            })
-        });
-        if let Some(part) = part
-            && let Some(Ok(surface)) = part.compact_surface()
-        {
-            return (Geometry::from_surface(&surface), part.hardpoint_ids.clone());
+        if let Some((shape, hardpoints)) = parts.and_then(|p| p.shape(part_id)) {
+            return (shape.clone(), hardpoints.to_vec());
         }
         (Geometry::default_part(), Vec::new())
     }
 
-    /// The hardpoint ids of a part, as [`World::part_geometry`] gives them,
-    /// without building the part's hulls.
+    /// The hardpoint ids of a part, as [`World::part_geometry`] gives them.
     pub(crate) fn part_hardpoint_list(parts: Option<&SurParts>, part_id: u32) -> Vec<u32> {
-        let part = parts.and_then(|p| {
-            p.get(&part_id).or_else(|| {
-                (part_id == 0 && p.len() == 1)
-                    .then(|| p.values().next())
-                    .flatten()
-            })
-        });
-        match part {
-            Some(part) if matches!(part.compact_surface(), Some(Ok(_))) => {
-                part.hardpoint_ids.clone()
-            }
-            _ => Vec::new(),
-        }
+        parts
+            .and_then(|p| p.shape(part_id))
+            .map_or(Vec::new(), |(_, hardpoints)| hardpoints.to_vec())
     }
 
     /// `FindHardpoint_OS(instance, name)`: the hardpoint on the instance or

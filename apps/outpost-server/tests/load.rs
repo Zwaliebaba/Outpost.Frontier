@@ -914,7 +914,8 @@ fn the_server_carries_its_pilots() {
         if there + failed as usize >= settings.pilots && full.is_none() {
             println!("the last pilot launched after {:.1} s", shared.time());
             full = Some(Instant::now());
-            steady = recorded().lines().count();
+            // The second in progress still holds the last pilot's launch.
+            steady = recorded().lines().count() + 1;
             ramp = shared.time();
             if settings.spare == 0 && failed == 0 && shared.tally.away.load(Ordering::Relaxed) == 0
             {

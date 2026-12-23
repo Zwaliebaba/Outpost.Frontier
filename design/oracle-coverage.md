@@ -122,3 +122,16 @@ walk-mode run, and the tests with values worked out by hand.
 - A deliberate change of the port's behaviour makes a live comparison fail
   for good. The tests' lists of accepted differences are where it is
   recorded, with its row in [divergences.md](divergences.md).
+
+## For the release
+
+Found while writing the guide of Gate G6.7; nothing of it is due before
+phase 7.
+
+- Both programs need `VCRUNTIME140.dll`, which a PC without Visual Studio may
+  not have. If the runtime is linked statically instead of shipped, the C
+  library's math functions may come from another version than the one all
+  comparisons ran with, so that change needs a full client-oracle run.
+- `GAME_BUILD` goes up with each release. Today it is the same for every
+  state of main, so a client and a server of different states join each
+  other.
