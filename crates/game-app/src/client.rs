@@ -6929,6 +6929,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // `PreloadClientSoundArchesByCategory(1)` (`space_state.cpp:933`):
+        // the sounds space keeps loaded (PT203).
+        with_client_sounds(cx, &mut |s| s.preload_category(1));
         let ClientContext { interface, core } = &mut *cx;
         let Some(link) = core.link.as_mut() else {
             return false;
@@ -7266,6 +7269,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.core.services.borrow_mut().player_ship = false;
         // `StopAllClientSounds` (line 1312): every sound stopped.
         stop_all_client_sounds(cx);
+        // `UnloadClientSoundArchesByCategory(1)` (line 1314).
+        with_client_sounds(cx, &mut |s| s.unload_category(1));
         nn_system_shutdown(cx);
     }
     /// `ShutdownSpaceState` (slot 9, `space_state.cpp:1323`), from the

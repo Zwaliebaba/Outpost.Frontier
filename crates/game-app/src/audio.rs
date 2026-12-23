@@ -28,6 +28,15 @@ pub trait SoundCalls {
     /// `StopAllClientSoundsExceptArch` with the `[Sound]` of `keep` (0:
     /// none, `StopAllClientSounds`).
     fn stop_all_except(&mut self, keep: u32);
+    /// `PreloadClientSoundArchesByCategory(mask)`: the `[Sound]`s whose
+    /// `persistent` category is in `mask` (1 space, 2 the bases) loaded,
+    /// each that is not. Not logged: the reference's `audio.jsonl` has no
+    /// hook in it. Nothing by default.
+    fn preload_category(&mut self, _mask: u32) {}
+    /// `UnloadClientSoundArchesByCategory(mask)`: the same walk's release,
+    /// of those that are not loaded, as the reference tests it, so that a
+    /// loaded one stays for the run. Not logged. Nothing by default.
+    fn unload_category(&mut self, _mask: u32) {}
     /// `PauseAllClientSounds`: every playing source paused (the local
     /// server tick's first pause in single player).
     fn pause_all(&mut self) {}
@@ -152,6 +161,8 @@ pub struct Silent {
     pub music_fade_time: f32,
     /// The last `SetClientAudioMode`.
     pub audio_mode: i32,
+    /// The `persistent` categories preloaded and not unloaded since.
+    pub categories: u32,
 }
 
 impl SoundCalls for Silent {
@@ -166,6 +177,12 @@ impl SoundCalls for Silent {
     fn push_ducking(&mut self) {}
     fn pop_ducking(&mut self) {}
     fn stop_all_except(&mut self, _: u32) {}
+    fn preload_category(&mut self, mask: u32) {
+        self.categories |= mask;
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.categories &= !mask;
+    }
     fn snap_audio_fade(&mut self, _: f32) {}
     fn set_audio_fade(&mut self, _: f32, _: f32) {}
     fn music_fade_time(&self) -> f32 {
@@ -734,6 +751,12 @@ impl SoundCalls for SoundLayer<'_, '_> {
     fn pop_ducking(&mut self) {
         self.sound.pop_ducking();
     }
+    fn preload_category(&mut self, mask: u32) {
+        self.sound.preload_category(&mut self.env, mask);
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.sound.unload_category(&mut self.env, mask);
+    }
     fn stop_all_except(&mut self, keep: u32) {
         let keep = (keep != 0).then_some(ArchRef::Sound(keep));
         self.sound.stop_all_except(&mut self.env, keep);
@@ -926,6 +949,12 @@ impl SoundCalls for Logged<'_> {
         self.inner.pop_ducking();
         let m = "PopClientSoundDucking";
         self.log.call(self.frame, m, &[], &[], None);
+    }
+    fn preload_category(&mut self, mask: u32) {
+        self.inner.preload_category(mask);
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.inner.unload_category(mask);
     }
     fn stop_all_except(&mut self, keep: u32) {
         self.inner.stop_all_except(keep);
