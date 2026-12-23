@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::marker::PhantomData;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -167,19 +167,63 @@ pub struct PeerInfo {
     pub account: String,
 }
 
+/// How loaded an open connection is ([`QuicServer::link_loads`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkLoad {
+    /// The connection's id, which is its slot.
+    pub slot: u32,
+    /// Bytes the game has sent and QUIC has not taken, what the governor
+    /// samples.
+    pub queued_bytes: u64,
+    /// Their frames.
+    pub queued_frames: usize,
+    /// How long the oldest of them has waited.
+    pub waited: Duration,
+    /// The governor's saturation.
+    pub saturation: f64,
+}
+
+/// The messages of one kind sent to all clients ([`QuicServer::sent_kinds`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SentKind {
+    /// How many.
+    pub messages: u64,
+    /// Their bytes with the header, before the batches' compression.
+    pub bytes: u64,
+}
+
 struct Connection {
     key: u64,
     link: Arc<Link>,
     batch: Batcher,
     governor: SaturationGovernor,
     peer: PeerInfo,
+    /// When each frame QUIC has not taken was queued, the oldest first;
+    /// longer than the backlog until the next [`Self::enqueue`].
+    queued_at: VecDeque<Instant>,
 }
 
 impl Connection {
     fn flush(&mut self) {
         if let Some(frame) = self.batch.flush() {
-            self.link.enqueue(frame);
+            self.enqueue(frame);
         }
+    }
+
+    fn enqueue(&mut self, frame: Vec<u8>) {
+        let waiting = self.link.backlog_frames.load(Ordering::Relaxed);
+        let taken = self.queued_at.len().saturating_sub(waiting);
+        self.queued_at.drain(..taken);
+        self.queued_at.push_back(Instant::now());
+        self.link.enqueue(frame);
+    }
+
+    /// How long the oldest frame QUIC has not taken has waited.
+    fn waited(&self) -> Duration {
+        let waiting = self.link.backlog_frames.load(Ordering::Relaxed);
+        let taken = self.queued_at.len().saturating_sub(waiting);
+        let oldest = self.queued_at.get(taken);
+        oldest.map_or(Duration::ZERO, Instant::elapsed)
     }
 
     fn queued_bytes(&self) -> u64 {
@@ -205,6 +249,8 @@ pub struct QuicServer<Out, In> {
     keys: HashMap<u64, ConnectionId>,
     pending: VecDeque<TransportEvent<In>>,
     saturation_interval: Duration,
+    /// What was sent of each kind since the last question, once asked for.
+    sent_kinds: Option<BTreeMap<u16, SentKind>>,
     thread: Option<JoinHandle<()>>,
     io_gone: bool,
     _messages: PhantomData<fn(Out) -> In>,
@@ -242,6 +288,7 @@ impl<Out, In> QuicServer<Out, In> {
             build,
             settings: Mutex::new(settings),
             slots: Mutex::new([false; MAX_CLIENTS]),
+            sent_bytes: AtomicU64::new(0),
         });
         let control = Arc::new(WakeQueue::new());
         let (event_tx, events) = mpsc::channel();
@@ -286,6 +333,7 @@ impl<Out, In> QuicServer<Out, In> {
             keys: HashMap::new(),
             pending: VecDeque::new(),
             saturation_interval: timing.saturation_interval,
+            sent_kinds: None,
             thread: Some(thread),
             io_gone: false,
             _messages: PhantomData,
@@ -324,6 +372,30 @@ impl<Out, In> QuicServer<Out, In> {
     #[must_use]
     pub fn connection_count(&self) -> usize {
         self.connections.len()
+    }
+
+    /// The bytes QUIC took from the game so far, of every connection.
+    #[must_use]
+    pub fn sent_bytes(&self) -> u64 {
+        self.shared.sent_bytes.load(Ordering::Relaxed)
+    }
+
+    /// The messages sent since the last call by their header (the opcode
+    /// in the low byte, the channel in the high one). The first call starts
+    /// the count, which a server without a load record does not keep.
+    pub fn sent_kinds(&mut self) -> BTreeMap<u16, SentKind> {
+        self.sent_kinds.replace(BTreeMap::new()).unwrap_or_default()
+    }
+
+    /// How loaded each open connection is, in the ids' order.
+    pub fn link_loads(&self) -> impl Iterator<Item = LinkLoad> + '_ {
+        self.connections.iter().map(|(id, c)| LinkLoad {
+            slot: id.get(),
+            queued_bytes: c.queued_bytes(),
+            queued_frames: c.link.backlog_frames.load(Ordering::Relaxed),
+            waited: c.waited(),
+            saturation: c.governor.saturation(),
+        })
     }
 
     /// The address and account of an open connection.
@@ -387,6 +459,7 @@ where
                         batch: Batcher::new(),
                         governor: SaturationGovernor::new(Instant::now(), self.saturation_interval),
                         peer: PeerInfo { address, account },
+                        queued_at: VecDeque::new(),
                     },
                 );
                 self.pending.push_back(TransportEvent::Connected(id));
@@ -441,10 +514,17 @@ where
             .ok_or(TransportError::UnknownConnection(connection))?;
         let mut writer = WireWriter::with_limit(MAX_MESSAGE_LEN);
         message.encode(&mut writer)?;
+        if let (Some(kinds), &[opcode, channel, ..]) = (&mut self.sent_kinds, writer.as_bytes()) {
+            let kind = kinds
+                .entry(u16::from_le_bytes([opcode, channel]))
+                .or_default();
+            kind.messages += 1;
+            kind.bytes += writer.as_bytes().len() as u64;
+        }
         let mut ready = Vec::new();
         open.batch.push(writer.as_bytes(), &mut ready)?;
         for frame in ready {
-            open.link.enqueue(frame);
+            open.enqueue(frame);
         }
         Ok(())
     }

@@ -276,7 +276,6 @@ impl<B: Backend + 'static> EngineFx<'_, B> {
         let live = engine
             .effects
             .get_mut(fx.0)
-            .and_then(Option::as_mut)
             .filter(|live| live.owner == FxOwner::Space)?;
         let mut side = engine.render.borrow_mut();
         let mut services = EffectServices {
@@ -320,10 +319,8 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
             .create_effect(parent, vis.effect_crc, &mut services)
         {
             Ok(effect) => {
-                engine
-                    .effects
-                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Space)));
-                Ok(FxHandle(engine.effects.len() - 1))
+                let live = LiveEffect::new(parent, effect, FxOwner::Space);
+                Ok(FxHandle(engine.effects.push(live)))
             }
             Err(error) => {
                 engine.particles.release(parent, &mut services);
@@ -337,11 +334,11 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
 
     fn cleanup(&mut self, fx: FxHandle) {
         let engine = &mut *self.engine;
-        let slot = engine.effects.get_mut(fx.0);
-        let Some(live) = slot
-            .filter(|s| s.as_ref().is_some_and(|l| l.owner == FxOwner::Space))
-            .and_then(Option::take)
-        else {
+        let live = engine.effects.get(fx.0);
+        if live.is_none_or(|l| l.owner != FxOwner::Space) {
+            return;
+        }
+        let Some(live) = engine.effects.take(fx.0) else {
             return;
         };
         let mut side = engine.render.borrow_mut();
@@ -422,7 +419,6 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
         let Some(live) = engine
             .effects
             .get_mut(fx.0)
-            .and_then(Option::as_mut)
             .filter(|live| live.owner == FxOwner::Space)
         else {
             return;

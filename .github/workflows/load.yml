@@ -1,0 +1,87 @@
+name: Server load
+
+# P6.2: scripted pilots on one release OutpostServer.exe
+# (apps/outpost-server/tests/load.rs). The driver shares the runner's cores with the server.
+on:
+  # A pull request that changes the driver or the record runs the table, 1 to 128 pilots. By
+  # hand on any branch that has this file: "Run workflow" on the Actions page, or
+  # `gh workflow run load.yml --ref <branch>`; an hour with every slot taken is pilots 128 and
+  # seconds 3600.
+  pull_request:
+    paths:
+      - ".github/workflows/load.yml"
+      - "apps/outpost-server/tests/load.rs"
+      - "crates/neuron-server/src/load.rs"
+  workflow_dispatch:
+    inputs:
+      pilots:
+        description: "Pilots of each run, one after the other"
+        default: "1 32 64 128"
+      seconds:
+        description: "Seconds of each run after the last pilot's launch"
+        default: "150"
+      slow:
+        description: "Bytes a second of four pilots' lines in one more run of the last size (empty: none)"
+        default: "1500,3000,6000,12000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-load-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    name: Scripted pilots
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    env:
+      PILOTS: ${{ inputs.pilots || '1 32 64 128' }}
+      SECONDS_EACH: ${{ inputs.seconds || '150' }}
+      SLOW: ${{ github.event_name == 'pull_request' && '1500,3000,6000,12000' || inputs.slow }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Rust
+        run: rustup toolchain install
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves (owner, 2026-12-01); see build.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the server and the driver
+        run: cargo test --locked --release -p outpost-server --test load --no-run
+      - name: Fly
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'load'
+          $runs = @($env:PILOTS.Split(' ') | ForEach-Object { @{ pilots = $_; slow = '' } })
+          if ($env:SLOW) { $runs += @{ pilots = $env:PILOTS.Split(' ')[-1]; slow = $env:SLOW } }
+          $failed = $false
+          foreach ($run in $runs) {
+            $name = "pilots-$($run.pilots)" + $(if ($run.slow) { '-slow' } else { '' })
+            $env:OUTPOST_LOAD_PILOTS = $run.pilots
+            $env:OUTPOST_LOAD_SECONDS = $env:SECONDS_EACH
+            $env:OUTPOST_LOAD_DIR = Join-Path $out $name
+            if ($run.slow) { $env:OUTPOST_LOAD_SLOW = $run.slow } else { Remove-Item Env:OUTPOST_LOAD_SLOW -ErrorAction Ignore }
+            cargo test --locked --release -p outpost-server --test load the_server_carries_its_pilots -- --nocapture
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            $summary = Join-Path $env:OUTPOST_LOAD_DIR 'summary.txt'
+            "### $name" >> $env:GITHUB_STEP_SUMMARY
+            if (Test-Path $summary) { Get-Content $summary | ForEach-Object { "- $_" } >> $env:GITHUB_STEP_SUMMARY }
+          }
+          if ($failed) { exit 1 }
+      - name: Upload the records
+        # The figures a second of the server and the pilots, and the server's log. The
+        # accounts and saves of the scripted pilots are left out.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-load
+          path: |
+            ${{ runner.temp }}/load
+            !${{ runner.temp }}/load/*/user
+          if-no-files-found: warn
+          retention-days: 30

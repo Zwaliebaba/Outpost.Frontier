@@ -1,8 +1,10 @@
 # Outpost:Frontier
 
-Outpost:Frontier is a Windows x64 game workspace using Rust 2024. Its two
-executables currently start their respective Rust crate stacks, print the
-application role and engine version, and exit.
+Outpost:Frontier is a Windows x64 game workspace using Rust 2024. It builds
+two executables: `OutpostFrontier.exe`, the game, which hosts single player
+itself, and `OutpostServer.exe`, the dedicated server for playing with
+others. To run a server for an evening, follow
+[design/play-together.md](design/play-together.md).
 
 ## Build on Windows
 
@@ -15,6 +17,18 @@ cargo build --locked --release --workspace --bins
 .\target\x86_64-pc-windows-msvc\release\OutpostFrontier.exe
 .\target\x86_64-pc-windows-msvc\release\OutpostServer.exe
 ```
+
+The game runs in `outdir`, where its data is, with the text catalogs beside the
+executable (`cargo xtask catalog --out <folder of the executable>`); the entries
+in `.vscode` do both.
+
+`OutpostFrontier.exe` is a window program, as the original is. It opens no
+console, and what it prints may not show in the terminal that started it, with
+`cargo run` and the Visual Studio Code entries too. Its messages, a panic's among
+them, are in `Documents\My Games\OutpostFrontier\FLSpew.txt`, and an error that
+ends the game is shown in a box. To keep the printed lines, redirect them:
+`Start-Process -RedirectStandardOutput out.txt ...`. `OutpostServer.exe` is a
+console program.
 
 ## Workspace
 
