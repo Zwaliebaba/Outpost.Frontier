@@ -131,6 +131,28 @@ pub trait BehaviorHook {
     fn update_behavior_tick(&mut self, world: &mut World, object: ObjHandle, dt: f32);
 }
 
+/// What a door says to its object's wrapper (`INotify::notify`) as it
+/// moves, for the client's (PT108).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoorNotice {
+    /// `CSolar::update_system_gate`: 0 the gate starts to open, 1 it is
+    /// open, 2 it starts to close, 3 it is closed.
+    Gate {
+        /// The code.
+        code: i32,
+    },
+    /// `DockAnimEnded`: a docking point starts to open or to close.
+    Dock {
+        /// Opening.
+        open: bool,
+    },
+    /// `BayStateChanged`: the ship's bay doors start to open or to close.
+    Bay {
+        /// Opening.
+        open: bool,
+    },
+}
+
 /// Something that happened during a step, for the server and client sides
 /// (and the scenario test) to read.
 #[derive(Clone, Debug, PartialEq)]
@@ -489,6 +511,9 @@ pub struct World {
     /// The reports of the players' ships (`IObjAffect::slot_6c`), for their
     /// client ([`World::take_ship_reports`]).
     ship_reports: Vec<(ObjHandle, i64)>,
+    /// What the doors told their objects' wrappers, for a client
+    /// ([`World::take_door_notices`]).
+    pub(crate) door_notices: Vec<(ObjHandle, DoorNotice)>,
     /// The events of the server's phantoms that a single-player client's
     /// physics steps found, with their system
     /// ([`World::take_left_phantom_events`]).
@@ -623,6 +648,7 @@ impl World {
             client_equip_events: Vec::new(),
             cloak_switches: 0,
             ship_reports: Vec::new(),
+            door_notices: Vec::new(),
             left_phantom_events: Vec::new(),
         }
     }
@@ -738,6 +764,11 @@ impl World {
     /// The CRT random generator (`rand()`, decision T11).
     pub fn rng(&mut self) -> &mut CrtRand {
         &mut self.rng
+    }
+
+    /// Takes what the doors said since the last call, in order.
+    pub fn take_door_notices(&mut self) -> Vec<(ObjHandle, DoorNotice)> {
+        std::mem::take(&mut self.door_notices)
     }
 
     /// Takes the events since the last call.
