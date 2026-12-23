@@ -146,6 +146,9 @@ impl Win3dView {
 pub struct LineBatchers {
     pub a: LineBatcher,
     pub b: LineBatcher,
+    /// The interface pass's opacity, which the lines' colours take
+    /// (`BaseWalkFadeInterfaceColor`); 1 outside it.
+    pub opacity: f32,
 }
 
 impl Default for LineBatchers {
@@ -170,6 +173,7 @@ impl LineBatchers {
         LineBatchers {
             a: LineBatcher::new(false),
             b: LineBatcher::new(true),
+            opacity: 1.0,
         }
     }
 
@@ -205,6 +209,8 @@ impl LineBatchers {
         edge: u32,
         width: f32,
     ) {
+        let color = super::fade::fade_color(color, self.opacity, false);
+        let edge = super::fade::fade_color(edge, self.opacity, false);
         let target = match batch {
             Batch::A => &self.a,
             Batch::B => &self.b,

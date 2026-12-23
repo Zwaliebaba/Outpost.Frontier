@@ -706,6 +706,10 @@ pub struct Ui {
     /// Whether the software cursor is drawn (`GetClientMouseCursorDrawFlag`):
     /// the frame's pick runs only then.
     pub cursor_drawn: bool,
+    /// The software cursor is hidden by a look around with a held button
+    /// (walk mode, `BaseWalkShouldDrawInterface`), under which the
+    /// interface still draws while it fades.
+    pub look_shows_interface: bool,
     /// `G_ModalCaptureCount`: while non-zero only the captured control is
     /// updated.
     pub modal_capture_count: i32,
@@ -821,6 +825,7 @@ impl Ui {
             mouse_ray: Vector::new(0.0, 0.0, -1.0),
             cursor: (0, 0),
             cursor_drawn: true,
+            look_shows_interface: false,
             cursor_requests: Vec::new(),
             current_cursor: None,
             requests: std::collections::VecDeque::new(),

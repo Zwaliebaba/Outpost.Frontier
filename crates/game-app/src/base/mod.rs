@@ -22,3 +22,6 @@ pub mod room_scenes;
 pub mod scene_components;
 pub mod script_psys;
 pub mod script_sequence;
+pub mod walk;
+mod walk_host;
+pub mod walk_mode;

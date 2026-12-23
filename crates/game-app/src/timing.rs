@@ -111,6 +111,9 @@ pub struct ClientTiming<C: Clock> {
     fps_cap: f32,
     /// The oracle's frame (`OracleFrameSeconds`), when the mode is on.
     oracle_frame: Option<f64>,
+    /// The oracle's frames last at least `oracle_frame` but step by the time
+    /// they took (port only, the script's `realtime`).
+    oracle_realtime: bool,
 }
 
 impl<C: Clock> ClientTiming<C> {
@@ -137,6 +140,7 @@ impl<C: Clock> ClientTiming<C> {
             accumulated: 0.0,
             fps_cap: DEFAULT_FPS_CAP,
             oracle_frame: None,
+            oracle_realtime: false,
         }
     }
 
@@ -163,7 +167,10 @@ impl<C: Clock> ClientTiming<C> {
             sleep();
         };
         self.delta.swap();
-        let dt = self.oracle_frame.unwrap_or(dt);
+        let dt = match self.oracle_frame {
+            Some(step) if !self.oracle_realtime => step,
+            _ => dt,
+        };
         self.dt_raw = dt;
         let max_frame = 1.0 / f64::from(MAX_FPS);
         self.dt_capped = if dt < max_frame { dt } else { max_frame };
@@ -358,6 +365,20 @@ impl<C: Clock> ClientTiming<C> {
         self.oracle_frame = seconds;
     }
 
+    /// The oracle mode's frames step by their measured time from now on, as
+    /// a player's do; each still waits out its 1/30 s (port only: a client
+    /// on a server keeps to the server's time, however slow the machine).
+    pub fn set_oracle_realtime(&mut self) {
+        self.oracle_realtime = true;
+    }
+
+    /// The last frame's measured time, or the oracle's step; not zero while
+    /// paused, unlike [`Self::frame_time_raw`].
+    #[must_use]
+    pub fn last_step(&self) -> f64 {
+        self.dt_raw
+    }
+
     /// `Timing::UpdateGlobalTime(dt)` (`TickClientFrame`'s first step).
     pub fn update_global_time(&mut self, dt: f64) {
         self.timing.update_global_time(dt);
@@ -427,6 +448,19 @@ mod tests {
         t.update(true, 0, || panic!("no wait"));
         assert_eq!(t.frame_time_capped(), 1.0 / 30.0);
         assert_eq!(t.accumulated(), 3.0 / 30.0);
+        // With the script's `realtime` it steps by its 90 ms, and a quick
+        // one still waits.
+        t.set_oracle_realtime();
+        c.0.advance(90_000, 90);
+        t.update(false, 0, || panic!("no wait"));
+        assert!((t.last_step() - 0.09).abs() < 1e-9, "{}", t.last_step());
+        let mut sleeps = 0;
+        t.update(false, 0, || {
+            sleeps += 1;
+            c.0.advance(1000, 1);
+        });
+        assert_eq!(sleeps, 34);
+        assert!((t.last_step() - 0.034).abs() < 1e-9, "{}", t.last_step());
     }
 
     #[test]
