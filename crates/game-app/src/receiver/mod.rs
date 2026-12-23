@@ -4572,6 +4572,7 @@ mod tests {
         use_item(&mut r, 12, 0x13, 1);
         use_item(&mut r, 11, 0x15, 1);
         assert_eq!(r.player.equipment, [item(0x13, 3), item(0x14, 1)]);
+        assert_eq!(r.player.equip_generation, 0);
         // Part of a stack: the rest counts as undamaged.
         use_item(&mut r, 11, 0x13, 2);
         let mut rest = item(0x13, 1);
@@ -4581,6 +4582,7 @@ mod tests {
         use_item(&mut r, 11, 0x14, 1);
         assert_eq!(r.player.equipment.len(), 1);
         assert_eq!(r.player.equipment[0].id, 0x13);
+        assert_eq!(r.player.equip_generation, 2, "one for each removal");
         assert!(r.unported_effects.is_empty());
         // The same outside single player, where the object's cargo goes
         // too (`remote_objects`).
