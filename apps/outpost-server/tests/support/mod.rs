@@ -144,9 +144,43 @@ impl Server {
     }
 }
 
+/// The save files under the server's user-data folder, sorted.
+pub fn save_files(user: &Path) -> Vec<PathBuf> {
+    let accounts = std::fs::read_dir(user.join("Accts/MultiPlayer")).expect("the accounts");
+    let mut files = Vec::new();
+    for account in accounts.flatten().filter(|a| a.path().is_dir()) {
+        let saves = std::fs::read_dir(account.path()).expect("an account");
+        files.extend(saves.flatten().map(|f| f.path()));
+    }
+    files.retain(|f| f.extension().is_some_and(|e| e == "fl"));
+    files.sort();
+    files
+}
+
 /// Starts the server on `outdir/` with its files in `dir`; `options` are
 /// more lines of its configuration's `[server]`.
 pub fn start_server(dir: &Path, options: &str) -> Server {
+    start(
+        dir,
+        options,
+        Command::new(env!("CARGO_BIN_EXE_OutpostServer")),
+    )
+}
+
+/// [`start_server`] with a console of the server's own on Windows, as when
+/// a player starts it.
+pub fn start_server_with_console(dir: &Path, options: &str) -> Server {
+    #[allow(unused_mut, reason = "Windows only")]
+    let mut command = Command::new(env!("CARGO_BIN_EXE_OutpostServer"));
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NEW_CONSOLE);
+    }
+    start(dir, options, command)
+}
+
+fn start(dir: &Path, options: &str, mut command: Command) -> Server {
     let config = dir.join("OutpostServer.toml");
     let text = format!(
         "[server]\nname = \"G3\"\n{options}[network]\naddress = \"127.0.0.1\"\nport = 0\n[paths]\ninstall_dir = {}\nuser_data = {}\n",
@@ -154,7 +188,7 @@ pub fn start_server(dir: &Path, options: &str) -> Server {
         toml_string(&dir.join("user")),
     );
     std::fs::write(&config, text).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_OutpostServer"))
+    let mut child = command
         .arg("--config")
         .arg(&config)
         .stdin(Stdio::piped())

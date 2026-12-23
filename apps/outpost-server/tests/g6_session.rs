@@ -31,7 +31,7 @@ use neuron_core::id::create_id;
 
 use support::{
     GROUP_CONTROL, Pilot, Relay, START_BASE, STEP_WAIT, chat_text, data_root, dock_point,
-    fresh_dir, join, start_server, step, trade, update_ship,
+    fresh_dir, join, save_files, start_server, step, trade, update_ship,
 };
 
 const NAMES: [&str; 4] = ["Ann", "Bob", "Cid", "Dot"];
@@ -282,14 +282,8 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// Each player's save file: the one that holds its character's name.
-fn save_files(user: &Path) -> [PathBuf; 4] {
-    let accounts = std::fs::read_dir(user.join("Accts/MultiPlayer")).expect("the accounts");
-    let mut files = Vec::new();
-    for account in accounts.flatten().filter(|a| a.path().is_dir()) {
-        let saves = std::fs::read_dir(account.path()).expect("an account");
-        files.extend(saves.flatten().map(|f| f.path()));
-    }
-    files.retain(|f| f.extension().is_some_and(|e| e == "fl"));
+fn players_files(user: &Path) -> [PathBuf; 4] {
+    let files = save_files(user);
     assert_eq!(files.len(), 4, "a file for each character: {files:?}");
     NAMES.map(|name| {
         let hex: String = name.encode_utf16().map(|c| format!("{c:04x}")).collect();
@@ -414,7 +408,7 @@ fn four_clients_play_a_session() {
         &["Ann lands", "Bob lands"],
     ]);
     // The players' trade is saved with the dock.
-    let files = save_files(&dir.join("user"));
+    let files = players_files(&dir.join("user"));
     assert_eq!(saved(&files[ANN], "money"), ["2400"]);
     assert_eq!(saved(&files[BOB], "money"), ["1600"]);
     assert_eq!(cargo(&files[ANN]), [(BATTERY, 4), (KIT, 3)]);

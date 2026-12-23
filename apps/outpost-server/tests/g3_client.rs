@@ -28,7 +28,6 @@
 
 mod support;
 
-#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -42,8 +41,8 @@ use neuron_core::id::create_id;
 use neuron_core::net::transport::{Transport, TransportEvent};
 
 use support::{
-    Pilot, STEP_WAIT, data_root, expect, fresh_dir, join, send, send_common, start_server, trade,
-    update_ship,
+    Pilot, STEP_WAIT, Server, data_root, expect, fresh_dir, join, save_files, send, send_common,
+    start_server, start_server_with_console, trade, update_ship,
 };
 
 const ACCOUNTS: [&str; 2] = [
@@ -259,26 +258,54 @@ fn flight_and_combat(first: &mut Pilot, second: &mut Pilot, at: [f32; 3]) {
 
 /// An interrupt (SIGINT, as Ctrl-C sends) stops the server as `quit` does:
 /// the players are logged out and saved, the server reports its stop and
-/// exits normally. Signals are sent with `kill`, so the test is Unix only;
-/// on Windows the same handler takes Ctrl-C and the console's close.
+/// exits normally.
 #[cfg(unix)]
 #[test]
 fn an_interrupt_stops_the_server_as_quit_does() {
+    stops_as_quit_does("interrupt", |server| {
+        let sent = Command::new("kill")
+            .arg("-INT")
+            .arg(server.child.id().to_string())
+            .status()
+            .expect("kill runs");
+        assert!(sent.success());
+    });
+}
+
+/// The server's window closed with a player in space (PT141): Windows
+/// ends the process as soon as the handler of the close returns, so it
+/// may not return before the players are saved.
+#[cfg(windows)]
+#[test]
+fn the_closed_window_stops_the_server_as_quit_does() {
+    stops_as_quit_does("close", |server| {
+        // Without /F it asks the window to close, as its X does.
+        let sent = Command::new("taskkill")
+            .args(["/PID", &server.child.id().to_string()])
+            .status()
+            .expect("taskkill runs");
+        assert!(sent.success());
+    });
+}
+
+/// A server with a player in space is stopped by `stop`: it logs the
+/// player out, writes the character's file and ends well.
+fn stops_as_quit_does(name: &str, stop: impl FnOnce(&Server)) {
     if data_root("the interrupt test").is_none() {
         return;
     }
-    let dir = fresh_dir("sigint");
-    let mut server = start_server(&dir, "");
+    let dir = fresh_dir(name);
+    let mut server = start_server_with_console(&dir, "");
     let (address, fingerprint) = server.ready();
     let pilot = join(address, &fingerprint, ACCOUNTS[0], "Gate Five", 1);
-    let sent = Command::new("kill")
-        .arg("-INT")
-        .arg(server.child.id().to_string())
-        .status()
-        .expect("kill runs");
-    assert!(sent.success());
+    // The launch's autosave goes, so that a file is the stop's.
+    let saves = save_files(&dir.join("user"));
+    assert_eq!(saves.len(), 1, "{saves:?}");
+    std::fs::remove_file(&saves[0]).unwrap();
+    stop(&server);
     server.wait_for("LOG: Logout on account", STEP_WAIT);
     server.ended();
+    assert_eq!(save_files(&dir.join("user")), saves, "the character's file");
     drop(pilot);
     let _ = std::fs::remove_dir_all(&dir);
 }

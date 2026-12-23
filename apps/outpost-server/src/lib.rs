@@ -303,11 +303,17 @@ fn serve(
 /// `IServerImpl::Shutdown`'s `PlayerDB::logout_all`: every session in use
 /// logs out (autosaving its character), then the reports are logged.
 fn shutdown(host: &mut ServerHost<Host>) {
+    let started = Instant::now();
     let sessions: Vec<u32> = host.logic.players.active_ids().collect();
+    let count = sessions.len();
     let mut cx = host.cx();
     for session in sessions {
         game_logic::login::logout(&mut cx, session);
     }
+    notice(&format!(
+        "Players logged out and saved: {count}, in {} msec",
+        started.elapsed().as_millis()
+    ));
     neuron_core::net::transport::Transport::flush(&mut *host.transport().borrow_mut());
     game_logic::host::drain_reports(&mut host.logic.reports);
 }
