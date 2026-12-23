@@ -815,3 +815,108 @@ fn or03s_ring_dust_draws_as_the_oracle_draws() {
     println!("or03: runs in the C++ run {cpp:?}");
     assert_eq!(port, cpp, "the draws at system entry");
 }
+
+/// PT125: after a jump the new system's asteroid bands are baked in the
+/// jump tunnel, with the tunnel's light. The C++ client's run jg1 (run
+/// 51236108699) jumps from he01 to he03; its `band` records at the arrival
+/// name one light more than the system's, first in each bake: direction
+/// (0.0539636, -0.696142, 0.715873), colour (167, 167, 209). The four
+/// fields' bands of he03 baked with that light have the C++'s two sides.
+///
+/// The frame that enters the system is not an update of the bands, the next
+/// one counts, and the one after bakes; the bake stays when the light goes.
+#[test]
+fn he03s_bands_keep_the_jump_tunnels_light() {
+    use game_app::space_state::{SpaceApp, update_bands};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut fields = EntryFields::default();
+    let system = create_id(b"he03");
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut ClientObjects::default(),
+        &mut fields,
+        system,
+    );
+    let path = game_app::star_system::system_file_path(&world, system).expect("he03's path");
+    let file = game_app::star_system::StarSystemFile::load(&source, &path).expect("he03's file");
+    let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+    let _ = app.cameras.switch_mode(b"third_person");
+    let igraph = std::fs::read(root.join("data/igraph.ini")).expect("igraph.ini");
+    assert!(app.scene.graphs.load(b"igraph.ini", igraph) > 0);
+    app.scene.set_system(Some(&file), &path);
+    app.scene.lights.game = vec![game_app::scene_lights::tunnel_light(
+        [0.053_963_6, -0.696_142, 0.715_873],
+        [167, 167, 209],
+        [6266.9, -193.5, 85650.0],
+    )];
+    app.scene.lights.rebuild_grid();
+
+    app.system_switched = true;
+    let baked = |fields: &EntryFields| -> Vec<bool> {
+        fields
+            .fields
+            .iter()
+            .filter_map(|f| f.band.as_ref().map(|b| b.baked))
+            .collect()
+    };
+    for _ in 0..2 {
+        update_bands(&mut app, &mut fields, 0.0);
+        assert_eq!(baked(&fields), [false; 4]);
+    }
+    update_bands(&mut app, &mut fields, 0.0);
+    assert_eq!(baked(&fields), [true; 4]);
+    // Out of the tunnel the light is gone; the bands keep it.
+    app.scene.lights.game.clear();
+    app.scene.lights.rebuild_grid();
+    update_bands(&mut app, &mut fields, 0.0);
+
+    let cpp: [(u32, [f32; 3], [f32; 3]); 4] = [
+        (
+            0xafc1_a547,
+            [0.204_537, 0.215_302, 0.419_839],
+            [1.0, 1.0, 0.964_108],
+        ),
+        (
+            0x9937_e8c7,
+            [0.493_879, 0.4043, 0.470_626],
+            [1.0, 0.893_095, 0.840_08],
+        ),
+        (
+            0xb0e5_73c7,
+            [0.874_559, 0.645_262, 0.478_556],
+            [0.934_125, 0.873_362, 0.966_309],
+        ),
+        (
+            0x9128_b144,
+            [0.659_401, 0.507_193, 0.445_873],
+            [1.0, 0.954_449, 0.999_101],
+        ),
+    ];
+    for (zone, a, b) in cpp {
+        let field = fields.fields.iter().find(|f| f.zone == zone).expect("zone");
+        let point = field.band.as_ref().expect("its band").points[0];
+        println!("{zone:x}: {:?} {:?}", point.side_a, point.side_b);
+        for (got, want) in point
+            .side_a
+            .iter()
+            .chain(&point.side_b)
+            .zip(a.iter().chain(&b))
+        {
+            assert!((got - want).abs() < 2e-5, "{zone:x}: {got} for {want}");
+        }
+    }
+}

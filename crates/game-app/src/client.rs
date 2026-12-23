@@ -7632,8 +7632,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             // the draw pass, which lowers it).
             let mut rng = std::mem::take(&mut link.receiver.objects.rand);
             let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
+            let paused = core.clock.skip_local_server_tick(!core.multiplayer);
             interface.with_scene(&mut |models| {
                 space_state::update_scene(app, link, world, models, options, lighting, now, dt);
+                // The fields' update runs with the frame's simulation.
+                if !paused {
+                    space_state::update_bands(app, fields, now);
+                }
                 if in_tunnel {
                     app.effects.band_pieces.clear();
                     app.effects.ring_pieces.clear();
