@@ -20,6 +20,7 @@ use game_logic::login::{
 };
 use game_logic::player::CharacterId;
 use game_logic::server::{Cx, Logic, RecordingSink};
+use game_logic::session;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::World;
 use game_sim::object::world::WorldConfig;
@@ -330,4 +331,99 @@ fn multiplayer_accounts_on_outdir() {
         create: false,
     };
     assert_eq!(login::login(&mut cx, &files, &stranger, 2), 2);
+}
+
+/// The client's request itself (`IServerImpl::CreateNewCharacter`) goes
+/// through the registry's checks: a name another account's character has
+/// is refused, a name of the own account's too, with its file left as it
+/// is, a sixth character is not made, and a new character is found by its
+/// name at once.
+#[test]
+fn a_created_character_passes_the_registry_on_outdir() {
+    let outdir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir");
+    let Some(config) = DataConfig::read(&Host::new(&outdir), b"OutpostFrontier.ini") else {
+        println!("outdir/ is missing: no characters");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(outdir.join("data")), &config, None);
+    let ini = std::fs::read(outdir.join("OutpostFrontier.ini")).expect("ini");
+    let user_data = scratch("characters-mp");
+    let _ = std::fs::remove_dir_all(user_data.join("Accts"));
+    let files = ServerFiles {
+        exe_dir: outdir.clone(),
+        data_dir: outdir.join("data"),
+        initial_world: ServerFiles::read_initial_world(&ini),
+        accounts: AccountsRoot::new(&user_data, true),
+    };
+    let world_config = WorldConfig {
+        single_player: false,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), world_config);
+    let mut logic = Logic::new(Box::new(RecordingSink::default()), 2, true);
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    for (session, account) in [(1, "Lead"), (2, "Wing")] {
+        let info = LoginInfo {
+            account_name: wide(account),
+            create: true,
+        };
+        assert_eq!(login::login(&mut cx, &files, &info, session), 3);
+    }
+    let create = |cx: &mut Cx<'_>, session: u32, name: &str| {
+        let info = CreateCharacterInfo {
+            name: wide(name),
+            faction: create_id(b"new_player"),
+            base: create_id(b"he01_01_base"),
+            package: create_id(b"ge_fighter"),
+            pilot: create_id(b"rellan"),
+        };
+        session::create_new_character(cx, &files, &info, session);
+    };
+    let file = |account: &str, name: &str| {
+        files
+            .accounts
+            .account_dir(&wide(account))
+            .join(format!("{}.fl", hashed_name(&wide(name))))
+    };
+    let characters = |cx: &Cx<'_>, account: &str| {
+        let id = cx.logic.accounts.find_by_name(&wide(account));
+        cx.logic
+            .accounts
+            .get(id.expect("the account"))
+            .expect("registered")
+            .characters
+            .clone()
+    };
+
+    create(&mut cx, 1, "Hawk");
+    assert_eq!(characters(&cx, "Lead"), [wide("Hawk")]);
+    assert_eq!(
+        cx.logic.accounts.find_by_character_name(&wide("Hawk")),
+        cx.logic.accounts.find_by_name(&wide("Lead"))
+    );
+
+    // The other account's request for the name, in any case.
+    create(&mut cx, 2, "hawk");
+    assert!(characters(&cx, "Wing").is_empty());
+    assert!(!file("Wing", "Hawk").exists());
+
+    // The own account's: the character there stays as it was played.
+    std::fs::write(file("Lead", "Hawk"), b"played").expect("the save");
+    create(&mut cx, 1, "Hawk");
+    assert_eq!(characters(&cx, "Lead").len(), 1);
+    assert_eq!(
+        std::fs::read(file("Lead", "Hawk")).expect("kept"),
+        b"played"
+    );
+
+    for name in ["Kite", "Crow", "Wren", "Lark", "Rook"] {
+        create(&mut cx, 1, name);
+    }
+    assert_eq!(characters(&cx, "Lead").len(), 5);
+    assert!(file("Lead", "Lark").exists() && !file("Lead", "Rook").exists());
 }

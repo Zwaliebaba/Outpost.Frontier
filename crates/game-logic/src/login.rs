@@ -684,8 +684,9 @@ pub struct CreateCharacterInfo {
     pub pilot: u32,
 }
 
-/// `PlayerData_CreateNewCharacter`: the character's file in the account
-/// folder, named by the hash of its name, made from the executable's
+/// `PlayerData_CreateNewCharacter`, the inner half of
+/// [`create_character`], without its checks: a file of that name is
+/// written over. The character's file in the account folder, named by the hash of its name, made from the executable's
 /// `NewCharacter.fl` (`MPNewCharacter.fl` outside single player) with the
 /// `%%...%%` values filled in and `%%Package%%` replaced by the package's
 /// ship and loadout; then the file is loaded as a character. `false`
