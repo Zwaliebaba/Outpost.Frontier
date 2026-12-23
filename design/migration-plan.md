@@ -565,7 +565,8 @@ the gate checkable with seven items:
   are Cargo features. For every pull request Rust CI's job `Features` lints
   and tests the four packages that have one with all three off and with all
   three on, and its other jobs the defaults (walk mode alone). The other five
-  combinations run every night (`features.yml`). The nebula's shaders and the
+  combinations run every night (`features.yml`, #1088; its first run on main,
+  51418371833, is green in all five). The nebula's shaders and the
   client in a nebula are measured on Windows' software device. Widescreen is
   no feature: the interface's layout is built on it (O7, P4.13, D343), and a
   4:3 surface moves nothing.
