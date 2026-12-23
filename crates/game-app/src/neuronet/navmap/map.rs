@@ -149,7 +149,7 @@ fn set_colour(mesh: &dyn ControlMesh, rgba: [u8; 4]) {
 }
 
 /// `NavMapScaleMeshRotation`: the rotation times `factor`.
-fn scale_rotation(mesh: &mut dyn ControlMesh, factor: f32) {
+pub(super) fn scale_rotation(mesh: &mut dyn ControlMesh, factor: f32) {
     let t = mesh.transform();
     mesh.set_transform(Transform::new(scale(&t.rotation, factor), t.translation));
 }

@@ -1391,6 +1391,28 @@ impl Engine {
         self.compute_extent(id, flags & 1 == 0)
     }
 
+    /// `GetInstanceExtent(instance, 0)` on a shared scene: what
+    /// [`Engine::instance_extent`] answers, a stale extent computed again
+    /// without being kept. `None` for a missing instance.
+    #[must_use]
+    pub fn subtree_extent(&self, id: Option<InstanceId>) -> Option<(f32, Vector)> {
+        let id = id.filter(|&id| self.instance(id).is_some())?;
+        Some(self.peek_extent(id))
+    }
+
+    fn peek_extent(&self, id: InstanceId) -> (f32, Vector) {
+        let instance = self.get(id);
+        if instance.extent > 0.0 {
+            return (instance.extent, instance.extent_vec);
+        }
+        let spheres: Vec<_> = self
+            .children_of(id)
+            .into_iter()
+            .map(|at| self.peek_extent(at))
+            .collect();
+        self.enclose(id, &spheres)
+    }
+
     /// `EngineComputeInstanceExtent`.
     fn compute_extent(&mut self, id: InstanceId, recursive: bool) -> (f32, Vector) {
         let instance = self.get(id);
@@ -1400,6 +1422,35 @@ impl Engine {
         if instance.extent > 0.0 {
             return (instance.extent, instance.extent_vec);
         }
+        // The reference computes every child's extent a second time for
+        // the radius; the cached result is the same.
+        let spheres: Vec<_> = self
+            .children_of(id)
+            .into_iter()
+            .map(|at| self.compute_extent(at, true))
+            .collect();
+        let (radius, centre) = self.enclose(id, &spheres);
+        let instance = self.get_mut(id);
+        instance.extent = radius;
+        instance.extent_vec = centre;
+        (radius, centre)
+    }
+
+    /// The children of `id` in their order.
+    fn children_of(&self, id: InstanceId) -> Vec<InstanceId> {
+        let mut children = Vec::new();
+        let mut child = self.get(id).first_child;
+        while let Some(at) = child {
+            children.push(at);
+            child = self.get(at).next_sibling;
+        }
+        children
+    }
+
+    /// The sphere around an instance's own one and its children's
+    /// (`spheres`, in the children's order and spaces), in its space.
+    fn enclose(&self, id: InstanceId, spheres: &[(f32, Vector)]) -> (f32, Vector) {
+        let instance = self.get(id);
         let world = instance.transform.matrix;
         let own_r = instance.transform.extra;
         let own_world = transform_xform(&world, instance.transform.extra_vec).to_words();
@@ -1408,16 +1459,9 @@ impl Engine {
             core::array::from_fn(|a| r(f64::from(own_world[a]) - f64::from(own_r)));
         let mut max_v: [f32; 3] =
             core::array::from_fn(|a| r(f64::from(own_world[a]) + f64::from(own_r)));
-        let mut children = Vec::new();
-        let mut child = self.get(id).first_child;
-        while let Some(at) = child {
-            children.push(at);
-            child = self.get(at).next_sibling;
-        }
-        let mut child_spheres = Vec::with_capacity(children.len());
-        for &at in &children {
+        let mut child_spheres = Vec::with_capacity(spheres.len());
+        for (at, &(child_r, child_local)) in self.children_of(id).into_iter().zip(spheres) {
             let child_xf = self.get(at).transform.matrix;
-            let (child_r, child_local) = self.compute_extent(at, true);
             let child_world = transform_xform(&child_xf, child_local).to_words();
             for a in 0..3 {
                 let lo = r(f64::from(child_world[a]) - f64::from(child_r));
@@ -1444,22 +1488,16 @@ impl Engine {
         if own_sphere > f64::from(radius) {
             radius = r(own_sphere);
         }
-        // The reference computes every child's extent a second time here;
-        // the cached result is the same.
-        for &at in &children {
-            let child_xf = self.get(at).transform.matrix;
-            let (child_r, child_local) = self.compute_extent(at, true);
-            let child_world = transform_xform(&child_xf, child_local).to_words();
-            let child_sphere = r(distance(&child_world, &centre) + f64::from(child_r));
+        for (child_r, child_world) in &child_spheres {
+            let child_sphere = r(distance(child_world, &centre) + f64::from(*child_r));
             if child_sphere > radius {
                 radius = child_sphere;
             }
         }
-        let local_centre = inverse_transform(&world, Vector::from_words(centre));
-        let instance = self.get_mut(id);
-        instance.extent = radius;
-        instance.extent_vec = local_centre;
-        (radius, local_centre)
+        (
+            radius,
+            inverse_transform(&world, Vector::from_words(centre)),
+        )
     }
 }
 

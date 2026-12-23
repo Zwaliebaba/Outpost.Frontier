@@ -13,12 +13,9 @@
 //! data and the player's visit flags: [`build_rows`];
 //! `SortCommodityByBaseRows`: [`sort_rows`]), `IsCommodityByBaseListedName`,
 //! the construction and `Create`, `RefreshRows`, `SetProperty`'s scroll,
-//! sort, close and row clicks, `Update`'s colours and the closes it can
-//! test, `OnEvent`'s close. Left for later (D1240): the inventory's button
-//! opening the window, a row click's `NavMapRequestFocus`, `Update`'s
-//! closes on the navigation bar's service window or animation, an active
-//! NeuroNet panel and a NeuroNet screen, and `OnEvent`'s pick-block tests
-//! of a NeuroNet screen and a location transition.
+//! sort, close and row clicks, `Update`'s colours and closes, `OnEvent`'s
+//! close. A row click's `NavMapRequestFocus` waits for the bar, which opens
+//! the navigation map on it.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -630,7 +627,7 @@ impl NnCommodityByBase {
                 return true;
             }
         }
-        ui.services.skip_local_server_tick() || ui.services.letterbox_visible() || !ui.cursor_drawn
+        ui.services.server_tick_paused() || ui.services.letterbox_visible() || !ui.cursor_drawn
     }
 
     /// `Update`'s colours: each visible column title idle, the sorted
@@ -871,7 +868,7 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32, pick_blocked: bool) -> bool {
 /// blocks; in space, no player ship. (A NeuroNet screen and a location
 /// transition: D1240.)
 pub fn mouse_pick_blocked(ui: &mut Ui, id: NodeId) -> bool {
-    if !ui.cursor_drawn || ui.services.skip_local_server_tick() {
+    if !ui.cursor_drawn || ui.services.server_tick_paused() {
         return true;
     }
     let docked = ui

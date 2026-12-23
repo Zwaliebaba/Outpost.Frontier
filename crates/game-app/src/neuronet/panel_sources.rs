@@ -270,6 +270,8 @@ impl PanelSources {
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
         inputs.navmap.multiplayer = !frame.single_player;
+        inputs.navmap.best_path_answer =
+            player.map_or((0, 0), |p| (p.best_path_answers, p.nav_map_no_best_path));
         inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
         // The focus request the map opens on (`G_NavMapRequestedSystem`),
         // with its system's name and whether the map names it.

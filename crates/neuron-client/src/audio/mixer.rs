@@ -30,6 +30,8 @@
 // the reference takes that side, which needs negated comparisons.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use neuron_core::num::trunc_to_i32_via_i64;
+
 use super::listener::{Listener, Pose};
 use super::mix::{
     DEFAULT_MAX_3D_PAN, clamp_pan_2d, elapsed_frames, frequency_for_pitch, pan_3d,
@@ -266,6 +268,25 @@ pub trait SoundSource {
     fn velocity(&self) -> Option<[f32; 3]> {
         None
     }
+    /// `GetConeAngles`, `GetConeOrientation` and `GetConeOutsideVolume`
+    /// (+0x3c..+0x44) of a 3D source with a cone. None by default; the
+    /// software path does not ask.
+    fn cone(&self) -> Option<SourceCone> {
+        None
+    }
+}
+
+/// A 3D source's cone, as its slots answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceCone {
+    /// The whole angles in degrees inside which the source is at its full
+    /// volume and outside which it has [`Self::outside_db`].
+    pub inside: u32,
+    pub outside: u32,
+    /// The world direction the cone opens to.
+    pub direction: [f32; 3],
+    /// The attenuation outside the cone, in decibels.
+    pub outside_db: f32,
 }
 
 /// The client's sources by key.
@@ -337,6 +358,22 @@ pub struct Emitter {
     pub max_distance: f32,
     /// `MUTE3DATMAXDISTANCE`.
     pub mute_at_max_distance: bool,
+    /// The cone (`SetConeAngles`, `SetConeOrientation`,
+    /// `SetConeOutsideVolume`), when the source has one.
+    pub cone: Option<EmitterCone>,
+}
+
+/// The cone of a voice of a 3D archetype.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmitterCone {
+    /// The whole angles in degrees, at most 360.
+    pub inside: u32,
+    pub outside: u32,
+    /// The direction, Z scaled as the listener's.
+    pub direction: [f32; 3],
+    /// The volume outside the cone in hundredths of a decibel,
+    /// `-10000..=0`.
+    pub outside_volume: i32,
 }
 
 /// The capabilities a voice has, from its archetype's buffer flags.
@@ -890,6 +927,21 @@ impl<K: Copy + PartialEq> Mixer<K> {
         if emitter {
             let mut velocity = source.velocity().unwrap_or([0.0; 3]);
             velocity[2] = (f64::from(self.listener.coord_scale) * f64::from(velocity[2])) as f32;
+            let cone = source.cone().map(|c| {
+                let [x, y, z] = c.direction;
+                EmitterCone {
+                    inside: c.inside.min(360),
+                    outside: c.outside.min(360),
+                    direction: [
+                        x,
+                        y,
+                        (f64::from(self.listener.coord_scale) * f64::from(z)) as f32,
+                    ],
+                    outside_volume: trunc_to_i32_via_i64(f64::from(
+                        ((f64::from(c.outside_db) * 100.0) as f32).clamp(-10000.0, 0.0),
+                    )),
+                }
+            });
             backend.set_emitter(
                 instance.voice,
                 &self.listener,
@@ -899,6 +951,7 @@ impl<K: Copy + PartialEq> Mixer<K> {
                     min_distance: pose.min_distance,
                     max_distance: pose.max_distance,
                     mute_at_max_distance: instance.caps.mute_at_max_distance,
+                    cone,
                 },
             );
         }

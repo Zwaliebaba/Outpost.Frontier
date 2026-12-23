@@ -159,9 +159,9 @@ pub fn apply_rich_styles(contents: &[u8], styles: &mut StyleCollection) {
 }
 
 /// `ChatRegisterTextStyles` (`chat_init.cpp:95`): the client's compiled-in
-/// text styles, registered after `rich_fonts.ini`'s (`InitializeEngine`
-/// runs it once `DataConfig::startup` has loaded the fonts), so the ones
-/// they share are the table's. Each is one attribute node that sets every
+/// text styles, registered before `rich_fonts.ini`'s (`InitializeEngine`
+/// runs it before `LoadClientIniData`, which loads the fonts), so the ones
+/// they share are the file's. Each is one attribute node that sets every
 /// bit (`set_style(id, attrs)`), but for 0x4433, a list of the HUD
 /// chrome's colour in font 1 and a centred justify. Four take the HUD
 /// chrome colour (`chrome`, bytes R, G, B) and 0x3d0a the pulse amber
@@ -256,16 +256,12 @@ mod tests {
     }
 
     /// `ChatRegisterTextStyles`: the NeuroNet body style 0x9ca4 is font 0
-    /// in the HUD chrome; the table overrides an ini style it shares
-    /// (0x828b, `STYLE_BUTTON`); 0x3d0a is the amber over the same record;
-    /// 0x4433 is the chrome in font 1, centred.
+    /// in the HUD chrome; 0x3d0a is the amber over the same record; 0x4433
+    /// is the chrome in font 1, centred. An ini style they share (0x828b,
+    /// `STYLE_BUTTON`) is the ini's, read after them.
     #[test]
-    fn the_chat_styles_follow_the_ini_and_give_the_body_style() {
+    fn the_chat_styles_give_the_body_style_and_the_ini_comes_after_them() {
         let mut styles = StyleCollection::new();
-        apply_rich_styles(
-            b"[Style]\nname = STYLE_BUTTON\nfont = 6\ncolor = 1, 2, 3\n",
-            &mut styles,
-        );
         register_chat_styles(&mut styles, [0x87, 0xC3, 0xE0], [0xF5, 0xEA, 0x52]);
         let one = |id: u16| match styles.get(id).nodes.as_slice() {
             [RdlNode::Attributes(a)] => *a,
@@ -295,5 +291,12 @@ mod tests {
                 RdlNode::Justify(Justify::Center),
             ]
         );
+        let ini = b"[Style]\nname = STYLE_BUTTON\nfont = 6\ncolor = 1, 2, 3\n";
+        apply_rich_styles(ini, &mut styles);
+        let button = styles.get(0x828b).nodes.clone();
+        let RdlNode::Attributes(button) = &button[0] else {
+            panic!("{button:?}");
+        };
+        assert_eq!(button.attrs, 0x0302_0130);
     }
 }

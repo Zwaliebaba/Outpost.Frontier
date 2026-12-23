@@ -12,16 +12,14 @@
 //! `FClientShipGameobj::update`, `GameobjOwnerUpdate`), every beam's always
 //! (`FClientBeamGameobj::update`), and nothing for solars and asteroids
 //! (theirs runs in multiplayer only). The game objects' own parts (actions,
-//! effects, the jump, the bay countdown) are not here yet.
+//! effects, the jump, the bay countdown) are [`crate::space_state`]'s.
 //!
 //! After the beams the collision pass (`ClientObjDb_ProcessCollisions`,
 //! [`process_collisions`]): every live bullet's ray, then each collision
 //! event to both sides' `Slot194`. What the sides report to the local
 //! server (`SPMunitionCollision`, `SPObjCollision`) is returned for the
 //! frame to send; the munitions' hits and the collisions come back in
-//! [`FrameHits`] for the hit effects and the HUD's damage arrows (D1117);
-//! the shields' hits are not ported yet
-//! (D1423).
+//! [`FrameHits`] for the hit effects and the HUD's damage arrows (D1117).
 //!
 //! The render half (`UpdateMouseFlightDirection` after the scene begins,
 //! [`crate::player_behavior::PlayerFlight::update_mouse_flight`], the

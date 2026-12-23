@@ -215,7 +215,7 @@ impl NnScanner {
             && ui.find_by_name(b"NN_Trade").is_none()
             && !main_button_has_active_panel(ui)
             && !ui.services.nn_screen_up()
-            && !ui.services.skip_local_server_tick()
+            && !ui.services.server_tick_paused()
             && !ui.services.letterbox_visible()
     }
 
@@ -271,14 +271,7 @@ impl NnScanner {
                     0
                 };
                 if let Some(scroll) = self.inv.inventory_scroll {
-                    ui.property(
-                        scroll,
-                        Property::Other(
-                            0x38,
-                            (self.inv.first_row * 10).cast_unsigned() as usize,
-                            0,
-                        ),
-                    );
+                    ui.property(scroll, Property::ScrollValue(self.inv.first_row * 10));
                 }
             }
             self.inv.row_count = counter;

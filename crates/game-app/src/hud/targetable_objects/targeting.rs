@@ -186,7 +186,7 @@ impl TargetingInput {
             .map(|t| {
                 let type_flags = world.inspect(t).map_or(0, |v| v.type_bits);
                 let center = world.center_of_mass(t);
-                let (radius, _) = world.object_radius_r(t);
+                let (radius, _) = world.physical_radius_r(t);
                 let (screen, distance) =
                     project_contact(listener, surface, center, radius, player_pos);
                 let o = world.get(t).expect("checked");

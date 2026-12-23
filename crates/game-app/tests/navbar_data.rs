@@ -14,13 +14,15 @@
 //!   shipped INI's data path (`GetFileSysPath`). Without the variable it
 //!   prints a notice.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use game_app::base::nav_bar::{self, NavBar, NavBarButton};
 use game_app::oracle::layout::win_ini_lines;
 use game_app::startup_config::{StartupConfig, file_sys_path};
 use neuron_client::ui::services::UiServices;
-use neuron_client::ui::tree::{ACTIVE, NodeId, Ui, VISIBLE};
+use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, QuadHost, Ui, VISIBLE, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_core::vfs::Host;
 
@@ -153,6 +155,61 @@ fn the_bar_hides_while_the_cursor_is_not_drawn() {
     assert_eq!(shown(&ui, tab), 0, "no enabled service tab");
     assert_eq!(shown(&ui, desk.control), VISIBLE, "the desk tab greyed");
     assert_eq!(shown(&ui, room.control), ACTIVE | VISIBLE);
+}
+
+/// `NavBar::Draw`: nothing of the bar behind the pause menu (PT152), which
+/// holds the server's tick, nor without the cursor; a look around in walk
+/// mode draws it without the cursor.
+#[test]
+fn the_bar_is_not_drawn_while_the_pick_is_blocked() {
+    struct Paused(DataFiles, Rc<Cell<bool>>);
+    impl UiServices for Paused {
+        fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+            self.0.data_file(path)
+        }
+        fn docked(&mut self) -> bool {
+            true
+        }
+        fn server_tick_paused(&mut self) -> bool {
+            self.1.get()
+        }
+    }
+    /// A child of the bar that counts its draws.
+    struct Probe(Rc<Cell<u32>>);
+    impl Widget for Probe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn draw(&mut self, _: &mut Ui, _: NodeId, _: &mut dyn DrawHost) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let Some(mut ui) = ui() else { return };
+    let (id, _) = build(&mut ui);
+    let paused = Rc::new(Cell::new(false));
+    ui.services = Box::new(Paused(DataFiles(data_dir()), Rc::clone(&paused)));
+    let drawn = Rc::new(Cell::new(0));
+    let probe = Box::new(Probe(Rc::clone(&drawn)));
+    let probe = ui.create(probe, None, Some(id), &mut Payload::None);
+    ui.node_mut(probe.expect("the probe")).unwrap().flags |= ACTIVE | VISIBLE;
+    let draws = |ui: &mut Ui| {
+        drawn.set(0);
+        ui.draw_all(&mut QuadHost::default());
+        drawn.get()
+    };
+    ui.cursor_drawn = true;
+    assert_eq!(draws(&mut ui), 1);
+    paused.set(true);
+    assert_eq!(draws(&mut ui), 0, "behind the pause menu");
+    paused.set(false);
+    assert_eq!(draws(&mut ui), 1);
+    ui.cursor_drawn = false;
+    assert_eq!(draws(&mut ui), 0, "without the cursor");
+    ui.look_shows_interface = true;
+    assert_eq!(draws(&mut ui), 1, "a look around in walk mode");
 }
 
 /// `SetProperty(0x26)`: a button's click is kept for the base frame, once;

@@ -12,19 +12,8 @@
 //! shows the inventory ([`open_window`]; the dealer's re-open through the
 //! bar is D1135's, [`panel_opened`] standing in for it).
 //!
-//! The port so far is the windows' trees as they open with the player
-//! docked: the constructors, `Create`, both `Slot45`s, `BindControls`,
-//! `SetMode`, `Update` (the dealer's list from the base's market,
-//! [`super::market`]), `RefreshItemList` and `UpdateRowVisibility`,
-//! `FillItemRow` for the market's rows, the open (property 0x48, slot 23's
-//! 0xEF01) and the draw's state. Left for later (D1148): the player's ship
-//! in the inventory (its hardpoint and loadout rows, the 3D view's ship and
-//! the hold), the selection and everything it drives (the info card, the
-//! buy, sell and quantity controls, the error lines), the clicks beyond
-//! the close button, the filters, the scroll and the rows' hover (which
-//! are ported), drag and drop, the ship dealer's trade mode 2, the
-//! own inventory window, the jettison panel out of a base, the draw's bar
-//! quads, and the dealer's rank and player-stats requests.
+//! The register's row D1148 tells how the port came to its present state and
+//! what it does another way.
 
 use std::rc::Rc;
 
@@ -39,9 +28,13 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::wire::{WireWidget, join_column};
 use neuron_client::ui::factory::Factory;
+use neuron_client::ui::immediate::{capability, primitive, render_state};
 use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
-use neuron_core::math::{Matrix, Vector};
+use neuron_client::ui::services::{HoverKey, ToolTipHover};
+use neuron_client::ui::tree::{
+    ACTIVE, DrawHost, MeshPass, NodeId, Payload, Property, Ui, VISIBLE, Widget,
+};
+use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::num::trunc_to_i32;
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
@@ -541,16 +534,103 @@ fn carried_count(rows: &[LoadoutRow], arch: u32) -> i32 {
 fn cargo_occupied(rows: &[LoadoutRow]) -> f32 {
     let mut total = 0.0f32;
     for r in rows {
-        if r.hardpoint.is_some() || r.view.arch_id == 0 {
-            continue;
-        }
-        let volume = r.view.equipment.as_ref().map_or(0.0, |e| e.volume);
         #[allow(clippy::cast_possible_truncation)]
         {
-            total = (f64::from(r.count) * f64::from(volume) + f64::from(total)) as f32;
+            total = (cargo_occupied_by(r) + f64::from(total)) as f32;
         }
     }
     total
+}
+
+/// `EquipDesc::get_cargo_space_occupied`: the count times the volume of an
+/// item in the cargo bay, 0 for a mounted one.
+fn cargo_occupied_by(row: &LoadoutRow) -> f64 {
+    if row.hardpoint.is_some() || row.view.arch_id == 0 {
+        return 0.0;
+    }
+    let volume = row.view.equipment.as_ref().map_or(0.0, |e| e.volume);
+    f64::from(row.count) * f64::from(volume)
+}
+
+/// The hold bar's lengths in the full bar's frame (`NN_Inventory::Draw`,
+/// `nn_inventory.cpp:2282`): the end of the used part, and with an item
+/// under the mouse or a dealer's offer the end of what stays of it (or of
+/// it without the offer), which is where the selected bar begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct HoldBar {
+    split: Option<f32>,
+    used: f32,
+}
+
+/// The bar of a hold with `capacity` and `used`; `item` is the hold the
+/// item under the mouse or chosen takes of it, `offer` what the dealer's
+/// good would take. A hold without a capacity counts as full.
+#[allow(clippy::cast_possible_truncation)]
+fn hold_bar(half_x: f32, capacity: f32, used: f32, item: i32, offer: i32) -> HoldBar {
+    let (mut fill, mut offered, mut free) = (0.0f32, 0.0f32, 0.0f64);
+    if capacity > 0.0 {
+        let inverse = f64::from(1.0 / capacity);
+        free = (f64::from(capacity) - f64::from(used)) * inverse;
+        fill = (f64::from(item) * inverse) as f32;
+        offered = (f64::from(offer) * inverse) as f32;
+    }
+    let width = f64::from(half_x + half_x);
+    let right = (f64::from(half_x) - width * free) as f32;
+    if item > 0 {
+        // At least 0.025 of the bar.
+        let fill = fill.max(0.025);
+        HoldBar {
+            split: Some((f64::from(right) - width * f64::from(fill)) as f32),
+            used: right,
+        }
+    } else if offer > 0 {
+        HoldBar {
+            split: Some(right),
+            used: (width * f64::from(offered) + f64::from(right)) as f32,
+        }
+    } else {
+        HoldBar {
+            split: None,
+            used: right,
+        }
+    }
+}
+
+/// `NnInventoryDrawBarQuad` with the render states around it: black at
+/// alpha 0x0a from the left end to `x` in the frame of `bar`, at z 0.001,
+/// the depth test always passing and the depth written; the depth function
+/// is less-equal after it.
+fn bar_mask(ui: &Ui, host: &mut dyn DrawHost, bar: NodeId, x: f32, half: Vector) {
+    let (Some(node), Some(control)) = (ui.node(bar), ui.win_control(bar)) else {
+        return;
+    };
+    let (o, p) = (control.offset, node.position);
+    let at = v(o.x + p.x, o.y + p.y, o.z + p.z);
+    let Some(imm) = host.immediate() else {
+        return;
+    };
+    imm.set_render_state(render_state::ZENABLE, 1);
+    imm.set_render_state(render_state::ZFUNC, 8);
+    imm.set_render_state(render_state::ZWRITEENABLE, 1);
+    imm.bind_modelview(&Transform::new(node.orientation, at));
+    imm.disable(capability::TEXTURE_2D);
+    imm.enable(capability::BLEND);
+    imm.set_blend_func(2, 4);
+    imm.color4ubv([0, 0, 0, 0x0a]);
+    imm.begin(primitive::QUADS);
+    imm.vertex(x, half.y, 0.001);
+    imm.vertex(x, -half.y, 0.001);
+    imm.vertex(-half.x, -half.y, 0.001);
+    imm.vertex(-half.x, half.y, 0.001);
+    imm.end();
+    imm.set_render_state(render_state::ZFUNC, 4);
+}
+
+/// `RenderInstance(camera, instance, 1.0, 0)` of a bar's mesh.
+fn submit_bar(ui: &Ui, host: &mut dyn DrawHost, bar: NodeId) {
+    if let Some(mesh) = ui.win_control(bar).and_then(|c| c.mesh.as_deref()) {
+        host.submit_mesh(mesh, MeshPass::Render { flags: 0 });
+    }
 }
 
 /// `NnListHasLauncherFor(list, ammo)`: a gun, mine dropper or
@@ -2471,11 +2551,7 @@ impl NnInventory {
             #[allow(clippy::cast_possible_truncation)]
             // `Ship.GetCargoCapacityAndUsed`: the ship's hold and the cargo
             // of the window's list.
-            let (capacity, used) = if self.ship_arch_id == 0 {
-                (0.0, 0.0)
-            } else {
-                (self.input.hold_size, cargo_occupied(&self.ship_loadout))
-            };
+            let (capacity, used) = self.hold(ui);
             #[allow(clippy::cast_possible_truncation)]
             let free = (f64::from(capacity) - f64::from(used)) as i64 as u32;
             if need > free {
@@ -4165,6 +4241,10 @@ impl NnInventory {
     /// projectile the list does not carry, once each.
     fn fill_loadout_rows(&mut self, ui: &mut Ui, counter: &mut i32) {
         self.card_choice = None;
+        self.field_910 = 0;
+        // The item of the row under the mouse (`Hovered`).
+        let mut hovered: Option<LoadoutRow> = None;
+        let hover_index = self.hover_index;
         // A ship dealer lists its package's loadout, every filter at once.
         let all_modes = self.dealer_mode && self.trade_mode == 2;
         if (self.dealer_mode && !all_modes) || self.ship_arch_id == 0 {
@@ -4202,6 +4282,9 @@ impl NnInventory {
                     .as_deref()
                     .is_some_and(|h| h.eq_ignore_ascii_case(&entry.name))
             });
+            if row_mode == self.mode && *counter == hover_index && hovered.is_none() {
+                hovered = item.cloned();
+            }
             let empty = StockedGood::default();
             let (view, args) = match item {
                 Some(row) => {
@@ -4298,6 +4381,9 @@ impl NnInventory {
             } else {
                 true
             };
+            if (all_modes || filter == self.mode) && *counter == hover_index && hovered.is_none() {
+                hovered = Some(row.clone());
+            }
             let selected = self.fill_item_row(
                 ui,
                 counter,
@@ -4329,6 +4415,10 @@ impl NnInventory {
             let Some(view) = self.input.ammo_views.get(&ammo).cloned() else {
                 continue;
             };
+            // The missing ammunition's row stands for its launcher.
+            if (all_modes || self.mode == 1) && *counter == hover_index && hovered.is_none() {
+                hovered = Some(row.clone());
+            }
             let selected = self.fill_item_row(
                 ui,
                 counter,
@@ -4347,6 +4437,14 @@ impl NnInventory {
             }
             listed.push(ammo);
         }
+        // The hold the hovered item takes, none for a mounted weapon or
+        // equipment and everything on a dealer.
+        if let Some(item) = hovered
+            && !(matches!(self.mode, 0 | 2) && (self.dealer_mode || item.equipped))
+        {
+            let volume = cargo_occupied_by(&item);
+            self.field_910 = trunc_to_i32(volume);
+        }
     }
 
     /// `RefreshItemList` over the ship model's loadout. Without a ship the
@@ -4361,7 +4459,6 @@ impl NnInventory {
         let mut counter = 0;
         self.fill_loadout_rows(ui, &mut counter);
         self.field_4e6 = false;
-        self.field_910 = 0;
         self.update_row_visibility(ui, counter);
         // The jettison button (out of a base) needs a selected item that is
         // not mounted, not a mission item and lootable, and no jettison's
@@ -4856,6 +4953,149 @@ impl NnInventory {
     }
 
     // ---- the dealer's market list -------------------------------------------
+
+    /// `FInventoryShipModel::GetCargoCapacityAndUsed`: the hold of the
+    /// window's ship (the player's, or the ship dealer's package) and the
+    /// cargo of its list.
+    fn hold(&self, ui: &Ui) -> (f32, f32) {
+        if self.ship_arch_id == 0 {
+            return (0.0, 0.0);
+        }
+        let capacity = if self.ship_arch_id == self.input.ship_arch_id {
+            self.input.hold_size
+        } else {
+            let dealers = self
+                .dealer
+                .and_then(|d| ui.widget::<NnInventory>(d))
+                .and_then(|d| d.package.as_ref());
+            self.package
+                .as_ref()
+                .or(dealers)
+                .map_or(0.0, |p| p.hold_size)
+        };
+        (capacity, cargo_occupied(&self.ship_loadout))
+    }
+
+    /// The volume of the equipment `arch`, which a row of this window or
+    /// of its dealer shows; `None` for one neither has.
+    fn volume_of(&self, ui: &Ui, arch: u32) -> Option<f32> {
+        let dealer = self.dealer.and_then(|d| ui.widget::<NnInventory>(d));
+        let own = [Some(self), dealer].into_iter().flatten();
+        let mut rows = own.flat_map(|w| w.ship_loadout.iter().map(|r| &r.view));
+        let stocked = self.input.market.iter().flat_map(|m| m.stocked.iter());
+        rows.find(|v| v.arch_id == arch)
+            .or_else(|| stocked.into_iter().find(|v| v.arch_id == arch))
+            .and_then(|v| v.equipment.as_ref())
+            .map(|e| e.volume)
+    }
+
+    /// `SetProperty(0x4f)`: a child under the mouse asks for its tool tip.
+    /// The hold's full bar shows the free and the whole hold (ids 0x49b);
+    /// the button of a row whose equip toggle is shown its text with
+    /// "(Mounted)" or "(Cargo)" (0x52a, 0x52b); any other child shows its
+    /// own.
+    fn child_tool_tip(&self, ui: &mut Ui, from: NodeId) -> bool {
+        if self.cargo_bars[1] == Some(from) {
+            let (capacity, used) = self.hold(ui);
+            let free = trunc_to_i32(f64::from(capacity) - f64::from(used));
+            let total = trunc_to_i32(f64::from(capacity));
+            let format = Self::catalog_text(ui, 0x49b, 0xff);
+            let mut text = super::ship_trader::format_number(&format, free);
+            text = super::ship_trader::format_number(&text, total);
+            text.truncate(0xfe);
+            let Some(control) = ui.win_control(from) else {
+                return false;
+            };
+            let (o, half) = (control.offset, control.half_extents);
+            let p = ui.node(from).map_or(Vector::ZERO, |n| n.position);
+            ui.feed_tooltip_hover(&ToolTipHover {
+                key: HoverKey::Ids(0x43b),
+                ids_alt: 0x43b,
+                caption: Some(text),
+                world_pos: v(o.x + p.x, o.y + p.y, o.z + p.z),
+                half_extents: half,
+                live: true,
+                ..ToolTipHover::default()
+            });
+            return true;
+        }
+        let Some(row) = self.rows.iter().find(|r| r.button == Some(from)) else {
+            return false;
+        };
+        let shown = |t: &NodeId| ui.node(*t).is_some_and(|n| n.flags & VISIBLE != 0);
+        let Some(toggle) = row.toggle.filter(shown) else {
+            return false;
+        };
+        let (ids, half) = ui
+            .win_control(from)
+            .map_or((0, Vector::ZERO), |c| (c.tooltip_ids, c.half_extents));
+        if ids == 0 {
+            return false;
+        }
+        let mut state = 0;
+        ui.property(toggle, Property::GetToggleState(&mut state));
+        let mut text = Self::catalog_text(ui, ids.cast_unsigned(), SCRATCH_CHARS);
+        let place = if state != 0 { 0x52a } else { 0x52b };
+        text.extend(Self::catalog_text(ui, place, SCRATCH_CHARS));
+        let world_pos = ui
+            .widget::<WireWidget>(from)
+            .map_or(Vector::ZERO, |w| w.wire.wire_center);
+        ui.feed_tooltip_hover(&ToolTipHover {
+            key: HoverKey::Object(from),
+            caption: Some(text),
+            world_pos,
+            half_extents: half,
+            live: true,
+            ..ToolTipHover::default()
+        });
+        true
+    }
+
+    /// The hold's bar (`Draw`, `nn_inventory.cpp:2246`), with its three
+    /// controls: the full bar's mesh is drawn with the children; a quad of
+    /// black at alpha 0x0a, 0.001 in front of it, writes the depth over
+    /// the used part, so that the empty bar's mesh, drawn after it with
+    /// the depth function less-equal, covers the free part only. With an
+    /// item under the mouse or a dealer's offer the selected bar's mesh
+    /// goes over what lies past the first quad before that.
+    fn draw_hold(&mut self, ui: &Ui, host: &mut dyn DrawHost) {
+        let [Some(empty), Some(full), Some(selected)] = self.cargo_bars else {
+            return;
+        };
+        let mut offer = 0;
+        let dealer = self.dealer.and_then(|d| ui.widget::<NnInventory>(d));
+        if self.field_910 == 0
+            && let Some(dealer) = dealer
+            && let Some(volume) = self.volume_of(ui, dealer.transfer_arch)
+        {
+            let take = trunc_to_i32(f64::from(dealer.field_988) * f64::from(volume));
+            let mounts = matches!(self.mode, 0 | 2);
+            if self.selected_index != -1 {
+                let mounted = || {
+                    self.dealer_mode || self.selected_loadout_item(ui).is_some_and(|i| i.equipped)
+                };
+                self.field_910 = if mounts && mounted() { 0 } else { take };
+            } else if self.hint_hardpoint.is_none() && !mounts {
+                offer = take;
+            }
+        }
+        let Some(half) = ui.win_control(full).map(|c| c.half_extents) else {
+            return;
+        };
+        let (capacity, used) = self.hold(ui);
+        let bar = hold_bar(half.x, capacity, used, self.field_910, offer);
+        let mut frame = full;
+        if let Some(split) = bar.split {
+            bar_mask(ui, host, full, split, half);
+            if let Some(imm) = host.immediate() {
+                imm.set_render_state(render_state::ZWRITEENABLE, 0);
+            }
+            submit_bar(ui, host, selected);
+            frame = selected;
+        }
+        bar_mask(ui, host, frame, bar.used, half);
+        submit_bar(ui, host, empty);
+    }
 
     /// `CanBuyGood`: always outside the equipment dealer; the base's
     /// feeling and rank requirements, then a hardpoint for it in the
@@ -5655,8 +5895,8 @@ impl Widget for NnInventory {
     /// bind or without the HUD; the rows' draw layers, the two wire columns
     /// joined, `WinControl::Draw` (:2244): the frame mesh `Create` set
     /// (the own window's `CHAR_infowindow.cmp`, a dealer's
-    /// `INV_biginforcard.cmp`, :1763-1784), then the children. (The hold's
-    /// bar quads after it: D1148.)
+    /// `INV_biginforcard.cmp`, :1763-1784), then the children, then the
+    /// hold's bar ([`NnInventory::draw_hold`]).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 || self.need_bind {
             return;
@@ -5695,6 +5935,7 @@ impl Widget for NnInventory {
             join_column(ui, &views);
         }
         base::draw(ui, id, &self.control, host);
+        self.draw_hold(ui, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -5729,6 +5970,7 @@ impl Widget for NnInventory {
     /// buttons are D1148's.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
+            Property::ChildToolTip(from) => isize::from(self.child_tool_tip(ui, from)),
             Property::FromChild {
                 msg: msg @ (0x2c | 0x2d),
                 from,
