@@ -50,9 +50,17 @@ wait 60
 command USER_DEC_THROTTLE up
 ";
 
+/// The first cycle of `soak`, whose lines end as the checkout made them.
+fn cycle(soak: &str) -> String {
+    let lines = soak.lines().skip_while(|l| *l != "# cycle").skip(1);
+    let lines: Vec<&str> = lines.take_while(|l| *l != "# cycle").collect();
+    assert!(lines.len() > 40, "soak.txt's cycle: {lines:?}");
+    lines.join("\n") + "\n"
+}
+
 /// Both scripts: `minutes` cycles of a minute after the launch.
 fn scripts(minutes: u32) -> [String; 2] {
-    let cycle = SOAK.split("# cycle\n").nth(1).expect("soak.txt's cycle");
+    let cycle = &cycle(SOAK);
     let hello = typed("still here");
     let start = |name| format!("{}{STOP}wait 90\ndump space\n", opening(name));
     let (mut ann, mut bob) = (start("Ann"), start("Bob"));
@@ -172,6 +180,19 @@ fn lines(log: &str) -> Vec<(usize, String)> {
     let mut out: Vec<(usize, String)> = counted.into_iter().map(|(l, n)| (n, l)).collect();
     out.sort_by(|a, b| b.cmp(a));
     out
+}
+
+#[test]
+fn the_scripts_repeat_the_soaks_cycle() {
+    let unix = SOAK.replace("\r\n", "\n");
+    assert_eq!(cycle(&unix), cycle(&unix.replace('\n', "\r\n")));
+    let [ann, bob] = scripts(20);
+    for script in [&ann, &bob] {
+        assert_eq!(script.matches("\ncommand USER_NAV_MAP\n").count(), 20);
+        assert!(!script.contains('\r') && script.ends_with("quit\n"));
+    }
+    assert_eq!(ann.matches("command USER_CHAT\n").count(), 4);
+    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 2);
 }
 
 #[test]

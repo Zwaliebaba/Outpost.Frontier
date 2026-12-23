@@ -9,10 +9,12 @@ on:
         description: Minutes to play
         default: "60"
   # Until the pull request is open: a workflow that is not on main yet cannot be started by
-  # hand. Only a change of this file starts it.
+  # hand. Only a change of this file or the test starts it.
   push:
     branches: [claude/p6-stream-a-mp-hour]
-    paths: [.github/workflows/mp-soak.yml]
+    paths:
+      - ".github/workflows/mp-soak.yml"
+      - "apps/outpost-frontier/tests/mp_soak.rs"
 
 permissions:
   contents: read
