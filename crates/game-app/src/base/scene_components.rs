@@ -758,7 +758,7 @@ impl Deformable {
                 twist: motion.heading,
             },
             locked,
-            &self.source,
+            Some(&self.source),
         );
     }
 
@@ -3144,6 +3144,9 @@ mod tests {
         }
         fn walk(&self, _: DeformableId, dt: f32) {
             self.call(format!("walk {dt}"));
+        }
+        fn update(&self, _: DeformableId) {
+            self.call("update".to_owned());
         }
         fn root(&self, _: DeformableId) -> Option<InstanceId> {
             None

@@ -100,9 +100,10 @@ impl<T> At<T> for windows::core::Result<T> {
 /// and the key's scan code (`MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) & 0xff`)
 /// in bits 16 to 23, the key up's also with its previous-state and
 /// transition bits (as the 32-bit reference's `LPARAM`, sign extended).
-/// Both are posted either way; false when there is no window or either
-/// post failed.
-pub fn post_key(vk: u32) -> bool {
+/// Both are posted either way, or the one `half` names; false when there is
+/// no window or a post failed.
+pub fn post_key(vk: u32, half: crate::window::KeyHalf) -> bool {
+    use crate::window::KeyHalf;
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyA};
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageA, WM_KEYDOWN, WM_KEYUP};
     let Some(hwnd) = with_state(|s| s.window) else {
@@ -115,9 +116,10 @@ pub fn post_key(vk: u32) -> bool {
     let wparam = WPARAM(vk as usize);
     // SAFETY: posting to the window this thread made; the message carries
     // no pointers.
-    let posted_down = unsafe { PostMessageA(Some(hwnd), WM_KEYDOWN, wparam, down) }.is_ok();
-    // SAFETY: as above.
-    let posted_up = unsafe { PostMessageA(Some(hwnd), WM_KEYUP, wparam, up) }.is_ok();
+    let post =
+        |message, lparam| unsafe { PostMessageA(Some(hwnd), message, wparam, lparam).is_ok() };
+    let posted_down = half == KeyHalf::Up || post(WM_KEYDOWN, down);
+    let posted_up = half == KeyHalf::Down || post(WM_KEYUP, up);
     posted_down && posted_up
 }
 
@@ -584,8 +586,13 @@ impl Window {
     /// the frame's millisecond stamp. The C++ runs it only once the cursors
     /// are loaded.
     pub fn mouse_frame(&self, frame_ms: u32) {
+        self.mouse_frame_with(frame_ms, &mut |_| None);
+    }
+
+    /// [`Window::mouse_frame`] with a look that may take the motion.
+    pub fn mouse_frame_with(&self, frame_ms: u32, take: crate::input::mouse::MouseTaker<'_>) {
         apply_pending_mouse();
-        with_mouse(|m, p| m.frame_update(p, frame_ms));
+        with_mouse(|m, p| m.frame_update_with(p, frame_ms, take));
     }
 
     /// `MouseSetEnabled` from the game (after a display reset).
@@ -659,8 +666,8 @@ pub fn ask_yes_no(owner: Option<HWND>, caption: &[u16], text: &[u16]) -> bool {
 /// The window's mouse model as the engine frame's mouse: the input half of
 /// `MouseFrameUpdate` after the interface's draw, and the cursor there.
 impl crate::engine::FrameMouse for Window {
-    fn frame_update(&mut self, frame_ms: u32) {
-        self.mouse_frame(frame_ms);
+    fn frame_update(&mut self, frame_ms: u32, take: crate::input::mouse::MouseTaker<'_>) {
+        self.mouse_frame_with(frame_ms, take);
     }
 
     fn cursor(&self) -> (i32, i32) {

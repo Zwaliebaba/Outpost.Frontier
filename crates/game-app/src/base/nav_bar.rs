@@ -859,7 +859,8 @@ impl Widget for NavBar {
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let up = ui.cursor_drawn && !self.fading() && !ui.services.nn_screen_up();
-        let show = up;
+        // A look around in walk mode keeps the bar while it fades.
+        let show = up || (super::base_walk::draws_interface(ui) && !self.fading());
         if let Some(frame) = self.maneuver_frame {
             ui.property(frame, Property::Hidden(!show));
         }
@@ -1020,6 +1021,12 @@ pub trait NavBarCalls {
     /// HUD's registry when the base's step returns.
     fn hud_post_command(&mut self, ui: &mut Ui, command: u32) {
         ui.post_command(command);
+    }
+    /// `BaseWalkBeforeInteraction` at a character's click: a walking
+    /// player has its place and the room its camera at once, its idle
+    /// script when the step is done.
+    fn before_interaction(&mut self, ui: &mut Ui) {
+        let _ = ui;
     }
     /// `RoomControlGetField1338`: the room's camera moves.
     fn camera_moving(&self) -> bool {
@@ -1741,6 +1748,9 @@ struct BarCharacterHost<'a, 'r> {
 }
 
 impl CharacterClickHost for BarCharacterHost<'_, '_> {
+    fn before_interaction(&mut self) {
+        self.calls.before_interaction(self.ui);
+    }
     fn any_captured(&self) -> bool {
         self.ui.any_captured()
     }
