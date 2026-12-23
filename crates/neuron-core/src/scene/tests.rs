@@ -203,7 +203,9 @@ fn damaged_archives_do_not_panic() {
         for dt in [0.0, 0.3, 1.7] {
             animation.mixer_walk_all(&mut engine, dt);
             engine.update_instance(Some(root), 0);
-            let _ = engine.instance_extent(Some(root), 0);
+            let shared = engine.subtree_extent(Some(root)).unwrap();
+            let kept = engine.instance_extent(Some(root), 0);
+            assert_eq!(format!("{shared:?}"), format!("{kept:?}"));
         }
         engine.destroy_instance(root);
         engine.release_handle(top);

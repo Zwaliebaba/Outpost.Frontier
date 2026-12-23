@@ -296,7 +296,7 @@ impl World {
             None => owner.object,
             Some(k) => self.promote_free_part(owner.object, k)?,
         };
-        let (radius, _) = self.object_radius_r(piece);
+        let (radius, _) = self.physical_radius_r(piece);
         let constants = self.physics.constants().clone();
         let parms = DetachParms {
             linear_damping: constants.default_linear_damping,
@@ -390,7 +390,7 @@ impl World {
         if self.body(piece).is_some() {
             return;
         }
-        let (radius, _) = self.object_radius_r(piece);
+        let (radius, _) = self.physical_radius_r(piece);
         if radius <= 0.0 {
             return;
         }
@@ -405,19 +405,6 @@ impl World {
         };
         let sphere = r(e(radius) * PIECE_SPHERE_SCALE);
         self.build_body(piece, parms, Some(sphere), false);
-    }
-
-    /// `CObject::get_physical_radius_r(center)`: with a body its core's
-    /// radius and mass centre (`PhySys::GetRadiusR`); without one the
-    /// sphere around its instance tree in world space (`GetInstanceExtent`),
-    /// 0 without an instance.
-    pub fn object_radius_r(&mut self, h: ObjHandle) -> (f32, Vector) {
-        if self.body(h).is_some() {
-            return self.physical_radius_r(h);
-        }
-        let instance = self.objects.get(h).and_then(|o| o.engine.instance);
-        self.instance_sphere(instance)
-            .unwrap_or((0.0, Vector::ZERO))
     }
 
     /// `PhySys::GetCollisionGroup`: the body's group name (empty without a
