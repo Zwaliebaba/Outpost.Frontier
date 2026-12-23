@@ -292,6 +292,10 @@ pub struct PlayerState {
     /// The ship whose hull warning was spoken and has not recovered since
     /// (`FClientShipGameobj` +0x154).
     pub hull_warned: Option<game_sim::object::ObjHandle>,
+    /// `G_bMusicBattleHit` raised since the music's last update: a hit
+    /// between the player's ship and a hostile (`StarSysNoteDamage`), or a
+    /// shot of it with a hostile as its target (`StarSysNoteTargetChange`).
+    pub battle_noted: bool,
     /// `G_bPlayerCreateShipAnswered`: `REQUESTCREATESHIPRESP` arrived.
     pub create_ship_answered: bool,
     /// `G_PlayerCreateShipResult`, the answer's byte.
@@ -3066,12 +3070,20 @@ impl ClientReceiver {
             self.outbox.push(ToServer::Common(stopped));
         }
         self.queue_damage(object_id, damage);
-        if let (Some(world), Some(ship)) = (world, own) {
+        let Some(world) = world else {
+            return;
+        };
+        if let Some(ship) = own {
             for line in damage::notices(world, ship, damage) {
                 let line = neuron_core::id::create_id(line);
                 self.player.nn_voice_requests.push((line, false));
             }
             self.hull_warning(world, ship, damage.destroyed != 0);
+        }
+        if let Some(victim) = handle {
+            self.note_damage(world, victim, damage.inflictor_id);
+        }
+        if let Some(ship) = own {
             self.player_damage_records(world, ship, damage);
         }
     }

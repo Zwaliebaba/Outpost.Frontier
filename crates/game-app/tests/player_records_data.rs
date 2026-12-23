@@ -397,3 +397,80 @@ fn expired_cargo_and_a_critical_engine_are_spoken_of() {
     assert_eq!(lines(0x14, cargo, 1), said(b"cargo_expired"));
     assert_eq!(lines(1, group, 0), said(b"engine_critical"));
 }
+
+/// Makes `from` feel `value` about `to` (`Vibe::AdjustAttitude`); a ship
+/// without a vibe gets one first.
+fn set_attitude(world: &mut World, from: ObjHandle, to: ObjHandle, value: f32) {
+    let mut vibe_of = |h: ObjHandle| {
+        let o = world.get(h).expect("the ship");
+        let (id, vibe) = (o.simple.id.cast_signed(), o.as_equipped().unwrap().vibe);
+        if vibe != -1 {
+            return vibe;
+        }
+        assert_eq!(world.vibes().0.alloc(id), 0);
+        world
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .unwrap()
+            .vibe = id;
+        id
+    };
+    let (a, b) = (vibe_of(from), vibe_of(to));
+    let (vibes, reputation) = world.vibes();
+    assert_eq!(vibes.adjust_attitude(a, b, value, reputation), 0);
+}
+
+/// PT118, `StarSysNoteDamage`: a ship's damage calls for the battle music
+/// when a hostile hits the player's ship or the player's ship hits a
+/// hostile; neither a neutral's hit nor one between two others does.
+#[test]
+fn a_hit_between_the_player_and_a_hostile_calls_for_battle_music() {
+    let Some((mut world, ship)) = world() else {
+        println!("notice: outdir/ has no data; nothing compared");
+        return;
+    };
+    let arch = create_id(b"he_fighter");
+    let mut r = receiver(&world, ship, arch, Vec::new());
+    let own = r.player.character_id;
+    let mut other = |x: f32| {
+        let spawn = ShipSpawn::new(
+            arch,
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(x, 3000.0, -28000.0),
+            Matrix::IDENTITY,
+        );
+        let h = world.spawn_ship(create_id(b"he01"), &spawn).unwrap();
+        let id = world.get(h).unwrap().simple.id;
+        r.objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: arch,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        (h, id)
+    };
+    let ((hostile, hostile_id), (neutral, neutral_id)) = (other(-32000.0), other(-31000.0));
+    set_attitude(&mut world, hostile, ship, -1.0);
+    set_attitude(&mut world, neutral, ship, 0.0);
+    let mut hit = |victim: u32, inflictor: u32| {
+        let damage = DamageList {
+            cause: 1,
+            inflictor_id: inflictor,
+            ..DamageList::default()
+        };
+        let object_id = victim;
+        let message = DamageObject { object_id, damage };
+        r.deliver(Some(&mut world), 1, ToClient::Server(message.into()));
+        std::mem::take(&mut r.player.battle_noted)
+    };
+    assert!(hit(own, hostile_id));
+    assert!(hit(hostile_id, own));
+    assert!(!hit(own, neutral_id));
+    assert!(!hit(neutral_id, own));
+    assert!(!hit(neutral_id, hostile_id));
+    assert!(!hit(own, 0), "by nobody");
+}

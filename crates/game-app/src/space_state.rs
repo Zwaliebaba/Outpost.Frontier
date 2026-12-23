@@ -2163,6 +2163,7 @@ fn star_sys_music(
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
     commands: &[crate::receiver::MusicCommand],
+    battle_noted: bool,
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -2183,6 +2184,9 @@ fn star_sys_music(
             crate::receiver::MusicCommand::Set(m) => music.set_server_music(m),
             crate::receiver::MusicCommand::Cancel => music.clear_override(),
         }
+    }
+    if battle_noted {
+        music.note_battle();
     }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
@@ -2431,6 +2435,9 @@ pub struct SpaceApp {
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
     pub docking: crate::space_camera_docking::DockingCamera,
+    /// The docking camera came since the player's ship was last told to
+    /// hold still ([`docking_attach`]).
+    docking_attached: bool,
     /// +0x60c the death camera's own fields (PT85).
     pub death: crate::space_camera_death::DeathCamera,
     /// The status panel's views as the client last saw them, for
@@ -2595,6 +2602,7 @@ impl SpaceApp {
             view_wires: None,
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
+            docking_attached: false,
             death: crate::space_camera_death::DeathCamera::default(),
             hud_views: HudViews::default(),
             death_views: ClosedViews::default(),
@@ -2825,6 +2833,7 @@ impl SpaceApp {
                 ]);
             }
             if to == Some(SpaceCameraMode::Docking) {
+                self.docking_attached = true;
                 self.docking.activate(&mut self.script_effects);
             }
             if to == Some(SpaceCameraMode::Script) {
@@ -3196,6 +3205,11 @@ where
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
+            let ship = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1);
+            docking_attach(app, world, ship.and_then(|(_, o)| o.handle));
         }
         // `TradeLaneDetachTick(dt)` after the collision pass, the player
         // ship's own lane slots first.
@@ -3245,6 +3259,7 @@ where
         if !was_ready {
             update_space_docking_approach(app, link, world, ship);
         }
+        docking_attach(app, world, ship);
         track_docking_jump(app, &link.receiver, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
@@ -3326,7 +3341,8 @@ where
         // and the asteroids.
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
-        star_sys_music(app, world, ship, &music, dt);
+        let battle_noted = std::mem::take(&mut link.receiver.player.battle_noted);
+        star_sys_music(app, world, ship, &music, battle_noted, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         field_rocks(app, link, world, fields);
@@ -3624,6 +3640,22 @@ const SHIP_LOST_KIND: u32 = 5;
 
 /// `INVINCIBILITY_REASON_2`, the docking approach's reason.
 pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
+
+/// `DockingCameraAttach` (`space_camera_docking.cpp:61`), part of every
+/// install of the docking camera: the player's ship stops steering
+/// (`ResetPlayerBehaviorDirection`) and its strafe ends
+/// (`SetPlayerStrafeBurst(StrafeNone)`).
+pub fn docking_attach(
+    app: &mut SpaceApp,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if std::mem::take(&mut app.docking_attached) {
+        let mut player = crate::player_behavior::PlayerShip { world, ship };
+        player.reset_direction();
+        player.strafe_burst(game_sim::ai::world::StrafeDir::None);
+    }
+}
 
 /// `UpdateSpaceDocking`'s second arm (`space_state.cpp:134-195`): with no
 /// docking under way (`bDockingPending`), when the active camera watches
