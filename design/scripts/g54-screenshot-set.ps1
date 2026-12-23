@@ -122,7 +122,7 @@ try {
         @{ Name = 'bp1'; Script = 'basic_play.txt'; Pos = $null },
         @{ Name = 'l1'; Script = 'load_game.txt'; Pos = $null },
         @{ Name = 'e1'; Script = 'environment_visit.txt'; Pos = '-33267,0,-26300' },
-        @{ Name = 'neb1'; Script = 'environment_visit.txt'; Pos = '-7460,0,63000' }
+        @{ Name = 'neb1'; Script = 'nebula_visit.txt'; Pos = '-7460,0,63000' }
     )
     foreach ($r in $runs) {
         if ($r.Pos) { SpaceSave $r.Pos }

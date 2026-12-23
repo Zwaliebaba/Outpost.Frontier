@@ -23,6 +23,14 @@
 //   waitscreen <kind> <id> <frames>    continue once the latest screen change of <kind>
 //                                      (client, menu or room) has <id>, at once if it already
 //                                      has; give up after <frames> frames (result "timeout")
+//   waitframe <frame>                  (D1724) continue at the tick of that frame, at once when it
+//                                      is past: a dump after a wait of unknown length keeps its
+//                                      frame
+//   waitflash <frames>                 (D1724) continue once a frame was drawn with a nebula's
+//                                      lightning light lit (NebulaAmbientTick) and one of its
+//                                      colour's bytes at least 64, so that the next line's dump
+//                                      shows it; give up after <frames> frames. session.jsonl
+//                                      gets a "waitflash" record with the brightest byte
 //   dump [label]                       interface tree and screenshot now
 //   tree [label]                       interface tree only
 //   shot [label]                       screenshot only
@@ -205,6 +213,7 @@ namespace
     double const kOracleServerClockStart = 1000.0;
     // frames between a screen change and its automatic dump (one second of game time).
     unsigned const kOracleSettleFrames = 30u;
+    unsigned const kOracleFlashByte = 64u; // (D1724, waitflash) a flash bright enough to see
     int const kOracleWidth = 0x400;
     int const kOracleHeight = 0x300;
     int const kOracleColorBits = 0x20;
@@ -255,6 +264,11 @@ namespace
         unsigned WaitId;
         unsigned WaitDeadline;
         unsigned WaitLine;
+        // Oracle instrumentation (D1724, waitflash): the wait, and the last frame a nebula's
+        // lightning light was lit in with its colour's brightest byte.
+        bool bWaitFlash;
+        unsigned FlashFrame;
+        unsigned FlashByte;
         bool bDone;
 
         unsigned AutoDumpFrame;
@@ -1464,6 +1478,32 @@ namespace
             G.WaitLine = static_cast<unsigned>(G.NextLine);
             return true;
         }
+        // Oracle instrumentation (D1724, waitframe)
+        if (Command == "waitframe")
+        {
+            unsigned Frame = 0;
+            if (!ParseUnsigned(Rest, &Frame))
+            {
+                *Note = "usage: waitframe <frame>";
+                return false;
+            }
+            G.WaitUntil = Frame;
+            return true;
+        }
+        // Oracle instrumentation (D1724, waitflash)
+        if (Command == "waitflash")
+        {
+            unsigned Max = 0;
+            if (!ParseUnsigned(Rest, &Max))
+            {
+                *Note = "usage: waitflash <frames>";
+                return false;
+            }
+            G.bWaitFlash = true;
+            G.WaitDeadline = G.Frame + Max;
+            G.WaitLine = static_cast<unsigned>(G.NextLine);
+            return true;
+        }
         if (Command == "dump")
         {
             Dump(Rest, true, true, "script");
@@ -1646,6 +1686,21 @@ namespace
                 Head(J, "waitscreen");
                 J.Uint("line", G.WaitLine);
                 J.Str("result", bMatch ? "matched" : "timeout");
+                Session(J);
+            }
+            // Oracle instrumentation (D1724, waitflash): the light the frame before drew with.
+            if (G.bWaitFlash)
+            {
+                unsigned const Flash = (G.FlashFrame + 1 == G.Frame) ? G.FlashByte : 0u;
+                bool const bLit = Flash >= kOracleFlashByte;
+                if (!bLit && G.Frame < G.WaitDeadline)
+                    return;
+                G.bWaitFlash = false;
+                FOracleJson J;
+                Head(J, "waitflash");
+                J.Uint("line", G.WaitLine);
+                J.Str("result", bLit ? "lit" : "timeout");
+                J.Uint("byte", Flash);
                 Session(J);
             }
             if (G.NextLine >= G.Script.size())
@@ -2613,6 +2668,36 @@ namespace
         Session(J);
     }
 
+    // The particle module's own random generator as a frame begins, when it moved (a "pfxrand"
+    // record, effects.jsonl): the numbers drawn since the module was loaded and the register.
+    // Every particle in the run draws from this one sequence, so the first frame whose count
+    // differs between two runs is where their particles part.
+    void OracleParticleRand()
+    {
+        static FParticleFxOracleRandState Get = nullptr;
+        static unsigned Last = 0;
+        if (Get == nullptr)
+        {
+            HMODULE const Module = GetModuleHandleA("particlefx.dll");
+            if (Module == nullptr)
+                return;
+            Get = reinterpret_cast<FParticleFxOracleRandState>(
+                GetProcAddress(Module, PARTICLEFX_ORACLE_RAND_STATE));
+            if (Get == nullptr)
+                return;
+        }
+        unsigned Now[2] = {};
+        Get(Now);
+        if (Now[0] == Last)
+            return;
+        Last = Now[0];
+        FOracleJson J;
+        Head(J, "pfxrand");
+        J.Uint("draws", Now[0]);
+        J.Uint("state", Now[1]);
+        OracleWriteRecord(kOracleEffects, J.Finish());
+    }
+
     void OracleFade()
     {
         static bool bLogged = false;
@@ -2646,6 +2731,7 @@ void OracleFrameTick()
     OracleDebrisViews(); // the kind-10 objects (PT48)
     OracleFade();        // the fade as the previous frames left it
     OracleHudGate();     // the HUD's draw gate as the previous frames left it
+    OracleParticleRand(); // the particles' random generator as the previous frames left it
     GOracleSimHooks.ClockSeconds = kOracleServerClockStart + G.Frame * kOracleFrameSeconds;
     if (G.AutoDumpFrame != 0 && G.Frame >= G.AutoDumpFrame)
     {
@@ -2995,6 +3081,20 @@ void OracleSceneBegin()
     OracleInstallParticleDrawHook();
     G.SceneRecords.clear();
     G.SceneFrame = G.Frame;
+}
+
+void OracleNoteNebulaFlash(int Red, int Green, int Blue)
+{
+    if (!G.bActive)
+        return;
+    int Brightest = Red > Green ? Red : Green;
+    if (Blue > Brightest)
+        Brightest = Blue;
+    if (G.FlashFrame != G.Frame)
+        G.FlashByte = 0;
+    G.FlashFrame = G.Frame;
+    if (static_cast<unsigned>(Brightest) > G.FlashByte)
+        G.FlashByte = static_cast<unsigned>(Brightest);
 }
 
 void OracleSceneRecord(std::string const& Line)

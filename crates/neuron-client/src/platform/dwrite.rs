@@ -29,11 +29,14 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_RUN,
-    DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_GDI_CLASSIC,
-    DWRITE_RENDERING_MODE_GDI_CLASSIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_TEXTURE_TYPE,
-    DWriteCreateFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFont, IDWriteFontCollection1,
-    IDWriteFontFace, IDWriteGdiInterop, IDWriteGdiInterop1,
+    DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_GDI_CLASSIC,
+    DWRITE_MEASURING_MODE_GDI_NATURAL, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_GDI_CLASSIC,
+    DWRITE_RENDERING_MODE_GDI_NATURAL, DWRITE_RENDERING_MODE_NATURAL,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1,
+    DWRITE_TEXTURE_TYPE, DWriteCreateFactory, IDWriteFactory2, IDWriteFactory5, IDWriteFont,
+    IDWriteFontCollection1, IDWriteFontFace, IDWriteGdiInterop, IDWriteGdiInterop1,
 };
 use windows::Win32::Graphics::Gdi::{
     FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, LOGFONTW,
@@ -48,6 +51,43 @@ use crate::text::font::{FaceHandle, FontBackend, LogFont, TextMetrics};
 /// The face that stands in when neither the requested face nor its
 /// substitute exists.
 pub const FALLBACK_FACE: &[u8] = LAST_RESORT;
+
+/// DirectWrite's rendering modes for glyphs of the interface's sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rendering {
+    /// Without antialiasing.
+    Aliased,
+    GdiClassic,
+    GdiNatural,
+    Natural,
+    NaturalSymmetric,
+}
+
+/// How a glyph run is rasterised. The client draws all its text as
+/// [`Raster::CLIENT`]; the others are there to be measured against GDI's
+/// glyphs (`tests/gdi_glyphs.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Raster {
+    pub rendering: Rendering,
+    /// Grayscale antialiasing, else ClearType's.
+    pub grayscale: bool,
+    /// Whether the outlines are fitted to the pixel grid.
+    pub grid_fit: bool,
+    /// The coverage as the mean of the three subpixels of a ClearType
+    /// texture (of the one-byte texture where that is empty), else of the
+    /// one-byte texture alone.
+    pub subpixels: bool,
+}
+
+impl Raster {
+    /// What the client draws with.
+    pub const CLIENT: Raster = Raster {
+        rendering: Rendering::GdiClassic,
+        grayscale: true,
+        grid_fit: true,
+        subpixels: true,
+    };
+}
 
 /// The font files of a directory, by extension (`.ttf`, `.otf`, `.ttc`,
 /// ignoring case), in name order.
@@ -406,6 +446,99 @@ impl DWriteBackend {
         }
         true
     }
+
+    /// [`FontBackend::draw_text`] with the given rasterisation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_as(
+        &mut self,
+        raster: Raster,
+        face: FaceHandle,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        text: &[u16],
+    ) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; (width as usize) * (height as usize)];
+        let mut indices = Vec::with_capacity(text.len());
+        let mut advances = Vec::with_capacity(text.len());
+        for &ch in text {
+            let (index, advance) = self.glyph(face, ch)?;
+            indices.push(index);
+            advances.push(advance as f32);
+        }
+        if indices.is_empty() || out.is_empty() {
+            return Some(out);
+        }
+        let entry = self.faces.get(&face.0)?;
+        let run = DWRITE_GLYPH_RUN {
+            fontFace: ManuallyDrop::new(Some(entry.face.clone())),
+            fontEmSize: entry.ppem as f32,
+            glyphCount: u32::try_from(indices.len()).ok()?,
+            glyphIndices: indices.as_ptr(),
+            glyphAdvances: advances.as_ptr(),
+            glyphOffsets: std::ptr::null(),
+            isSideways: BOOL(0),
+            bidiLevel: 0,
+        };
+        let (rendering, measuring) = match raster.rendering {
+            Rendering::Aliased => (
+                DWRITE_RENDERING_MODE_ALIASED,
+                DWRITE_MEASURING_MODE_GDI_CLASSIC,
+            ),
+            Rendering::GdiClassic => (
+                DWRITE_RENDERING_MODE_GDI_CLASSIC,
+                DWRITE_MEASURING_MODE_GDI_CLASSIC,
+            ),
+            Rendering::GdiNatural => (
+                DWRITE_RENDERING_MODE_GDI_NATURAL,
+                DWRITE_MEASURING_MODE_GDI_NATURAL,
+            ),
+            Rendering::Natural => (DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL),
+            Rendering::NaturalSymmetric => (
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                DWRITE_MEASURING_MODE_NATURAL,
+            ),
+        };
+        let grid_fit = if raster.grid_fit {
+            DWRITE_GRID_FIT_MODE_ENABLED
+        } else {
+            DWRITE_GRID_FIT_MODE_DISABLED
+        };
+        let antialias = if raster.grayscale {
+            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        } else {
+            DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
+        };
+        let baseline = (y + entry.metrics.ascent) as f32;
+        // SAFETY: the run's arrays live until the call returns; the font
+        // face reference in the run is released below.
+        let analysis = unsafe {
+            self.factory.CreateGlyphRunAnalysis(
+                &run, None, rendering, measuring, grid_fit, antialias, x as f32, baseline,
+            )
+        };
+        drop(ManuallyDrop::into_inner(run.fontFace));
+        let analysis = analysis.ok()?;
+        if !raster.subpixels
+            || !Self::blit(
+                &analysis,
+                DWRITE_TEXTURE_CLEARTYPE_3x1,
+                &mut out,
+                width,
+                height,
+            )
+        {
+            Self::blit(
+                &analysis,
+                DWRITE_TEXTURE_ALIASED_1x1,
+                &mut out,
+                width,
+                height,
+            );
+        }
+        Some(out)
+    }
 }
 
 impl FontBackend for DWriteBackend {
@@ -467,61 +600,7 @@ impl FontBackend for DWriteBackend {
         height: u32,
         text: &[u16],
     ) -> Option<Vec<u8>> {
-        let mut out = vec![0u8; (width as usize) * (height as usize)];
-        let mut indices = Vec::with_capacity(text.len());
-        let mut advances = Vec::with_capacity(text.len());
-        for &ch in text {
-            let (index, advance) = self.glyph(face, ch)?;
-            indices.push(index);
-            advances.push(advance as f32);
-        }
-        if indices.is_empty() || out.is_empty() {
-            return Some(out);
-        }
-        let entry = self.faces.get(&face.0)?;
-        let run = DWRITE_GLYPH_RUN {
-            fontFace: ManuallyDrop::new(Some(entry.face.clone())),
-            fontEmSize: entry.ppem as f32,
-            glyphCount: u32::try_from(indices.len()).ok()?,
-            glyphIndices: indices.as_ptr(),
-            glyphAdvances: advances.as_ptr(),
-            glyphOffsets: std::ptr::null(),
-            isSideways: BOOL(0),
-            bidiLevel: 0,
-        };
-        let baseline = (y + entry.metrics.ascent) as f32;
-        // SAFETY: the run's arrays live until the call returns; the font
-        // face reference in the run is released below.
-        let analysis = unsafe {
-            self.factory.CreateGlyphRunAnalysis(
-                &run,
-                None,
-                DWRITE_RENDERING_MODE_GDI_CLASSIC,
-                DWRITE_MEASURING_MODE_GDI_CLASSIC,
-                DWRITE_GRID_FIT_MODE_ENABLED,
-                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                x as f32,
-                baseline,
-            )
-        };
-        drop(ManuallyDrop::into_inner(run.fontFace));
-        let analysis = analysis.ok()?;
-        if !Self::blit(
-            &analysis,
-            DWRITE_TEXTURE_CLEARTYPE_3x1,
-            &mut out,
-            width,
-            height,
-        ) {
-            Self::blit(
-                &analysis,
-                DWRITE_TEXTURE_ALIASED_1x1,
-                &mut out,
-                width,
-                height,
-            );
-        }
-        Some(out)
+        self.draw_text_as(Raster::CLIENT, face, x, y, width, height, text)
     }
 }
 
