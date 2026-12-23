@@ -79,9 +79,9 @@ use scenario_server::{Note, ScenarioHooks, content_start_up, population_ship};
 /// request SpaceSupport answers), the dock at a station, whose request
 /// SpaceSupport's dock queues answer, the launch out of a docking ring
 /// (`pub::SpaceObj::Launch`, P3.11), Content's NPC ships following and
-/// guiding (P3.6c), and free flight in he01 with SpacePop populating
+/// guiding (P3.6c) and docking at a station's berth, and free flight in he01 with SpacePop populating
 /// around the ship (P3.6d).
-const SMOKE: [&str; 10] = [
+const SMOKE: [&str; 11] = [
     "ram_ship",
     "ram_asteroid",
     "turn_to_heading",
@@ -91,6 +91,7 @@ const SMOKE: [&str; 10] = [
     "ring_launch",
     "content_follow",
     "content_guide",
+    "content_dock",
     "populated_he01",
 ];
 
@@ -278,6 +279,10 @@ fn scenarios_through_the_server_hooks() {
         }
         let mut hooks =
             ScenarioHooks::new(&mut logic, s.rust_server.is_some(), population_ship(&path));
+        // A station switches its berths on SpaceSupport's heartbeat, which
+        // the oracle's server always runs: a scenario whose ship has a
+        // class to dock with runs the bus too.
+        hooks.bus = s.objects.iter().any(|o| o.class.is_some());
         let mut ours = scenario::run_with(world, &s, &ai, &mut hooks);
         let our_ships = std::mem::take(&mut hooks.population_ships);
         drop(hooks);

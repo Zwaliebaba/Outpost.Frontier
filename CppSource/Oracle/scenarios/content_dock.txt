@@ -1,0 +1,20 @@
+# Oracle.exe sim scenario (design/reference-build.md section 10): Content's NPC ship docks at a
+# station's berth. As `dock_at_station`, but the fighter is made by Content.dll (`content`:
+# FSystemInfo::CreateNpcShip through OracleSimCreateNpcShip) with the class can_use_berths
+# (`class`: FContentShipParams::ClassIds). SpaceSupport knows the ship and finds it a berth,
+# where it refuses `dock_at_station`'s ship. Its 1 s heartbeat (run by the server's
+# ElapseTime) marks the berth occupied while the ship is at the dock point and free once the
+# ship is inside, so station he01_11's docking point opens and closes: the only scenario with
+# records in dock.jsonl. Content's comm system is off, as in the skirmish. Multiplayer stepping.
+
+# rust: server Content makes the ship and answers the dock request (content)
+
+system he01
+ticks 1800
+stepping mp
+comms off
+
+solar station he01_11
+ship pilot he_fighter li_p_he_fighter_loadout01 6173 300 -47500 ai FIGHTER faction he_p_grp content class can_use_berths psi
+
+at 1 pilot dock station

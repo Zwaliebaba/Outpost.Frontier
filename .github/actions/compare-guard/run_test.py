@@ -12,7 +12,9 @@ import re
 import subprocess
 import sys
 
-SKIPPED = re.compile(rb"OUTPOST_[A-Z0-9_]+ (?:or OUTPOST_[A-Z0-9_]+ )?is not set")
+SKIPPED = re.compile(
+    rb"OUTPOST_[A-Z0-9_]+ (?:or OUTPOST_[A-Z0-9_]+ )?(?:is not set|are not both set)"
+)
 
 
 def main() -> int:

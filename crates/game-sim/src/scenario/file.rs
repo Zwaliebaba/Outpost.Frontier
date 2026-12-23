@@ -49,6 +49,9 @@ pub struct ObjDesc {
     /// The `flee X Y Z DISTANCE` option of a `content` ship: its flee
     /// position (`FContentNpcShip::SetFleePosition`).
     pub flee: Option<(Vector, f32)>,
+    /// The `class NAME` option of a `content` ship: its ship class, such as
+    /// `can_use_berths`, without which no station gives it a berth.
+    pub class: Option<String>,
 }
 
 /// One command (`at TICK OBJECT VERB ARGS`; a tick range expands to one
@@ -230,6 +233,7 @@ pub fn parse(path: &Path) -> Option<Scenario> {
                     escort: false,
                     content: false,
                     flee: None,
+                    class: None,
                 };
                 let mut at = if ship { 7 } else { 3 };
                 while at < t.len() {
@@ -275,6 +279,10 @@ pub fn parse(path: &Path) -> Option<Scenario> {
                             let point = vec3(&t, at + 1)?;
                             o.flee = Some((point, num(t.get(at + 4)?)? as f32));
                             at += 5;
+                        }
+                        "class" => {
+                            o.class = Some(t.get(at + 1)?.clone());
+                            at += 2;
                         }
                         _ => at += 1,
                     }
