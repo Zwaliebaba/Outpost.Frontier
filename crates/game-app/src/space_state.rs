@@ -284,9 +284,7 @@ fn run_jump_steps<T>(
                     .objects
                     .find(player, 1)
                     .and_then(|(_, o)| o.handle);
-                app.cameras.switch_mode(b"player");
-                app.apply_camera_installs(world);
-                app.attach_camera(world, ship);
+                app.switch_attached(world, b"player", ship);
             }
             step @ (crate::jump::JumpStep::FadeOut
             | crate::jump::JumpStep::FadeIn
