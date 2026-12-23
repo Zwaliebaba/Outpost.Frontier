@@ -28,8 +28,8 @@
 //! [`location::LocationDb`].
 //! A slot whose effect belongs to a
 //! sub-system not ported yet (the reputation vibes, the HUD's comm
-//! costumes, the story star, the best path, the space-script camera, the
-//! game objects' equipment) logs the call, does what is ported and counts
+//! costumes, the story star, the best path, the space-script camera)
+//! logs the call, does what is ported and counts
 //! the rest in [`ClientReceiver::unported_effects`]; the other messages are
 //! counted in [`ClientReceiver::unported`] until their packages port them,
 //! and each kind is named on stderr the first time it arrives.
@@ -840,8 +840,8 @@ impl ClientReceiver {
     /// on a remote server an object of the client's own, made by `own` in
     /// the player's system ([`own_objects`]);
     /// then the object registered (`ClientObjDb_RegisterGameobj`). The
-    /// game object's own set-up (companions, materials, watch list,
-    /// collisions) is P5.4's.
+    /// record's mark (`bMarkedBy`) sets the watch-list byte; the game
+    /// object's own set-up (companions, materials, collisions) is P5.4's.
     fn create(
         &mut self,
         mut world: Option<&mut World>,
@@ -867,7 +867,6 @@ impl ClientReceiver {
                 .uint("ArchetypeNickname", archetype)
                 .end_object();
         });
-        let _ = marked_by;
         if !self.physics_any_active(world.as_deref()) {
             return;
         }
@@ -891,8 +890,9 @@ impl ClientReceiver {
             );
             return;
         }
+        let object_id = object.obj_id;
         let object = ClientObject {
-            id: object.obj_id,
+            id: object_id,
             kind,
             archetype,
             handle,
@@ -905,6 +905,10 @@ impl ClientReceiver {
             Some(world) => self.objects.register(object, world),
             None => self.objects.register(object, &()),
         };
+        // `SetWatchListed(connection, Info.bMarkedBy)`: a mission's mark
+        // from before the client knew the object.
+        self.objects
+            .set_watch_listed(object_id, i32::from(marked_by));
         // Outside single player a solar that appears over the player's
         // ship lifts it clear.
         if !self.single_player
@@ -919,7 +923,6 @@ impl ClientReceiver {
         if let (Some(world), Some(h)) = (world.as_deref(), ship) {
             let _ = self.objects.activate_lights(world, h, key);
         }
-        self.unported_effect(method);
     }
 
     /// The system the player is in (`GetPlayerStarSystemIdbaseline`), where a
@@ -2838,8 +2841,7 @@ impl ClientReceiver {
     /// `IClientImpl::SendCommonActivateCruise` (slot 2): the ship's
     /// `IObjAffect` slot 20 (`slot_50`) with the two bytes, nothing without
     /// the ship. In single player the ship is the shared world's, whose
-    /// engine the server set before it sent this; the client's engine
-    /// effects are not ported yet.
+    /// engine the server set before it sent this.
     fn activate_cruise(
         &mut self,
         world: Option<&mut World>,
@@ -2855,8 +2857,6 @@ impl ClientReceiver {
             && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
         {
             remote_equip::engage_cruise(world, h, info.active != 0, info.field_05 != 0);
-        } else if object.is_some() {
-            self.unported_effect("SendCommonActivateCruise");
         }
     }
 
@@ -2970,6 +2970,7 @@ impl ClientReceiver {
                 .push((info.object_id, info.field_04, key));
             return;
         }
+        // A destroy that queues no death.
         self.unported_effect("SendServerDestroyObject");
     }
 
@@ -3078,7 +3079,6 @@ impl ClientReceiver {
         let Some(handle) = self.objects.find(object_id, 0).map(|(_, o)| o.handle) else {
             return;
         };
-        self.unported_effect("SendServerDamageObject");
         let mut world = world;
         if !self.single_player
             && let (Some(world), Some(handle)) = (world.as_deref_mut(), handle)
@@ -3247,10 +3247,11 @@ impl ClientReceiver {
     /// container is the shared world's object of its loot id (`find`); a
     /// miss is warned of and the next follows; a found one is registered
     /// with the client's objects as a loot record, whose explosions
-    /// (`Slot170`'s archetypes) its death reads. Its companion's load,
-    /// the instance materials and its watch-list mark are not ported
-    /// (D1432); on a remote server each container is one of the client's
-    /// own ([`own_objects::create_loot`]).
+    /// (`Slot170`'s archetypes) its death reads. The record's
+    /// mark (`bMarkedBy`) sets its watch-list byte. Its companion's load
+    /// and the instance materials are not ported (D1432); on a remote
+    /// server each container is one of the client's own
+    /// ([`own_objects::create_loot`]).
     /// A jettison (kind 1) then queues the owner's cargo sound
     /// (`PlayCargoJettisonSound`, [`Self::cargo_jettisons`]).
     fn create_loot(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateLoot) {
@@ -3305,8 +3306,10 @@ impl ClientReceiver {
                 remote_physics: false,
             };
             self.objects.register(object, &*world);
+            // `SetWatchListed(connection, Desc->bMarkedBy)`.
+            self.objects
+                .set_watch_listed(r.loot_id, i32::from(r.marked_by));
         }
-        self.unported_effect("SendServerCreateLoot");
     }
 
     /// `IClientImpl::SendServerCreateMine` (slot 49): the mine's record
@@ -3491,7 +3494,6 @@ impl ClientReceiver {
         } else {
             self.player.pending_jump_system = dest_system;
         }
-        self.unported_effect("SendServerSystemSwitchOut");
     }
 
     /// `IClientImpl::SendServerSystemSwitchIn` (slot 58): nothing without
@@ -3564,8 +3566,6 @@ impl ClientReceiver {
             && let (Some(h), Some(world)) = (object.and_then(|(_, o)| o.handle), world)
         {
             remote_equip::activate_equip(world, h, info.equip_id, info.active != 0);
-        } else if object.is_some() {
-            self.unported_effect("SendCommonActivateEquip");
         }
     }
 

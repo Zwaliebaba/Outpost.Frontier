@@ -10,8 +10,6 @@
 //! `TargetInfoText`, `RangeText`, kept in [`super::draw::Captions`]),
 //! which the draw swaps into the range text control (D1284).
 
-use std::collections::BTreeMap;
-
 use game_sim::object::{KindData, ObjHandle, World, class};
 use neuron_client::text::font::FontId;
 use neuron_client::ui::services::{HoverKey, ToolTipHover};
@@ -22,6 +20,7 @@ use super::draw::{Captions, e, r};
 use crate::hud::caption::{
     self, CaptionObject, CaptionSystem, CaptionText, ids_into, object_type_ids,
 };
+use crate::hud::known::Known;
 use crate::hud::target_view::{SolarNames, caption_object};
 
 /// The captions' scale (`FontStringSetScale(.., 0.171, -1.0)`).
@@ -40,7 +39,7 @@ pub struct LabelObject {
     pub id: u32,
     /// `CLoot::Units` of a loot object, 1 for anything else.
     pub loot_units: i32,
-    /// `HudIsUnvisitedSolar` (the client keeps no watch list).
+    /// `HudIsUnvisitedSolar`.
     pub unvisited: bool,
     /// A ship (class 0x503).
     pub ship: bool,
@@ -63,9 +62,9 @@ impl LabelObject {
         me: Vector,
         system: u32,
         names: &mut SolarNames,
-        visited: &BTreeMap<u32, u8>,
+        known: Known<'_>,
     ) -> Option<Self> {
-        let mut caption = caption_object(world, h, me, system, names)?;
+        let mut caption = caption_object(world, h, me, system, names, known)?;
         let toughness = world.toughness(h);
         let o = world.get(h)?;
         let id = o.simple.id;
@@ -77,9 +76,7 @@ impl LabelObject {
             // `HudCaptionAppendLootCount` reads the same units.
             caption.loot_units = Some(loot_units.cast_unsigned());
         }
-        let unvisited = o.is(class::SOLAR)
-            && matches!(&o.data, KindData::Solar(s)
-                if (visited.get(&id).copied().unwrap_or(0) | s.visit_value) & 1 == 0);
+        let unvisited = known.is_unvisited_solar(o);
         Some(Self {
             id,
             loot_units,

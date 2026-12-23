@@ -269,8 +269,11 @@ pub struct Simple {
     pub zone: Option<u32>,
     /// That zone's drag modifier (`IZone::GetDragModifier`).
     pub zone_drag: Option<f32>,
-    /// +0xa8 the immersion in that zone.
-    pub scanner_interference: f32,
+    /// That zone's interference (`IZone::GetInterference`), 0 without one.
+    pub zone_interference: f32,
+    /// +0xa8 (`ScannerInterference`) the immersion in that zone. What a
+    /// scanner loses is [`Simple::scanner_interference`].
+    pub zone_immersion: f32,
     /// +0xac the system whose object database holds it.
     pub system: Option<u32>,
     /// +0xb0 the object id.
@@ -297,7 +300,8 @@ impl Default for Simple {
             targetable: true,
             zone: None,
             zone_drag: None,
-            scanner_interference: 0.0,
+            zone_interference: 0.0,
+            zone_immersion: 0.0,
             system: None,
             id: 0,
             owner_player: 0,
@@ -316,6 +320,17 @@ impl Simple {
     #[must_use]
     pub fn relative_health(&self) -> f64 {
         f64::from(self.hit_pts) / f64::from(self.max_hit_pts)
+    }
+
+    /// `CSimple::get_scanner_interference`: the zone's interference, where
+    /// it has any, times the immersion; 1 from there on up and for a NaN.
+    #[must_use]
+    pub fn scanner_interference(&self) -> f32 {
+        let mut result = 0.0f32;
+        if self.zone_interference > 0.0 {
+            result = (f64::from(self.zone_interference) * f64::from(self.zone_immersion)) as f32;
+        }
+        if result < 1.0 { result } else { 1.0 }
     }
 }
 
@@ -612,5 +627,26 @@ mod tests {
         assert!(ObjectKind::Mine.is(class::PROJECTILE));
         assert!(!ObjectKind::EquipmentObject.is(class::SIMPLE));
         assert!(ObjectKind::Asteroid.is(class::SIMPLE));
+    }
+
+    #[test]
+    fn a_scanner_loses_the_zones_interference_not_the_immersion() {
+        let at = |zone_interference, zone_immersion| {
+            Simple {
+                zone_interference,
+                zone_immersion,
+                ..Simple::default()
+            }
+            .scanner_interference()
+        };
+        // Deep in a zone that only does damage, nothing is lost (PT117).
+        assert_eq!(at(0.0, 1.0), 0.0);
+        assert_eq!(at(-1.0, 1.0), 0.0);
+        assert_eq!(at(0.5, 0.0), 0.0);
+        assert_eq!(at(0.7, 1.0), 0.7);
+        assert_eq!(at(0.5, 0.5), 0.25);
+        // 1 at most, and for a NaN.
+        assert_eq!(at(2.0, 0.75), 1.0);
+        assert_eq!(at(0.5, f32::NAN), 1.0);
     }
 }

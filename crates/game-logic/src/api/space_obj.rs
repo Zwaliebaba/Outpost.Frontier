@@ -1218,7 +1218,7 @@ pub fn scanner_range(cx: &Cx<'_>, object: u32) -> Result<(i32, i32), PubError> {
     if scanner.is_destroyed() {
         return Err(PubError::NOT_FOUND);
     }
-    let clear = 1.0 - e(o.simple.scanner_interference);
+    let clear = 1.0 - e(o.simple.scanner_interference());
     let radar = r(clear * e(s.range));
     let cargo = r(clear * e(s.cargo_scan_range));
     Ok((trunc_to_i32(e(radar)), trunc_to_i32(e(cargo))))

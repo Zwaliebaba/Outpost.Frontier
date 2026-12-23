@@ -119,7 +119,7 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
         ship,
         he01,
         &mut SolarNames::default(),
-        &Default::default(),
+        Default::default(),
     )
     .expect("the target's view");
     assert!(view.ship && !view.player_ship);
@@ -143,7 +143,7 @@ fn the_target_panel_names_a_mission_npc_by_its_reputation_instance() {
         &mut world,
         Some(ship),
         &[id],
-        &Default::default(),
+        Default::default(),
         he01,
         &mut SolarNames::default(),
     );
