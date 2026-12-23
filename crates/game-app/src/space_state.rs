@@ -17,7 +17,7 @@ use neuron_core::net::transport::Transport;
 
 use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
 use crate::environment::gate_tunnel::GateTunnels;
-use crate::login::wait_for_server_response_refreshing;
+use crate::login::wait_in_entry;
 use crate::objects::{ClientObject, ClientObjectKind, ClientObjects};
 use crate::receiver::ClientLink;
 use crate::session::{Session, tick_modal_server};
@@ -45,7 +45,9 @@ pub enum SpaceEntry {
 /// `refresh` is `RefreshLoadingProgress` at the time it is given: called
 /// where `InitSpaceState` and `LoadSpaceSceneSlice` call it, and after
 /// each of the waits' server ticks (the server's `Update` refreshes the
-/// loading screen itself, D1305).
+/// loading screen itself, D1305). On a remote server `look` is asked in
+/// the waits whether to go on ([`crate::login::wait_in_entry`]).
+#[allow(clippy::too_many_arguments)]
 pub fn enter_space<T, S>(
     link: &mut ClientLink<T>,
     mut session: Option<&mut S>,
@@ -53,6 +55,7 @@ pub fn enter_space<T, S>(
     fields: &mut crate::environment::entry::EntryFields,
     now: &mut dyn FnMut() -> f64,
     refresh: &mut dyn FnMut(f64),
+    look: &mut dyn FnMut(f64) -> bool,
 ) -> SpaceEntry
 where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
@@ -66,12 +69,13 @@ where
     )));
     link.receiver.player.create_ship_answered = false;
     link.receiver.player.create_ship_result = 0;
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session.as_deref_mut(),
         |r| r.player.create_ship_answered,
         now,
         refresh,
+        look,
     );
     if !link.receiver.player.create_ship_answered {
         return no_answer(link);
@@ -126,12 +130,13 @@ where
     });
     refresh(now());
 
-    wait_for_server_response_refreshing(
+    wait_in_entry(
         link,
         session,
         |r| r.player.launch_acknowledged,
         now,
         refresh,
+        look,
     );
     // The launch's beam (`SendServerLaunch`, delivered in the wait) is the
     // caller's to apply ([`apply_launch_placement`]): the C++ installs and
@@ -2293,6 +2298,8 @@ pub struct SpaceApp {
     /// The equipment items' effects (the equip-FX wrappers but the
     /// launchers').
     pub equip_fx: crate::equip_fx::EquipFx,
+    /// The jump gates' glow rings (D1425).
+    pub gate_rings: crate::doors::GateRings,
     /// The objects' fuses (P5.6).
     pub fuses: crate::client_fuse::ClientFuses,
     /// The camera-particles flashes and the fades they ask of the client.
@@ -2503,6 +2510,7 @@ impl SpaceApp {
             audio_option: 0,
             damage_flashes: Vec::new(),
             equip_fx: crate::equip_fx::EquipFx::default(),
+            gate_rings: crate::doors::GateRings::default(),
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
@@ -3863,23 +3871,21 @@ pub fn delivered<T>(
     }
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+    hear_doors(app, link, world, weapons);
 }
 
-/// What the local server's pump did to the objects the client shares with
-/// it, heard before the server's frame: a shield the pump's damage took
-/// down plays its collapse sound, whose random pitch the reference draws
-/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
-/// ahead of the server's shots (dr1 f307). Nothing without an active
-/// camera, as [`delivered`].
-pub fn server_pumped<T>(
+/// The doors that moved since the last call, heard by the client's ships
+/// and solars ([`crate::doors::hear`], PT108): after the delivery, after the
+/// local server's pump and its frame, and after the client's own updates.
+/// Nothing without an active camera, as [`delivered`].
+pub fn hear_doors<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
-    world: &World,
+    world: &mut World,
     weapons: WeaponsFrame<'_>,
-) where
-    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
-{
-    if app.cameras.active().is_none() {
+) {
+    let notices = world.take_door_notices();
+    if notices.is_empty() || app.cameras.active().is_none() {
         return;
     }
     let data = app.weapon_data.clone();
@@ -3896,7 +3902,47 @@ pub fn server_pumped<T>(
         voices: &mut link.receiver.player.nn_voice_requests,
         audio: app.audio_option,
     };
+    crate::doors::hear(
+        &notices,
+        &mut app.gate_rings,
+        &link.receiver.jumps.descs,
+        &mut cx,
+    );
+}
+
+/// What the local server's pump did to the objects the client shares with
+/// it, heard before the server's frame: a shield the pump's damage took
+/// down plays its collapse sound, whose random pitch the reference draws
+/// inside the pump (`CEShield::SetHitPoints` tells `FCliShieldEquipFx`), so
+/// ahead of the server's shots (dr1 f307). Nothing without an active
+/// camera, as [`delivered`].
+pub fn server_pumped<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if app.cameras.active().is_none() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let mut cx = crate::equip_fx::EquipFxCx {
+        world: &*world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        options: weapons.options,
+        fx: &mut *weapons.fx,
+        dt: 0.0,
+        player_id: link.receiver.player.character_id,
+        voices: &mut link.receiver.player.nn_voice_requests,
+        audio: app.audio_option,
+    };
     app.equip_fx.hear_shields(None, &mut cx);
+    hear_doors(app, link, world, weapons);
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
@@ -4708,7 +4754,19 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        // `FClientSolarGameobj::update`: a gate's rings after its items.
+        app.gate_rings.update(&mut cx);
     }
+    // The doors the client's own update of its objects moved.
+    hear_doors(
+        app,
+        link,
+        session.world(),
+        WeaponsFrame {
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+        },
+    );
     {
         // `~FClientGameobj`: a gone object's effect list is cleared.
         let objects = &link.receiver.objects;

@@ -21,7 +21,9 @@
 //!   parameters, the star system is entered, and the local server hears
 //!   `SystemSwitchOutComplete`.
 //!
-//! The effects (the gate's glow rings, the tunnel, the fades, the camera,
+//! The gate's glow rings start with its doors ([`crate::doors`]).
+//!
+//! The effects (the tunnel, the fades, the camera,
 //! the arrival caption), another ship's hand-over and removal, the
 //! targets' drop and the player's behaviour event are not here yet
 //! (D1425).
@@ -39,6 +41,8 @@ pub const JUMP_TYPE_BITS: u32 = 0x40 | 0x800;
 pub const JUMP_HOLE: u32 = 0x800;
 /// `SetJumpState`'s control exclusion for the jumping player.
 pub const JUMP_EXCLUSION: u32 = 7;
+/// The glow rings a `[JumpGateEffect]` has at most.
+pub const GLOW_RINGS: usize = 5;
 /// The frame time the jump clock takes at most.
 pub const MAX_STEP: f32 = 0.1;
 /// `G_JumpTunnelFadeOutTime`: the fade to white starts this long before
@@ -49,11 +53,25 @@ pub const TUNNEL_FADE_IN_TIME: f32 = 1.5;
 /// The tunnel fades' colour, white.
 pub const TUNNEL_FADE_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
 
-/// One `[JumpGateEffect]` (`FJumpEffectDesc`): its timings.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One glow ring of a [`JumpEffectDesc`]: the three keys' values of one
+/// index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GlowRing {
+    /// `glow_ring_effect`'s id, 0 for none.
+    pub effect: u32,
+    /// `glow_ring_hp`: the gate's hardpoint.
+    pub hardpoint: Vec<u8>,
+    /// `glow_create_time`: the seconds from the gate's opening.
+    pub create_time: f32,
+}
+
+/// One `[JumpGateEffect]` (`FJumpEffectDesc`): its glow rings and timings.
+#[derive(Clone, Debug, PartialEq)]
 pub struct JumpEffectDesc {
     /// `nickname`'s id.
     pub nickname: u32,
+    /// The rings, as many as each of their three keys has values.
+    pub rings: Vec<GlowRing>,
     /// `jump_out_time`.
     pub jump_out_time: f32,
     /// `jump_out_tunnel_time`.
@@ -76,6 +94,7 @@ impl Default for JumpEffectDesc {
     fn default() -> Self {
         JumpEffectDesc {
             nickname: 0,
+            rings: Vec::new(),
             jump_out_time: 0.0,
             jump_out_tunnel_time: 0.0,
             jump_in_tunnel_time: 0.0,
@@ -90,7 +109,9 @@ impl Default for JumpEffectDesc {
 
 /// `JumpEffectIniLoad`: the `[JumpGateEffect]` sections in order (none
 /// when the file does not open). One record carries over from section to
-/// section; only its ids are cleared at each section.
+/// section; only its ids (and the rings' hardpoints) are cleared at each
+/// section. The rings' counts carry over as well: each key counts to its
+/// last value that isn't empty.
 #[must_use]
 pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffectDesc> {
     let Some(mut reader) = open_ini(source, path) else {
@@ -98,16 +119,43 @@ pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffect
     };
     let mut out = Vec::new();
     let mut record = JumpEffectDesc::default();
+    let mut rings: [GlowRing; GLOW_RINGS] = Default::default();
+    let (mut effects, mut hardpoints, mut times) = (0, 0, 0);
     while reader.read_header() {
         if !reader.is_header(b"JumpGateEffect") {
             continue;
         }
         record.nickname = 0;
         record.jump_tunnel = 0;
+        for ring in &mut rings {
+            ring.effect = 0;
+            ring.hardpoint.clear();
+        }
         while reader.read_value() {
             let f = |reader: &mut neuron_core::ini::IniReader| reader.value_float(0) as f32;
             if reader.is_value(b"nickname") {
                 record.nickname = create_id(&reader.value_string());
+            } else if reader.is_value(b"glow_ring_effect") {
+                for (i, ring) in (0..).zip(&mut rings) {
+                    if !reader.is_value_empty(i) {
+                        effects = i as usize + 1;
+                        ring.effect = create_id(&reader.value_string_at(i));
+                    }
+                }
+            } else if reader.is_value(b"glow_ring_hp") {
+                for (i, ring) in (0..).zip(&mut rings) {
+                    if !reader.is_value_empty(i) {
+                        hardpoints = i as usize + 1;
+                        ring.hardpoint = reader.value_string_at(i);
+                    }
+                }
+            } else if reader.is_value(b"glow_create_time") {
+                for (i, ring) in (0..).zip(&mut rings) {
+                    if !reader.is_value_empty(i) {
+                        times = i as usize + 1;
+                        ring.create_time = reader.value_float(i) as f32;
+                    }
+                }
             } else if reader.is_value(b"jump_out_time") {
                 record.jump_out_time = f(&mut reader);
             } else if reader.is_value(b"jump_out_tunnel_time") {
@@ -135,7 +183,8 @@ pub fn load_jump_effects(source: &dyn DataSource, path: &[u8]) -> Vec<JumpEffect
                 }
             }
         }
-        out.push(record);
+        record.rings = rings[..effects.min(hardpoints).min(times)].to_vec();
+        out.push(record.clone());
     }
     out
 }
@@ -630,6 +679,7 @@ mod tests {
     fn a_jump_runs_its_states_and_waits_for_the_order() {
         let descs = [JumpEffectDesc {
             nickname: create_id(b"jump_effect_default"),
+            rings: Vec::new(),
             jump_out_time: 0.2,
             jump_out_tunnel_time: 0.3,
             jump_in_tunnel_time: 0.1,
@@ -692,6 +742,7 @@ mod tests {
     fn a_jump_hole_has_no_jump_out_time() {
         let descs = [JumpEffectDesc {
             nickname: create_id(b"jump_effect_default"),
+            rings: Vec::new(),
             jump_out_time: 2.0,
             ..JumpEffectDesc::default()
         }];
@@ -718,6 +769,7 @@ mod tests {
         let tunnel = crate::environment::gate_tunnel::tests::one_tunnel(&mut rand);
         let descs = [JumpEffectDesc {
             nickname: create_id(b"jump_effect_default"),
+            rings: Vec::new(),
             jump_out_time: 0.1,
             jump_out_tunnel_time: 0.3,
             jump_in_tunnel_time: 0.1,

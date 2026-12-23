@@ -456,12 +456,7 @@ fn solar_entry(
 /// target panel's `GetMode(false)`. The client's watch list is not kept
 /// yet (D2003): none is listed.
 #[must_use]
-pub fn rebuild(
-    src: &dyn ContactSource,
-    filter: i32,
-    panel_mode: i32,
-    single_player: bool,
-) -> Option<Vec<ContactEntry>> {
+pub fn rebuild(src: &dyn ContactSource, filter: i32, panel_mode: i32) -> Option<Vec<ContactEntry>> {
     if src.paused() {
         return None;
     }
@@ -497,13 +492,10 @@ pub fn rebuild(
     let range_sq = (f64::from(range) * f64::from(range)) as f32;
 
     if panel_mode == 2 {
-        // The formation list: single player's leader and followers; the
-        // multiplayer group is P5.10's.
-        if single_player {
-            for o in &player.formation {
-                let kind = ship_kind(o);
-                b.push(kind, o);
-            }
+        // The formation list.
+        for o in &player.formation {
+            let kind = ship_kind(o);
+            b.push(kind, o);
         }
     } else {
         if filter == 0 || filter == 1 || filter == 4 {
@@ -861,7 +853,7 @@ mod tests {
             cache: objects.attitude_cache.share(),
             key,
         };
-        let listed = || rebuild(&src, 0, 0, true).unwrap().len();
+        let listed = || rebuild(&src, 0, 0).unwrap().len();
         assert_eq!(listed(), 1);
         // No longer hostile: the cache keeps it for one more rebuild after
         // its first refresh, then refreshes and keeps it for eight.
@@ -899,11 +891,11 @@ mod tests {
             ],
             ..Fixed::default()
         };
-        let rows = rebuild(&src, 4, 0, true).expect("not paused");
+        let rows = rebuild(&src, 4, 0).expect("not paused");
         let ids: Vec<(i32, u32, f32)> = rows.iter().map(|e| (e.kind, e.id, e.distance)).collect();
         assert_eq!(ids, [(7, 11, 800.0), (2, 10, 2500.0)]);
         // The "important" filter shows neither.
-        assert!(rebuild(&src, 0, 0, true).unwrap().is_empty());
+        assert!(rebuild(&src, 0, 0).unwrap().is_empty());
     }
 
     #[test]
@@ -937,7 +929,7 @@ mod tests {
             }),
             ..Fixed::default()
         };
-        let rows = rebuild(&src, 4, 0, true).expect("not paused");
+        let rows = rebuild(&src, 4, 0).expect("not paused");
         let got: Vec<(i32, i32, f32)> =
             rows.iter().map(|e| (e.kind, e.index, e.distance)).collect();
         // The second waypoint (index 1, 500 away), then the point: 5000
@@ -945,7 +937,7 @@ mod tests {
         assert_eq!(got, [(4, 1, 500.0), (3, 0, 4700.0)]);
         // The "ships" filter lists no waypoint.
         assert!(
-            rebuild(&src, 1, 0, true)
+            rebuild(&src, 1, 0)
                 .unwrap()
                 .iter()
                 .all(|e| e.kind != 3 && e.kind != 4)
@@ -973,7 +965,7 @@ mod tests {
             ..Fixed::default()
         };
         let kinds = |src: &Fixed| -> Vec<(i32, u32)> {
-            rebuild(src, 4, 0, true)
+            rebuild(src, 4, 0)
                 .unwrap()
                 .iter()
                 .map(|e| (e.kind, e.id))
@@ -1003,7 +995,7 @@ mod tests {
             watch: vec![far, near],
             ..Fixed::default()
         };
-        let rows: Vec<(u32, f32, bool)> = rebuild(&src, 4, 0, true)
+        let rows: Vec<(u32, f32, bool)> = rebuild(&src, 4, 0)
             .unwrap()
             .iter()
             .map(|e| (e.id, e.distance, e.watch_listed))
@@ -1013,12 +1005,7 @@ mod tests {
         // away read 0 m), and sorts after it.
         assert_eq!(rows, [(20, 490.0, true), (30, 89_990.0, true)]);
         // The "ships" filter (1) leaves the watched solar out.
-        assert!(
-            rebuild(&src, 1, 0, true)
-                .unwrap()
-                .iter()
-                .all(|e| e.id != 30)
-        );
+        assert!(rebuild(&src, 1, 0).unwrap().iter().all(|e| e.id != 30));
     }
 
     #[test]

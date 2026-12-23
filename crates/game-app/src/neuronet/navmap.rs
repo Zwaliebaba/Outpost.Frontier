@@ -19,8 +19,7 @@
 //! `BuildSystemItems` and `PlaceItems`, the universe view), the draw, the
 //! mouse (the objective rows' scroll and clicks among it), the hover tips,
 //! the zoom and the transitions, the mission filter's zones, the
-//! route-changed refresh, the slide's sound and the multiplayer group
-//! positions. The briefing's mode (its text, its continue button and event
+//! route-changed refresh and the slide's sound. The briefing's mode (its text, its continue button and event
 //! 0xf) is ported.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
@@ -71,6 +70,10 @@ const HOVER_DROP: f32 = 0.03;
 /// The hover key's bit of a zone (the reference keys by the zone's
 /// address, an item by the item's).
 const ZONE_KEY: u32 = 0x8000_0000;
+/// The hover key of a group member's vibe.
+const GROUP_KEY: u32 = 0x4000_0000;
+/// `kNavMapGroupPollSeconds`.
+const GROUP_POLL_SECONDS: f32 = 30.0;
 /// `ShowInfoCard`'s title style.
 const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
@@ -306,7 +309,8 @@ const GRID_ZOOMED_SCALE: f32 = 8.6;
 /// it.
 #[derive(Clone, Debug, Default)]
 pub struct NavMapInput {
-    /// `!SinglePlayer()`: the abort question's text.
+    /// `!SinglePlayer()`: the abort question's text, and the map asks the
+    /// server where the group is.
     pub multiplayer: bool,
     /// `IsMissionBriefingNavMapUp()`: the mission briefing's map.
     pub briefing: bool,
@@ -374,6 +378,61 @@ pub struct NavMapInput {
     /// [`NavMapUniverse::systems`], then of each system's connection
     /// objects, in their order.
     pub universe_visits: Vec<u8>,
+    /// The group's other members, on a remote server.
+    pub group: Vec<GroupMember>,
+}
+
+/// A record of the server's group positions (`FNavMapGroupMember`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GroupPosition {
+    /// The member's ship's place; docked, whatever the server has there.
+    pub position: [f32; 3],
+    /// The base the member is docked at, 0 in space.
+    pub base: u32,
+    pub system: u32,
+    /// The member's vibe.
+    pub vibe: i32,
+}
+
+/// `NavMapSetGroupPositions`' records: a count, then 24 bytes for each of
+/// the group's other members. The reference never moves on in the block, so
+/// the first record is read `count` times.
+#[must_use]
+pub fn group_positions(data: &[u8]) -> Vec<GroupPosition> {
+    let word = |at: usize| -> Option<[u8; 4]> { data.get(at..at + 4)?.try_into().ok() };
+    let count = word(0).map_or(0, i32::from_le_bytes);
+    let float = |at| word(at).map(f32::from_le_bytes);
+    let record = || {
+        Some(GroupPosition {
+            position: [float(4)?, float(8)?, float(12)?],
+            base: word(16).map(u32::from_le_bytes)?,
+            system: word(20).map(u32::from_le_bytes)?,
+            vibe: word(24).map(i32::from_le_bytes)?,
+        })
+    };
+    // No more than the block has room for, whatever its count says.
+    let room = data.len().saturating_sub(4) / 24;
+    let count = usize::try_from(count).unwrap_or(0).min(room);
+    record().map_or_else(Vec::new, |r| vec![r; count])
+}
+
+/// A member the map shows (`G_NavMapGroupPositions`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupMember {
+    /// The place in the system, a docked member's its base's.
+    pub position: [f32; 3],
+    pub system: u32,
+    pub vibe: i32,
+    /// `Reputation::Vibe::GetName`'s display name, `None` for a member with
+    /// an affiliation or without a vibe the client knows.
+    pub name: Option<Vec<u16>>,
+}
+
+/// Whether the map keeps a member at `position`: not within 128 of the
+/// origin on all three axes.
+#[must_use]
+pub fn group_place_kept(position: [f32; 3]) -> bool {
+    !position.iter().all(|v| f64::from(*v).abs() < 128.0)
 }
 
 /// What the map reads of a system it opens on (`ISystem` slots 3 and 20,
@@ -1643,6 +1702,8 @@ pub struct NeuroNetNavMap {
     /// The route count `RefreshObjectives` last saw: a different one in the
     /// input is `G_bNavMapRouteChanged` set.
     pub route_seen: u32,
+    /// `GroupPollTimer`.
+    pub group_poll_timer: f32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
     /// The map: its meshes, items, markers and camera (PT22).
@@ -1658,6 +1719,14 @@ impl NeuroNetNavMap {
             best_path_objectives: true,
             last_waypoint_count: -1,
             ..Self::default()
+        }
+    }
+
+    /// `IServer::RequestGroupPositions` with one zero word, on a remote
+    /// server.
+    fn ask_for_group(&self, ui: &mut Ui) {
+        if self.input.multiplayer {
+            ui.request(crate::client::ClientRequest::NavMapGroupPositions);
         }
     }
 
@@ -2792,8 +2861,8 @@ impl NeuroNetNavMap {
     /// the mouse ray dropped by 0.03 (where the tip already is when it
     /// shows the same name); none without a name. In a system without an
     /// item there, the smallest named zone the player knows under the
-    /// cursor, keyed by the zone. The group members' names (multiplayer)
-    /// are D1170's.
+    /// cursor, keyed by the zone; before the zones, a member of the
+    /// player's group, by name.
     fn hover_tip(&mut self, ui: &mut Ui, id: NodeId) {
         use neuron_client::ui::controls::tooltip::ToolTip;
         use neuron_client::ui::services::{HoverKey, ToolTipHover};
@@ -2808,11 +2877,21 @@ impl NeuroNetNavMap {
         else {
             return;
         };
+        let mut caption = None;
         let (ids, part) = if let Some(index) = self.map.item_at(pos, false) {
             (
                 self.map.items[index].strid_name,
                 u32::try_from(index).unwrap_or(u32::MAX),
             )
+        } else if let Some(member) = (self.view_mode != 0)
+            .then(|| self.map.group_member_at(pos))
+            .flatten()
+        {
+            if member.name.is_none() {
+                return;
+            }
+            caption.clone_from(&member.name);
+            (0, GROUP_KEY | (member.vibe.cast_unsigned() & 0x3fff_ffff))
         } else if self.view_mode != 0 {
             // Map units back to system units (the inverse scale a float).
             let inv = (1.0 / f64::from(self.map.system_scale)) as f32;
@@ -2837,6 +2916,7 @@ impl NeuroNetNavMap {
         let mut record = ToolTipHover::default();
         record.reset();
         record.ids_alt = ids;
+        record.caption = caption;
         record.key = HoverKey::Part(id, part);
         let ray = ui.mouse_ray();
         record.world_pos = v(
@@ -2846,7 +2926,7 @@ impl NeuroNetNavMap {
         );
         record.half_extents = Vector::ZERO;
         record.live = true;
-        if record.ids_alt == 0 {
+        if record.ids_alt == 0 && record.caption.is_none() {
             return;
         }
         if let Some(current) = ui
@@ -3605,6 +3685,7 @@ impl Widget for NeuroNetNavMap {
         let mut made = Controls::default();
         let briefing = self.input.briefing;
         ui.lend(id, self, |ui| made = Controls::create(ui, id, briefing));
+        self.ask_for_group(ui);
         // The briefing's event 0xf (`RegisterEvent`).
         if briefing {
             ui.services.register_event(id, 0xf);
@@ -3935,6 +4016,9 @@ impl Widget for NeuroNetNavMap {
             }
         }
         self.open_pending_system(ui);
+        let here = self.input.group.iter();
+        let here = here.filter(|m| m.system == self.current_system);
+        self.map.group = here.cloned().collect();
         self.build_entered_system(ui);
         self.hover_tip(ui, id);
         let mut rebuild = self.follow_cursor(ui, id);
@@ -3966,6 +4050,13 @@ impl Widget for NeuroNetNavMap {
             rebuild = true;
         }
         self.map.advance_blink(ui.frame_time);
+        // The group's positions, every 30 s (`Update`'s end).
+        let poll = ui.frame_time + f64::from(self.group_poll_timer);
+        self.group_poll_timer = poll as f32;
+        if poll > f64::from(GROUP_POLL_SECONDS) {
+            self.group_poll_timer = (poll - f64::from(GROUP_POLL_SECONDS)) as f32;
+            self.ask_for_group(ui);
+        }
         if self.transition && self.advance_transition(ui, ui.frame_time) {
             rebuild = true;
         }
@@ -5461,6 +5552,77 @@ mod tests {
         ui.cursor.0 += (nav(&ui, id).map.screen_rect_size[0] * 0.3) as i32;
         run(&mut ui, 1);
         assert!(ui.widget::<Tip>(tip).unwrap().hovers.is_empty());
+    }
+
+    /// The server's block: the first record as often as its count says, no
+    /// further than the block reaches.
+    #[test]
+    fn the_group_block_gives_its_first_record_for_each_member() {
+        let mut data = 2i32.to_le_bytes().to_vec();
+        for record in 0..2u32 {
+            for v in [1.0f32, 2.0, 3.0] {
+                data.extend_from_slice(&(v + record as f32).to_le_bytes());
+            }
+            for v in [record, 7, 9 + record] {
+                data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let first = GroupPosition {
+            position: [1.0, 2.0, 3.0],
+            base: 0,
+            system: 7,
+            vibe: 9,
+        };
+        assert_eq!(group_positions(&data), [first, first]);
+        data[0] = 200;
+        assert_eq!(group_positions(&data).len(), 2);
+        assert!(group_positions(&[0; 4]).is_empty());
+        assert!(group_positions(&data[..10]).is_empty());
+        assert!(!group_place_kept([127.0, -127.0, 0.0]));
+        assert!(group_place_kept([0.0, 0.0, 128.0]));
+    }
+
+    /// On a remote server the map asks where the group is as it opens and
+    /// every 30 s, and names the member under the cursor.
+    #[test]
+    fn the_map_asks_for_the_group_and_names_its_members() {
+        use crate::client::ClientRequest::NavMapGroupPositions;
+        let mut input = gate_input();
+        input.system = Some(std::rc::Rc::new(NavMapSystem {
+            objects: Vec::new(),
+            ..(**input.system.as_ref().unwrap()).clone()
+        }));
+        // The player's own marker, which goes first, is elsewhere.
+        input.place.last_position = v(60000.0, 0.0, 60000.0);
+        input.multiplayer = true;
+        input.group = vec![GroupMember {
+            position: [0.0; 3],
+            system: input.player_system,
+            vibe: 5,
+            name: Some(wide("Rosa")),
+        }];
+        let (mut ui, id, _) = centred_map(input.clone());
+        let asked = |ui: &mut Ui| {
+            let requests = nav_requests(ui);
+            requests
+                .iter()
+                .filter(|r| **r == NavMapGroupPositions)
+                .count()
+        };
+        assert_eq!(asked(&mut ui), 1, "as it opens");
+        let tip = ui.alloc(Some(Box::new(Tip::default())));
+        ui.tooltip = Some(tip);
+        run(&mut ui, 1);
+        let hovers = std::mem::take(&mut ui.widget_mut::<Tip>(tip).unwrap().hovers);
+        let last = hovers.last().expect("a tip fed");
+        assert_eq!(last.caption, Some(wide("Rosa")));
+        assert_eq!(asked(&mut ui), 0);
+        nav_mut(&mut ui, id).group_poll_timer = 29.9999;
+        run(&mut ui, 1);
+        assert_eq!(asked(&mut ui), 1, "after 30 s");
+        input.multiplayer = false;
+        let (mut ui, _, _) = centred_map(input);
+        assert_eq!(asked(&mut ui), 0, "not in single player");
     }
 
     /// A sphere zone at `pos` of `radius`, with its names, properties and

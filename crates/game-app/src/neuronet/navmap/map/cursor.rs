@@ -11,7 +11,7 @@ use super::MapState;
 const PLANE_DEPTH: f64 = -0.55;
 /// `kNavMapSystemPickScale`, `kNavMapPickMargin`.
 const SYSTEM_PICK_SCALE: f32 = 1.5;
-const PICK_MARGIN: f32 = 1.05;
+pub(super) const PICK_MARGIN: f32 = 1.05;
 
 impl MapState {
     /// `ScreenRect`'s test of the cursor: inside `[min, min + size)`.
