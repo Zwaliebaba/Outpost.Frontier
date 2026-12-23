@@ -560,6 +560,18 @@ the gate checkable with seven items:
 - **G6.4** (streams C and D), the extras: CI builds and tests the
   workspace with each port-only feature off and with all on; the owner
   accepts walk mode and the volumetric nebula by eye.
+
+  *CI's half, done:* walk mode, the volumetric nebula and the tick profile
+  are Cargo features. For every pull request Rust CI's job `Features` lints
+  and tests the four packages that have one with all three off and with all
+  three on, and its other jobs the defaults (walk mode alone). The other five
+  combinations run every night (`features.yml`). The nebula's shaders and the
+  client in a nebula are measured on Windows' software device. Widescreen is
+  no feature: the interface's layout is built on it (O7, P4.13, D343), and a
+  4:3 surface moves nothing.
+  *Waiting for the owner's eye:* walk mode (P6.3), and the volumetric
+  nebula's look, its settings' defaults (D1733) and its frame times on the
+  owner's machine (`frame-times.ps1 -Nebula`).
 - **G6.5** (each stream): no temporary divergence row names a Phase 6
   package as its remover, by the same three outcomes as G5.5.
 - **G6.6** (the conductor): the gate report on one data run and one
