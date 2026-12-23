@@ -521,12 +521,7 @@ impl World {
             return true;
         }
         let intruder = ObjHandle::from_key(ev.user_key);
-        let root = match self.objects.get(intruder).map(|o| &o.data) {
-            Some(KindData::EquipmentObject {
-                owner: Some(owner), ..
-            }) => *owner,
-            _ => intruder,
-        };
+        let root = self.root_object(intruder);
         if !self
             .objects
             .get(root)
