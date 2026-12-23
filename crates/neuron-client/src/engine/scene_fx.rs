@@ -462,6 +462,17 @@ impl<B: Backend + 'static> SceneDraw<'_, B> {
         self.engine.effect_shape_frame(name)
     }
 
+    /// The fog the space camera's `DrawScene` puts around the effects
+    /// (`FogApplyColorAndRange` as a device with W-fog takes it: linear
+    /// table fog, by each pixel's depth), or none (`Win3DDisable(0xb60)`).
+    pub fn set_fog(&mut self, fog: Option<super::light::ModelFog>) {
+        let mut side = self.engine.render.borrow_mut();
+        let stack = &mut side.stack;
+        super::frame::set_table_fog(fog, &mut |state, value| {
+            MaterialServices::set_render_state(stack, state, value);
+        });
+    }
+
     /// `ClearWin3DBuffers(depth)`: the whole depth range, then the clear.
     pub fn clear_depth(&mut self) {
         let mut side = self.engine.render.borrow_mut();

@@ -795,6 +795,23 @@ impl Game<'_, '_> {
         self.stand_in_the_base();
     }
 
+    /// The solars of the player's system in the client's own world, and the
+    /// client's records of them.
+    fn solars(&mut self) -> (usize, usize) {
+        let core = &mut self.cx.core;
+        let link = core.link.as_ref().unwrap();
+        let system = link.receiver.login.selected.as_ref().unwrap().system_id;
+        let records = link.receiver.objects.solar_count();
+        let world = core.session.as_mut().unwrap().world();
+        let count = world
+            .objects_in(system)
+            .into_iter()
+            .filter(|&h| world.get(h).is_some_and(|o| o.kind == ObjectKind::Solar))
+            .count();
+        assert!(count > 100, "a populated system: {count}");
+        (count, records)
+    }
+
     /// The base's own load, which its first frame does, answered.
     fn stand_in_the_base(&mut self) {
         self.until("base's room", |g| {
@@ -1363,6 +1380,7 @@ fn a_dead_player_respawns_on_the_server() {
     run("respawn", Remote::real(server.clone()), |game, _| {
         to_the_server_page(game);
         game.load_into_the_base();
+        let mut solars = Vec::new();
         for (life, button) in [0, 0, 1, 2].into_iter().enumerate() {
             game.stand_in_the_base();
             let base = game.cx.core.location.current_base;
@@ -1375,6 +1393,10 @@ fn a_dead_player_respawns_on_the_server() {
                 frames += 1;
                 frames > 60
             });
+            // PT130: the client's own world left the system with the life
+            // before, so its solars are there once.
+            solars.push(game.solars());
+            assert_eq!(solars[life], solars[0], "life {life}");
             let id = game
                 .cx
                 .core
