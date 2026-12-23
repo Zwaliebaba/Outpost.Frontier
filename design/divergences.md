@@ -424,7 +424,7 @@ were added; the owner accepted D910 to D914, D917, D918 and D919 on
 player trades fit no Phase 3 package); D920, accepted under O48 (3),
 was confirmed by the owner on 2026-11-25. With the owner's resolution of
 O42 the executable gives the local clock (`jiff`), handles the interrupt
-(`ctrlc`) and finds the Documents folder (`dirs`) through safe crates, so
+(`tokio`'s signals) and finds the Documents folder (`dirs`) through safe crates, so
 D750, D915 and D916 were removed, and the counters of D921 were wired
 (`AbortMission` and `EqObj::destroy`); the IDs are not reused.
 

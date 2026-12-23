@@ -144,9 +144,49 @@ impl Server {
     }
 }
 
+/// The save files under the server's user-data folder, sorted.
+pub fn save_files(user: &Path) -> Vec<PathBuf> {
+    let accounts = std::fs::read_dir(user.join("Accts/MultiPlayer")).expect("the accounts");
+    let mut files = Vec::new();
+    for account in accounts.flatten().filter(|a| a.path().is_dir()) {
+        let saves = std::fs::read_dir(account.path()).expect("an account");
+        files.extend(saves.flatten().map(|f| f.path()));
+    }
+    files.retain(|f| f.extension().is_some_and(|e| e == "fl"));
+    files.sort();
+    files
+}
+
 /// Starts the server on `outdir/` with its files in `dir`; `options` are
 /// more lines of its configuration's `[server]`.
 pub fn start_server(dir: &Path, options: &str) -> Server {
+    start(
+        dir,
+        options,
+        Command::new(env!("CARGO_BIN_EXE_OutpostServer")),
+    )
+}
+
+/// [`start_server`] with a console of the server's own on Windows, as when
+/// a player starts it.
+pub fn start_server_with_console(dir: &Path, options: &str) -> Server {
+    #[allow(unused_mut, reason = "Windows only")]
+    let mut command = Command::new(env!("CARGO_BIN_EXE_OutpostServer"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        // Hidden: Windows then gives the console a window of its own and not
+        // to the default terminal, whose stand-in for it ignores a close.
+        const SW_HIDE: u16 = 0;
+        command
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .show_window(SW_HIDE);
+    }
+    start(dir, options, command)
+}
+
+fn start(dir: &Path, options: &str, mut command: Command) -> Server {
     let config = dir.join("OutpostServer.toml");
     let text = format!(
         "[server]\nname = \"G3\"\n{options}[network]\naddress = \"127.0.0.1\"\nport = 0\n[paths]\ninstall_dir = {}\nuser_data = {}\n",
@@ -154,7 +194,7 @@ pub fn start_server(dir: &Path, options: &str) -> Server {
         toml_string(&dir.join("user")),
     );
     std::fs::write(&config, text).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_OutpostServer"))
+    let mut child = command
         .arg("--config")
         .arg(&config)
         .stdin(Stdio::piped())
@@ -177,6 +217,41 @@ pub fn start_server(dir: &Path, options: &str) -> Server {
         lines,
         log: Vec::new(),
     }
+}
+
+/// Asks the console window of the process `id` to close, as its X does.
+/// This process shares its own console with the test's runner, so a
+/// PowerShell goes to the other console and sends the message.
+#[cfg(windows)]
+pub fn close_window(id: u32) {
+    const SCRIPT: &str = r#"
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern bool FreeConsole();
+[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint id);
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
+[Win.Api]::FreeConsole() | Out-Null
+if (-not [Win.Api]::AttachConsole($env:OUTPOST_CLOSE_ID)) { exit 2 }
+$window = [Win.Api]::GetConsoleWindow()
+[Win.Api]::FreeConsole() | Out-Null
+if ($window -eq 0) { exit 3 }
+# WM_CLOSE
+if (-not [Win.Api]::PostMessageW($window, 0x10, 0, 0)) { exit 4 }
+exit 0
+"#;
+    let sent = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("OUTPOST_CLOSE_ID", id.to_string())
+        .status()
+        .expect("powershell runs");
+    assert!(sent.success(), "{sent}");
 }
 
 pub fn toml_string(path: &Path) -> String {

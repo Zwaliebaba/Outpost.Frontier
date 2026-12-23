@@ -5,8 +5,10 @@
 //! game; the loop runs the commands between frames, as the dialogs ran
 //! under `LockServer`.
 
+use std::future::poll_fn;
 use std::io::BufRead;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::task::{Context, Poll};
 
 use game_logic::admin::Command;
 
@@ -214,16 +216,84 @@ pub fn spawn_into(input: impl BufRead + Send + 'static, tx: Sender<Input>) -> st
 
 /// An interrupt (Ctrl-C, Ctrl-Break, the console window's close, a
 /// termination signal) becomes [`Input::Quit`] on `tx`, so the loop logs
-/// the players out and saves them as `quit` does (`BeginShutdown`). Only
-/// one handler can be set in a process.
+/// the players out and saves them as `quit` does (`BeginShutdown`).
+///
+/// Windows ends the process when the handler of the window's close (or of
+/// a log-off or shutdown) returns, or five seconds after it was called.
+/// `tokio`'s handler does not return from these, so the server has the
+/// five seconds. Windows tells a process that has `user32.dll` loaded
+/// nothing of a log-off or shutdown.
 ///
 /// # Errors
 ///
-/// The handler cannot be installed.
-pub fn interrupt_quits(tx: Sender<Input>) -> Result<(), ctrlc::Error> {
-    ctrlc::set_handler(move || {
-        let _ = tx.send(Input::Quit);
+/// The handler cannot be installed or its thread not started.
+pub fn interrupt_quits(tx: Sender<Input>) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut interrupts = {
+        let _context = runtime.enter();
+        interrupts()?
+    };
+    std::thread::Builder::new()
+        .name("interrupt".to_owned())
+        .spawn(move || {
+            runtime.block_on(async {
+                loop {
+                    poll_fn(|cx| {
+                        // Each is asked, so each wakes this thread.
+                        let came = interrupts
+                            .iter_mut()
+                            .filter_map(|i| i(cx).is_ready().then_some(()));
+                        if came.count() > 0 {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await;
+                    if tx.send(Input::Quit).is_err() {
+                        break;
+                    }
+                }
+            });
+        })?;
+    Ok(())
+}
+
+/// Asks whether one interrupt came.
+type Interrupt = Box<dyn FnMut(&mut Context<'_>) -> Poll<Option<()>> + Send>;
+
+/// The interrupts that stop the server.
+#[cfg(windows)]
+fn interrupts() -> std::io::Result<Vec<Interrupt>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+    let (mut c, mut brk, mut close) = (ctrl_c()?, ctrl_break()?, ctrl_close()?);
+    let (mut logoff, mut shutdown) = (ctrl_logoff()?, ctrl_shutdown()?);
+    Ok(vec![
+        Box::new(move |cx| c.poll_recv(cx)),
+        Box::new(move |cx| brk.poll_recv(cx)),
+        Box::new(move |cx| close.poll_recv(cx)),
+        Box::new(move |cx| logoff.poll_recv(cx)),
+        Box::new(move |cx| shutdown.poll_recv(cx)),
+    ])
+}
+
+/// The interrupts that stop the server.
+#[cfg(unix)]
+fn interrupts() -> std::io::Result<Vec<Interrupt>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    [
+        SignalKind::interrupt(),
+        SignalKind::terminate(),
+        SignalKind::hangup(),
+    ]
+    .into_iter()
+    .map(|kind| {
+        let mut signal = signal(kind)?;
+        Ok(Box::new(move |cx: &mut Context<'_>| signal.poll_recv(cx)) as Interrupt)
     })
+    .collect()
 }
 
 #[cfg(test)]
