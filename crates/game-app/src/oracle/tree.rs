@@ -16,6 +16,7 @@
 //! `clickat` and `row` targets ([`resolve_target`], [`click`],
 //! [`click_at`], [`row`]) are here too.
 
+use neuron_client::ui::controls::fast_table::UiFastTable;
 use neuron_client::ui::controls::list_box::{ListBox, UiListBox};
 use neuron_client::ui::message::{ButtonAction, MouseButton};
 use neuron_client::ui::tree::{NodeId, UNREGISTERED, Ui, VISIBLE};
@@ -321,7 +322,10 @@ fn list_box(ui: &mut Ui, id: NodeId) -> Option<&mut ListBox> {
 
 /// `DoRow(rest)`: `<target> <index>`; the list's hover row set to the
 /// index, then a left press `{-1, 2}` to the list; the note gives the
-/// press's answer and the selected row.
+/// press's answer and the selected row. The port's addition (G6.2): a
+/// `UIFastTable`'s row (the server page's and the character page's), selected
+/// as a press on it does; its hovered row needs a mouse move, which a script
+/// does not make.
 ///
 /// # Errors
 ///
@@ -331,6 +335,17 @@ pub fn row(ui: &mut Ui, rest: &str) -> Result<String, String> {
     let usage = || "usage: row <target> <index>".to_string();
     let index = super::script::parse_unsigned(index).ok_or_else(usage)?;
     let target = resolve_target(ui, spec)?;
+    let mut selected = None;
+    ui.with_widget(target, (), |w, ui| {
+        if let Some(t) = w.as_any_mut().downcast_mut::<UiFastTable>() {
+            selected = Some(t.select_row(ui, target, index));
+        }
+    });
+    match selected {
+        Some(true) => return Ok("selected".into()),
+        Some(false) => return Err("not selectable".into()),
+        None => {}
+    }
     let Some(list) = list_box(ui, target) else {
         return Err("not a list box".into());
     };
