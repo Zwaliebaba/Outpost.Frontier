@@ -262,9 +262,20 @@ fn stage_words(stage: &StageOps, bound: bool) -> [[u32; 4]; 3] {
 /// One light in camera space, as the shader's `Light` struct holds it.
 fn pack_light(r: &mut Registers, slot: u32, light: &LightData, view: &M64) {
     let base = reg::LIGHTS + slot * reg::LIGHT_REGISTERS;
-    r.f4(base, light.diffuse());
-    r.f4(base + 1, light.specular());
-    r.f4(base + 2, light.ambient());
+    let half_cos = |angle: f32| (f64::from(angle) * 0.5).cos() as f32;
+    // PROBE, not to be merged (D1732): the runner's Direct3D 8 driver does
+    // not cap a spot light at 1 inside its inner cone. The inner cone's
+    // cosine 1 and the colours scaled to it give the same product.
+    let (mut inner, outer) = (half_cos(light.theta()), half_cos(light.phi()));
+    let mut scale = 1.0f32;
+    if light.light_type() == LightType::Spot && inner > outer {
+        scale = ((1.0 - outer) / (inner - outer)).powf(light.falloff());
+        inner = 1.0;
+    }
+    let scaled = |c: [f32; 4]| [c[0] * scale, c[1] * scale, c[2] * scale, c[3]];
+    r.f4(base, scaled(light.diffuse()));
+    r.f4(base + 1, scaled(light.specular()));
+    r.f4(base + 2, scaled(light.ambient()));
     let [px, py, pz] = transform(light.position(), 1.0, view);
     r.f4(base + 3, [px as f32, py as f32, pz as f32, light.range()]);
     let [dx, dy, dz] = transform(light.direction(), 0.0, view);
@@ -277,11 +288,7 @@ fn pack_light(r: &mut Registers, slot: u32, light: &LightData, view: &M64) {
         LightType::Other(_) => 0.0,
     };
     r.f4(base + 5, [a0, a1, a2, kind]);
-    let half_cos = |angle: f32| (f64::from(angle) * 0.5).cos() as f32;
-    r.f4(
-        base + 6,
-        [half_cos(light.theta()), half_cos(light.phi()), 0.0, 0.0],
-    );
+    r.f4(base + 6, [inner, outer, 0.0, 0.0]);
 }
 
 /// The constant buffer for one draw: `constants` for vertices of `fvf`,
