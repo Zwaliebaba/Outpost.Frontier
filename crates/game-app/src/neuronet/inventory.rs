@@ -6712,7 +6712,11 @@ mod tests {
         panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
         ui.frame_time = 1.0 / 30.0;
         for window in [dealer, inventory] {
-            let get = |ui: &Ui| ui.widget::<NnInventory>(window).expect("a window").first_row;
+            let get = |ui: &Ui| {
+                ui.widget::<NnInventory>(window)
+                    .expect("a window")
+                    .first_row
+            };
             let scroll = ui.widget::<NnInventory>(window).unwrap().inventory_scroll;
             let scroll = scroll.expect("the scroll");
             let mut rows = Vec::new();

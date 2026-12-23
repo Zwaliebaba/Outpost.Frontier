@@ -574,7 +574,10 @@ fn toggle_panels(ui: &mut Ui, send: &mut dyn FnMut(&mut Ui, NodeId)) {
         let panel = ui.widget::<target::HudTarget>(id)?;
         Some((id, panel.expanded))
     });
-    let both_closed = [status, target].into_iter().flatten().all(|(_, open)| !open);
+    let both_closed = [status, target]
+        .into_iter()
+        .flatten()
+        .all(|(_, open)| !open);
     for (panel, open) in [status, target].into_iter().flatten() {
         if open || both_closed {
             send(ui, panel);

@@ -6032,13 +6032,22 @@ mod tests {
             }
             let _ = ui.send_broadcast(id, 0xef02, 0, 0);
             assert!(!ui.contains(id));
-            (at_first.filter_mode, at_first.zone_filter, at_first.show_labels)
+            (
+                at_first.filter_mode,
+                at_first.zone_filter,
+                at_first.show_labels,
+            )
         };
-        let chosen = open(&[|c| c.political_filter, |c| c.hostile_filter, |c| {
-            c.label_button
-        }]);
+        let chosen = open(&[
+            |c| c.political_filter,
+            |c| c.hostile_filter,
+            |c| c.label_button,
+        ]);
         assert_eq!(chosen, (0, 0, true));
-        assert_eq!(open(&[|c| c.legend_filter, |c| c.label_button]), (1, 1, false));
+        assert_eq!(
+            open(&[|c| c.legend_filter, |c| c.label_button]),
+            (1, 1, false)
+        );
         assert_eq!(open(&[|c| c.base_list_filter]), (4, 1, true));
         assert_eq!(open(&[]), (0, 1, true));
     }
@@ -6064,7 +6073,14 @@ mod tests {
         assert!(first.contains('3'), "{first:?}");
         let mut cursor = |msg: i32, row: usize| {
             let from = c.objectives[row].unwrap();
-            let _ = ui.property(id, Property::FromChild { msg, from, value: 0 });
+            let _ = ui.property(
+                id,
+                Property::FromChild {
+                    msg,
+                    from,
+                    value: 0,
+                },
+            );
             nav(&ui, id).hovered_objective
         };
         assert_eq!(cursor(0x2c, 0), Some(0));
