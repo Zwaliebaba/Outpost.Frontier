@@ -116,8 +116,10 @@ ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
 rock-hit      port-ast1  ast1  rock-hit           D1724
 rock-hit-later port-ast1 ast1  rock-hit-later     D1724
-# An asteroid field's rocks and billboards in a nebula's fog (fc06), reported while the C++
-# client's player alone is attacked there (PT117).
+# An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
+# run 51245552841 (0.334 %); the later two are reported while the C++ client's player alone is
+# attacked there (PT117).
+fog-field-first port-neb4 neb4 client-2          judged
 fog-field     port-neb4  neb4  space              D1724
 fog-field-later port-neb4 neb4 space-later        D1724
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
