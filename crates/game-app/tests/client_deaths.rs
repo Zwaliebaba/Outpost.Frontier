@@ -944,6 +944,7 @@ fn a_gun_shot_off_a_live_fighter_flies_off() {
         destroyed: 0,
         cause: 0,
         inflictor_id: 0,
+        inflictor_owner: 0,
         entries: vec![records::DamageEntry {
             sub_obj_id: gun,
             fate: 2,
