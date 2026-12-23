@@ -228,6 +228,16 @@ pub fn resolve_target(ui: &Ui, spec: &str) -> Result<NodeId, String> {
     fallback.ok_or_else(|| "not found".to_string())
 }
 
+/// Whether the target of a `waitfor` line is there and shown, itself and
+/// all it lies in (the port's only).
+#[must_use]
+pub fn shown(ui: &Ui, spec: &str) -> bool {
+    resolve_target(ui, spec).is_ok_and(|id| {
+        let nodes = flatten_all(ui);
+        nodes.iter().any(|n| n.id == id && n.visible)
+    })
+}
+
 /// `DoClick(spec)`: a left press `{-1, 2}` and release `{-1, 1}` straight
 /// to the target's slot 19; the note says which it took.
 ///

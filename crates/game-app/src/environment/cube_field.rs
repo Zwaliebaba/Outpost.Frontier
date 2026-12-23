@@ -60,6 +60,9 @@ pub struct WalkField<'a> {
     pub empty_cube_frequency: f32,
     /// `[Field]`'s `max_alpha` (`+0xcc`).
     pub max_alpha: f32,
+    /// Under the volumetric nebula the fill distance and the fade band in
+    /// place of the field's (P6.4).
+    pub extended: Option<crate::environment::replaced::ExtendedFill>,
 }
 
 /// One cube to draw: the cube's frame (its snap rotation at the cube's
@@ -194,7 +197,10 @@ pub fn walk(field: &WalkField<'_>, camera: &WalkCamera) -> CubeWalk {
 
     let tan_x = r(e(half_fov_x).tan());
     let tan_y = r(e(fov_y).tan());
-    let fill = f64::from(field.fill_dist) * e(field.detail_scale);
+    let fill = field.extended.map_or_else(
+        || f64::from(field.fill_dist) * e(field.detail_scale),
+        |x| x.fill,
+    );
     let ext_x = ftol(e(tan_x) * fill);
     let ext_y = ftol(e(tan_y) * fill);
 
@@ -227,7 +233,8 @@ pub fn walk(field: &WalkField<'_>, camera: &WalkCamera) -> CubeWalk {
     let half_cube = r(f64::from(cube_size) * e(0.5_f32));
     let reach_d = fill + e(margin);
     let reach = r(reach_d);
-    let fade_start = r(reach_d - e(half_cube));
+    let fade_band = field.extended.map_or(e(half_cube), |x| x.band);
+    let fade_start = r(reach_d - fade_band);
 
     let player_snapped = common.closest_cube_pos(cam_pos);
     let player_id = compute_cube_id([player_snapped.x, player_snapped.y, player_snapped.z]);
@@ -282,7 +289,7 @@ pub fn walk(field: &WalkField<'_>, camera: &WalkCamera) -> CubeWalk {
                     continue;
                 }
                 let alpha = if e(fade_start) < depth {
-                    let mut a = ((e(reach) - depth) / e(half_cube)) * e(field.max_alpha);
+                    let mut a = ((e(reach) - depth) / fade_band) * e(field.max_alpha);
                     if a > e(field.max_alpha) {
                         a = e(field.max_alpha);
                     } else if a < 0.0 {

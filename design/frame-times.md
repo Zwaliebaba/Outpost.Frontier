@@ -30,9 +30,22 @@ Visual Studio Code builds the game for you.
 If something is not right, the line stops with a sentence that says what to
 do. It never changes your files or your branch.
 
+**With the new nebula.** To measure the volumetric nebula as well, paste the
+same line with `-Nebula` at its end:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File design\scripts\frame-times.ps1 -Nebula
+```
+
+The two are compared, so play the same places in both, in the same order and
+with the same settings: load the same save, fly into a nebula, look around in
+it for five minutes, lightning included, then look at it from outside for two.
+The file on the desktop is `frame-times-nebula.zip`; the first one stays.
+
 **What you send:** for each picture its number, how many milliseconds each
 part of the game took, and whether you were in space, in a base or in the
-menu; and your graphics card, the resolution and the monitor's refresh rate.
+menu; and your graphics card, the resolution, the monitor's refresh rate and
+whether the new nebula was in the game.
 No names, no saves and no folders of your computer.
 
 **Your normal game** stays as it is: start it as always. The measuring game

@@ -267,7 +267,7 @@ pub fn phantom_event(cx: &mut Cx<'_>, system: u32, event: &PhantomEvent) -> bool
     let mask = cx.logic.phantoms.list[at].type_mask;
     let id = cx
         .world
-        .get(ObjHandle::from_key(event.user_key))
+        .get(cx.world.root_object(ObjHandle::from_key(event.user_key)))
         .filter(|o| o.is(class::SIMPLE) && o.simple.type_bits & mask != 0)
         .map(|o| o.simple.id);
     if let Some(id) = id {
