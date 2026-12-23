@@ -250,6 +250,7 @@ impl Client {
             .current_dir(install)
             .env("OUTPOST_ORACLE_USER_DIR", dir.join("user"))
             .env("OUTPOST_ORACLE_MEET_DIR", out.join("meet"))
+            .env("RUST_BACKTRACE", "1")
             .stdout(log)
             .stderr(errors)
             .spawn()
@@ -269,26 +270,32 @@ impl Client {
     /// The client's end, killed after `wait`, and what it wrote.
     pub fn end_within(&mut self, wait: Duration) {
         let end = Instant::now() + wait;
-        let status = loop {
-            if let Some(status) = self.program.0.try_wait().unwrap() {
-                break Some(status);
-            }
-            if Instant::now() > end {
-                let _ = self.program.0.kill();
-                break None;
-            }
+        while self.running() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(500));
-        };
+        }
+        assert!(self.ended_well(), "{} ended", self.name);
+    }
+
+    /// Whether the program still runs.
+    pub fn running(&mut self) -> bool {
+        self.program.0.try_wait().unwrap().is_none()
+    }
+
+    /// What the client wrote, its slow frames left out; whether it ended
+    /// well. One that still runs is killed.
+    pub fn ended_well(&mut self) -> bool {
+        let status = self.program.0.try_wait().unwrap();
+        if status.is_none() {
+            let _ = self.program.0.kill();
+        }
         println!("{}: {status:?}", self.name);
         for file in ["stdout.txt", "stderr.txt"] {
             let text = std::fs::read(self.out.join(file)).unwrap_or_default();
-            println!(
-                "--- {} {file}\n{}",
-                self.name,
-                String::from_utf8_lossy(&text)
-            );
+            let text = String::from_utf8_lossy(&text);
+            let kept: Vec<&str> = text.lines().filter(|l| !l.contains("slow-frame")).collect();
+            println!("--- {} {file}\n{}", self.name, kept.join("\n"));
         }
-        assert!(status.is_some_and(|s| s.success()), "{} ended", self.name);
+        status.is_some_and(|s| s.success())
     }
 
     pub fn records(&self, file: &str) -> Vec<String> {
@@ -422,4 +429,28 @@ pub fn save_of(out: &Path, player: &Client) -> String {
     let saves = files.filter_map(|f| std::fs::read_to_string(f).ok());
     let mut saves = saves.filter(|t| t.lines().any(|l| l == format!("name = {hex}")));
     saves.next().unwrap_or_else(|| panic!("no save of {name}"))
+}
+
+/// Both clients to their end, at most `wait`; whether each ended well. When
+/// one ends badly the other has half a minute, as it would only wait for it.
+pub fn end_both(clients: [&mut Client; 2], wait: Duration) -> [bool; 2] {
+    let [a, b] = clients;
+    let mut end = Instant::now() + wait;
+    let mut one = false;
+    loop {
+        let run = [a.running(), b.running()];
+        if run == [false; 2] || Instant::now() > end {
+            return [a.ended_well(), b.ended_well()];
+        }
+        let left = [&mut *a, &mut *b].into_iter().zip(run).filter(|c| !c.1);
+        let failed = left.into_iter().any(|(c, _)| {
+            let status = c.program.0.try_wait().unwrap();
+            status.is_some_and(|s| !s.success())
+        });
+        if failed && !one {
+            one = true;
+            end = end.min(Instant::now() + Duration::from_secs(30));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }

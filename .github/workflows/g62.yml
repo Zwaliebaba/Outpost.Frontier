@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # A crash names the lines it came through.
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+
 concurrency:
   group: real-clients-${{ github.ref }}
   cancel-in-progress: true

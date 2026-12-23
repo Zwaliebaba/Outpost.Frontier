@@ -12,7 +12,8 @@ use std::time::Duration;
 #[path = "support/real_clients.rs"]
 mod real_clients;
 use real_clients::{
-    Client, LAUNCH, LEAVE, Server, field, install_dir, opening, report, save_of, states, typed,
+    Client, LAUNCH, LEAVE, Server, end_both, field, install_dir, opening, report, save_of, states,
+    typed,
 };
 
 /// How long a client may take: the way to the other system is long.
@@ -297,8 +298,7 @@ fn two_real_clients_travel_together() {
     let mut ann = Client::start(&exe, &install, &out, &address, ("Ann", &ann));
     std::thread::sleep(Duration::from_secs(5));
     let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
-    ann.end_within(CLIENT_WAIT);
-    bob.end_within(CLIENT_WAIT);
+    let ended = end_both([&mut ann, &mut bob], CLIENT_WAIT);
     server.quit();
     println!("--- the server\n{}", server.log.join("\n"));
 
@@ -312,5 +312,6 @@ fn two_real_clients_travel_together() {
             goods(&save_of(&out, client))
         );
     }
+    assert_eq!(ended, [true; 2], "Ann and Bob ended well");
     assert!(failed.iter().all(Vec::is_empty), "{failed:#?}");
 }
