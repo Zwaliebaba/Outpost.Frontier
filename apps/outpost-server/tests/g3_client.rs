@@ -28,6 +28,7 @@
 
 mod support;
 
+#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,8 @@ use game_sim::protocol::to_server::RequestEvent;
 use neuron_core::id::create_id;
 use neuron_core::net::transport::{Transport, TransportEvent};
 
+#[cfg(windows)]
+use support::close_window;
 use support::{
     Pilot, STEP_WAIT, Server, data_root, expect, fresh_dir, join, save_files, send, send_common,
     start_server, start_server_with_console, trade, update_ship,
