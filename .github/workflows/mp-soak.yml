@@ -3,18 +3,16 @@ name: Multiplayer soak
 # P6.6 (decision O65 (4)), Gate G6.3's client half: two OutpostFrontier.exe on one
 # OutpostServer.exe for an hour (apps/outpost-frontier/tests/mp_soak.rs).
 on:
-  # Thursdays at 03:43 UTC, on main; the single-player soak runs on Sundays.
-  schedule:
-    - cron: "43 3 * * 4"
   workflow_dispatch:
     inputs:
       minutes:
         description: Minutes to play
         default: "60"
-  # Until the pull request is open: a short run, as a workflow that is not on main yet
-  # cannot be started by hand.
+  # Until the pull request is open: a workflow that is not on main yet cannot be started by
+  # hand. Only a change of this file starts it.
   push:
     branches: [claude/p6-stream-a-mp-hour]
+    paths: [.github/workflows/mp-soak.yml]
 
 permissions:
   contents: read
