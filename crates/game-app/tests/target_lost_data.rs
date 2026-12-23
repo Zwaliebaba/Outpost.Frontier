@@ -6,7 +6,7 @@
 //!   that is gone is followed by the closest enemy, with its sound; any
 //!   other target is not.
 //! - `an_open_scanner_follows_the_target` (PT162).
-//! - `a_new_target_has_its_names_written_at_once`.
+//! - `a_new_target_has_its_names_written_at_once` (PT168).
 //!
 //! Without the data they print a notice.
 
