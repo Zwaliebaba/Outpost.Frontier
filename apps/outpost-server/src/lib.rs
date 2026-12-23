@@ -16,14 +16,16 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::TryRecvError;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use game_logic::admin::{self, HostControl};
 use game_logic::host::ServerHost;
+use game_logic::replication::LINK_SATURATION_CEILING;
 use game_logic::startup::{StartupInfo, startup};
 use game_sim::protocol::{GAME_BUILD, MultiplayerToClient, MultiplayerToServer};
 use neuron_server::account::AccountsRoot;
 use neuron_server::admin_files::{MOTD_FILE, read_motd};
+use neuron_server::load::{LoadRecord, Now};
 use neuron_server::log::{
     ErrorLog, LogFilter, NOTICE_TARGET, ServerLog, ServerLogSubscriber, ServerVersion,
 };
@@ -158,6 +160,14 @@ pub fn run(
     };
     let mut machine = PortableMachine::default();
     let mut started = startup(&info, &mut machine, &mut ClockSeed::default())?;
+    // Before anyone can join: otherwise the first player in a system holds
+    // up everybody while its solars' models are read (P6.2).
+    let reading = Instant::now();
+    let models = started.world.read_solar_models();
+    notice(&format!(
+        "Read {models} solar models in {:.1} s",
+        reading.elapsed().as_secs_f64()
+    ));
     // The saves' `tstamp`, autosave descriptions and cheat log in the
     // machine's local time (`GetLocalTime`).
     started.logic.saves.clock = Box::new(clock::HostClock);
@@ -206,7 +216,14 @@ pub fn run(
         tracing::warn!(target: NOTICE_TARGET, "No interrupt handler: {error}");
     }
     console::spawn_into(input, tx)?;
-    serve(&mut host, &transport, &commands);
+    let load_record = match &config.load_file {
+        Some(path) => {
+            let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+            Some(LoadRecord::new(Box::new(file), Instant::now()))
+        }
+        None => None,
+    };
+    serve(&mut host, &transport, &commands, load_record);
     shutdown(&mut host);
     notice("Server stopped.");
     Ok(())
@@ -251,6 +268,7 @@ fn serve(
     host: &mut ServerHost<Host>,
     transport: &Rc<RefCell<Host>>,
     commands: &std::sync::mpsc::Receiver<Input>,
+    mut record: Option<LoadRecord>,
 ) {
     let started = Instant::now();
     let mut pacer = FramePacer::new(Instant::now());
@@ -294,9 +312,28 @@ fn serve(
         let real_dt = (now - last_frame).as_secs_f64();
         last_frame = now;
         host.frame(frame.elapsed, real_dt);
-        load.push(neuron_core::num::trunc_to_i32(
-            frame_start.elapsed().as_secs_f64() * 1000.0,
-        ));
+        let work = frame_start.elapsed();
+        load.push(neuron_core::num::trunc_to_i32(work.as_secs_f64() * 1000.0));
+        if let Some(r) = record.as_mut() {
+            let steps = host.world.physics_steps();
+            let gap = Duration::from_secs_f64(real_dt);
+            let now = || {
+                let mut transport = transport.borrow_mut();
+                let (ships, objects) = host.world.census();
+                Now {
+                    links: transport.link_loads().collect(),
+                    sent: transport.sent_bytes(),
+                    ceiling: LINK_SATURATION_CEILING,
+                    ships,
+                    objects,
+                    kinds: transport.sent_kinds(),
+                }
+            };
+            if let Err(error) = r.end_frame(Instant::now(), work, gap, steps, now) {
+                tracing::warn!(target: NOTICE_TARGET, "The load record ends: {error}");
+                record = None;
+            }
+        }
     }
 }
 

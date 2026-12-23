@@ -414,6 +414,69 @@ fn distance_squared_f32(a: Vector, b: Vector) -> f32 {
     (dz * dz + dy * dy + dx * dx) as f32
 }
 
+/// What the attempts at a mission find in the same way each time. The C++
+/// searches anew for each: it reads the base's system file for the dock and
+/// walks the lanes and jumps for the objective zones, up to 21 times when a
+/// player enters a base. Within one call nothing these answers depend on
+/// changes but the offering faction, of which the walk takes the jump
+/// preference alone; the systems it registers stay loaded to its end.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectiveSearch {
+    docks: Vec<(u32, Vector)>,
+    zones: Vec<(ZoneSearch, Vec<u32>)>,
+}
+
+/// A walk for objective zones, by what its answer depends on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ZoneSearch {
+    player: u32,
+    system: u32,
+    position: Vector,
+    range: f32,
+    jump_preference: i32,
+}
+
+impl ObjectiveSearch {
+    /// [`find_dock_object`].
+    fn dock(&mut self, cx: &mut Cx<'_>, base: u32) -> Vector {
+        if let Some(&(_, at)) = self.docks.iter().find(|(b, _)| *b == base) {
+            return at;
+        }
+        let at = find_dock_object(cx, base);
+        self.docks.push((base, at));
+        at
+    }
+
+    /// `PickObjectiveZone`'s candidates: the zones in range, along the
+    /// trade lanes and through the jumps.
+    fn zones(
+        &mut self,
+        cx: &mut Cx<'_>,
+        loader: &Loader,
+        player: u32,
+        system: u32,
+        position: Vector,
+        range: f32,
+    ) -> Vec<u32> {
+        let key = ZoneSearch {
+            player,
+            system,
+            position,
+            range,
+            jump_preference: loader.jump_preference(cx),
+        };
+        if let Some((_, zones)) = self.zones.iter().find(|(k, _)| *k == key) {
+            return zones.clone();
+        }
+        let mut zones = Vec::new();
+        loader.collect_zones_in_range(cx, system, position, range, &mut zones);
+        loader.collect_zones_along_trade_lanes(cx, player, system, position, range, &mut zones);
+        loader.collect_zones_through_jumps(cx, player, system, position, range, &mut zones);
+        self.zones.push((key, zones.clone()));
+        zones
+    }
+}
+
 impl Loader {
     /// `CreateRandomMissionLoader`: a loader without a mission (the type is
     /// not read).
@@ -524,6 +587,17 @@ impl Loader {
         cx: &mut Cx<'_>,
         request: &MissionRequest,
     ) -> (i32, RmDataKey) {
+        self.create_mission_with(cx, request, &mut ObjectiveSearch::default())
+    }
+
+    /// [`Self::create_mission`] with what the attempts before it in the same
+    /// call have found.
+    pub fn create_mission_with(
+        &mut self,
+        cx: &mut Cx<'_>,
+        request: &MissionRequest,
+        search: &mut ObjectiveSearch,
+    ) -> (i32, RmDataKey) {
         self.release(cx);
         let key = cx.logic.content.state.rm.missions.create();
         self.mission = Some(key);
@@ -546,7 +620,7 @@ impl Loader {
             m.rep_hit = -0.15;
         });
 
-        let dock = find_dock_object(cx, request.offer_base);
+        let dock = search.dock(cx, request.offer_base);
         let system = cx
             .logic
             .content
@@ -574,7 +648,7 @@ impl Loader {
             }
             range = scaled as f32;
         }
-        let zone = self.pick_objective_zone(cx, request.player, system, dock, range);
+        let zone = self.pick_objective_zone(cx, request.player, system, dock, range, search);
         if zone == 0 {
             return (result::NO_OBJECTIVE, key);
         }
@@ -629,13 +703,11 @@ impl Loader {
         system: u32,
         position: Vector,
         range: f32,
+        search: &mut ObjectiveSearch,
     ) -> u32 {
         register_dest_system(cx, system);
-        let mut zones = Vec::new();
-        let search = (f64::from(range) - 10.0) as f32;
-        self.collect_zones_in_range(cx, system, position, search, &mut zones);
-        self.collect_zones_along_trade_lanes(cx, player, system, position, search, &mut zones);
-        self.collect_zones_through_jumps(cx, player, system, position, search, &mut zones);
+        let range = (f64::from(range) - 10.0) as f32;
+        let zones = search.zones(cx, self, player, system, position, range);
         let offer_group = self.field(cx, |m| m.offer_group) as u32;
         let legality = cx
             .logic
@@ -670,6 +742,13 @@ impl Loader {
             return 0;
         }
         picked
+    }
+
+    /// The jump type the offering faction uses, 0 for any.
+    fn jump_preference(&self, cx: &Cx<'_>) -> i32 {
+        let offer_group = self.field(cx, |m| m.offer_group) as u32;
+        let props = cx.logic.content.tables.faction_props(offer_group);
+        props.map_or(0, |p| p.jump_preference)
     }
 
     /// `CollectZonesInRange` (`:778-785`): a range above 0 collects the
@@ -761,13 +840,7 @@ impl Loader {
         if !(range > 45.0) {
             return;
         }
-        let offer_group = self.field(cx, |m| m.offer_group) as u32;
-        let preference = cx
-            .logic
-            .content
-            .tables
-            .faction_props(offer_group)
-            .map_or(0, |p| p.jump_preference);
+        let preference = self.jump_preference(cx);
         let jumps = cx
             .logic
             .content

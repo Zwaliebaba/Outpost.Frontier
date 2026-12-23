@@ -27,6 +27,7 @@
 //! categories = []            # categories shown besides 0x10000
 //! file = ""                  # a log file, truncated at start
 //! error_log = ""             # empty: OutpostServerErrors.log in the accounts folder
+//! load = ""                  # a file for the load record, a line a second; empty: none
 //! ```
 
 use std::fmt::{self, Write as _};
@@ -77,6 +78,9 @@ pub struct ServerConfig {
     pub log_file: Option<PathBuf>,
     /// The error log; `None` for the default.
     pub error_log: Option<PathBuf>,
+    /// The load record's file (`neuron_server::load`, port only); `None`
+    /// for no record.
+    pub load_file: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -98,6 +102,7 @@ impl Default for ServerConfig {
             log_categories: Vec::new(),
             log_file: None,
             error_log: None,
+            load_file: None,
         }
     }
 }
@@ -253,7 +258,11 @@ impl ServerConfig {
             config.user_data = path(t, "paths", "user_data")?;
         }
         if let Some(t) = section(&root, "log")? {
-            check_keys(t, "log", &["level", "categories", "file", "error_log"])?;
+            check_keys(
+                t,
+                "log",
+                &["level", "categories", "file", "error_log", "load"],
+            )?;
             if let Some(v) = integer(t, "log", "level")? {
                 config.log_level = i32::try_from(v)
                     .ok()
@@ -275,6 +284,7 @@ impl ServerConfig {
             }
             config.log_file = path(t, "log", "file")?;
             config.error_log = path(t, "log", "error_log")?;
+            config.load_file = path(t, "log", "load")?;
         }
         Ok(config)
     }
@@ -320,6 +330,7 @@ impl ServerConfig {
         let _ = writeln!(out, "categories = [{}]", categories.join(", "));
         let _ = writeln!(out, "file = {}", path_text(self.log_file.as_ref()));
         let _ = writeln!(out, "error_log = {}", path_text(self.error_log.as_ref()));
+        let _ = writeln!(out, "load = {}", path_text(self.load_file.as_ref()));
         out
     }
 
@@ -449,6 +460,7 @@ mod tests {
             categories = [0x10005, 65537]
             file = "server.log"
             error_log = "errors.log"
+            load = "load.jsonl"
         "#;
         let config = ServerConfig::parse(text).unwrap();
         assert_eq!(config.name, "Frontier");
@@ -465,6 +477,7 @@ mod tests {
         assert_eq!(config.log_categories, [0x10005, 0x10001]);
         assert_eq!(config.log_file, Some(PathBuf::from("server.log")));
         assert_eq!(config.error_log, Some(PathBuf::from("errors.log")));
+        assert_eq!(config.load_file, Some(PathBuf::from("load.jsonl")));
         // What it writes reads back the same.
         assert_eq!(ServerConfig::parse(&config.to_toml()).unwrap(), config);
     }

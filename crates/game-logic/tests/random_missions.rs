@@ -39,13 +39,16 @@ use game_logic::content::Instance;
 use game_logic::content::bases::{self, BaseFaction, BaseNpcMission};
 use game_logic::content::players::{self, PlayerState};
 use game_logic::content::random_mission::generator::{self, OfferQuery};
-use game_logic::content::random_mission::mission::{self, Loader, MissionData, MissionRequest};
+use game_logic::content::random_mission::mission::{
+    self, Loader, MissionData, MissionRequest, ObjectiveSearch,
+};
 use game_logic::content::random_mission::offer::{
     LootSpawn, Objective, Offer, ShipGroup, release_offer,
 };
 use game_logic::content::random_mission::vendor;
 use game_logic::content::random_mission::vignette::ParamText;
 use game_logic::content::random_mission::{RmData, RmDataKey, register_dest_system};
+use game_logic::content::systems;
 use game_logic::selection;
 use game_logic::server::{CreateParams, Cx, Logic, RecordingSink};
 use game_sim::data::DataSource;
@@ -2590,4 +2593,87 @@ fn a_vendor_rebuild_releases_what_it_made() {
     assert!(offers.is_empty());
     assert!(cx.logic.content.state.rm.missions.entries.is_empty());
     assert!(cx.logic.content.state.rm.objective_zones.is_empty());
+}
+
+/// The attempts at one base's missions share what they find of the docks and
+/// zones, and the far systems' files are read once ([`ObjectiveSearch`],
+/// `systems::load`): the missions, the draws and the systems' records are
+/// those of attempts that each search anew on a server that has read
+/// nothing yet.
+#[test]
+fn attempts_that_share_their_search_make_the_same_missions() {
+    let Some((mut world, mut logic)) = outdir_started() else {
+        println!("notice: outdir/ is missing; skipped");
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let state = PlayerState::new(&cx, PLAYER);
+    cx.logic.content.state.players.insert(PLAYER, state);
+    let (mut made, mut far) = (0, BTreeSet::new());
+    for name in BASES.iter().step_by(3) {
+        let Some((base, system)) = known_base(&mut cx, name) else {
+            continue;
+        };
+        if let Some(s) = cx.logic.content.state.players.get_mut(&PLAYER) {
+            s.system = Some(system);
+        }
+        // With eight players in the system the search goes farthest.
+        let record = cx.logic.content.state.systems.get_mut(&system);
+        record.expect("a record").players = (PLAYER..PLAYER + 8).collect();
+        let factions = mission_factions(&cx, base);
+        // A server as it started takes each attempt anew; the other keeps.
+        let mut runs = Vec::new();
+        for kept in [false, true] {
+            cx.world.rng().seed(SEEDS[1]);
+            let mut search = ObjectiveSearch::default();
+            let mut run = Vec::new();
+            for (n, faction) in factions.iter().chain(&factions).enumerate() {
+                if !kept {
+                    cx.logic.content.forget_system_files();
+                }
+                let request = MissionRequest {
+                    player: PLAYER,
+                    offer_base: base,
+                    offer_group: faction.group as i32,
+                    difficulty: DIFFICULTIES[n % DIFFICULTIES.len()],
+                };
+                let mut loader = Loader::new();
+                let (result, key) = if kept {
+                    loader.create_mission_with(&mut cx, &request, &mut search)
+                } else {
+                    loader.create_mission(&mut cx, &request)
+                };
+                let mut mission = mission_of(&cx, Some(key)).expect("the mission");
+                // The counters outside the seed name the offer's ships.
+                mission.offers.clear();
+                run.push((result, mission, cx.world.rng().clone()));
+                loader.release(&mut cx);
+            }
+            let listed = cx.logic.content.state.rm.dest_systems.clone();
+            let records: Vec<_> = listed
+                .iter()
+                .map(|s| cx.logic.content.state.systems[s].clone())
+                .collect();
+            mission::release_dest_systems(&mut cx);
+            made += run.iter().filter(|(result, ..)| *result == 0).count();
+            far.extend(listed.iter().copied().filter(|&s| s != system));
+            runs.push((run, listed, records));
+        }
+        assert_eq!(runs[0], runs[1], "{name}");
+        // Read anew, the records are what the kept files gave.
+        let (_, listed, records) = runs.pop().expect("a run");
+        cx.logic.content.forget_system_files();
+        for (system, record) in listed.iter().zip(&records) {
+            systems::load(&mut cx, *system, false);
+            let fresh = cx.logic.content.state.systems.get_mut(system);
+            let fresh = fresh.expect("the record");
+            assert_eq!(fresh, record, "{name}: {system}");
+            systems::unload(fresh);
+        }
+    }
+    println!("{made} missions, {} far systems", far.len());
+    assert!(made > 20 && far.len() > 5);
 }
