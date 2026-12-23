@@ -329,3 +329,97 @@ pub fn double(line: &str, key: &str) -> f64 {
 pub fn wall(line: &str) -> f64 {
     double(line, "wall")
 }
+
+/// What a client recorded, in short: its screens, the ships it had contacts
+/// of and its chat. The lines of its script that failed or waited in vain.
+pub fn report(client: &Client) -> Vec<String> {
+    println!("--- {}: screens", client.name);
+    let mut failed = Vec::new();
+    for line in client.records("session.jsonl") {
+        if field(&line, "ok") == Some("false") || field(&line, "result") == Some("timeout") {
+            failed.push(line.clone());
+        }
+        if matches!(field(&line, "rec"), Some("screen" | "meet")) {
+            println!("  {line}");
+        }
+    }
+    for line in client.records("layout.jsonl") {
+        if matches!(field(&line, "rec"), Some("contactview" | "contactentry")) {
+            println!("  {line}");
+        }
+    }
+    for line in client.records("iclient.jsonl") {
+        if field(&line, "m").is_some_and(|m| m.starts_with("IChatClient")) {
+            println!("  {line}");
+        }
+    }
+    println!("  chat: {:?}", chat(client));
+    failed
+}
+
+/// The client states entered, in order.
+pub fn states(client: &Client) -> Vec<String> {
+    let session = client.records("session.jsonl");
+    let entered = session
+        .iter()
+        .filter(|l| field(l, "rec") == Some("screen") && field(l, "kind") == Some("client"));
+    entered
+        .filter_map(|l| field(l, "id").map(str::to_owned))
+        .collect()
+}
+
+/// The chat lines a client got, each as the text in it.
+pub fn chat(client: &Client) -> Vec<String> {
+    let calls = client.records("iclient.jsonl");
+    let texts = calls
+        .iter()
+        .filter(|l| field(l, "m") == Some("IChatClient::SendCommonChatMsg"))
+        .filter_map(|l| field(l, "Data"));
+    texts
+        .map(|data| {
+            let bytes: Vec<u8> = (0..data.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).ok())
+                .collect();
+            let units = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b));
+            // The texts' characters among the records' lengths and styles.
+            let letters = units.filter(|u| (0x20..0x7f).contains(u));
+            letters.filter_map(|u| char::from_u32(u.into())).collect()
+        })
+        .collect()
+}
+
+/// The own ship's id: the one whose record takes no samples.
+pub fn own_ship(client: &Client) -> String {
+    let ai = client.records("ai.jsonl");
+    let own = ai
+        .iter()
+        .find(|l| field(l, "rec") == Some("playership") && field(l, "samples").is_none());
+    own.and_then(|l| field(l, "id"))
+        .unwrap_or_else(|| panic!("{} recorded no ship", client.name))
+        .to_owned()
+}
+
+/// The save file of a player's character on the server.
+pub fn save_of(out: &Path, player: &Client) -> String {
+    let name = player.character();
+    let hex: String = name.encode_utf16().map(|c| format!("{c:04x}")).collect();
+    let accounts = out
+        .join("server")
+        .join("user")
+        .join("Accts")
+        .join("MultiPlayer");
+    let accounts = std::fs::read_dir(accounts).expect("the accounts");
+    let files = accounts
+        .flatten()
+        .filter_map(|a| std::fs::read_dir(a.path()).ok())
+        .flat_map(Iterator::flatten)
+        .map(|f| f.path())
+        .filter(|f| f.extension().is_some_and(|e| e == "fl"));
+    let saves = files.filter_map(|f| std::fs::read_to_string(f).ok());
+    let mut saves = saves.filter(|t| t.lines().any(|l| l == format!("name = {hex}")));
+    saves.next().unwrap_or_else(|| panic!("no save of {name}"))
+}

@@ -4479,6 +4479,26 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             .as_ref()
             .map(|link| link.receiver.player.character_id)
             .filter(|&id| id != 0);
+        let other_player = core.link.as_ref().and_then(|link| {
+            let world = core.session.as_deref()?.world_ref();
+            let ships = link
+                .receiver
+                .objects
+                .bucket(crate::objects::ClientObjectKind::Ship);
+            let mut others = ships.filter(|(_, o)| Some(o.id) != player_ship);
+            let owned = others.find(|(_, o)| {
+                let object = o.handle.and_then(|h| world.get(h));
+                object.is_some_and(|o| o.simple.owner_player != 0)
+            });
+            owned.map(|(_, o)| o.id)
+        });
+        let distance = run.script.near_wanted().and_then(|object| {
+            let world = core.session.as_deref()?.world_ref();
+            let at = |id: u32| Some(world.get(world.find(id)?)?.engine.position);
+            let (a, b) = (at(player_ship?)?, at(object)?);
+            let along = [a.x - b.x, a.y - b.y, a.z - b.z].map(f64::from);
+            Some(along.iter().map(|v| v * v).sum::<f64>().sqrt())
+        });
         let out = run.out.clone();
         let oracle_frame = core.frame;
         let frame_seconds = core.clock.last_step();
@@ -4546,6 +4566,8 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 layout: Some(&mut run.layout),
                 frame: oracle_frame,
                 player_ship,
+                other_player,
+                distance,
                 frame_seconds,
                 realtime: &mut realtime,
             };

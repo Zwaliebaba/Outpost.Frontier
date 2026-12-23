@@ -1,0 +1,316 @@
+//! Gate G6.2's second session: what two players do together. Two real
+//! clients, `OutpostFrontier.exe`, on one `OutpostServer.exe`: a group with
+//! its chat and formation, a trade in space, two trade lanes and a jump
+//! gate, a death with the way back, and a player who leaves and logs in
+//! again.
+//!
+//! It runs as `g6_real_clients.rs` does, whose module says how.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[path = "support/real_clients.rs"]
+mod real_clients;
+use real_clients::{
+    Client, LAUNCH, LEAVE, Server, field, install_dir, opening, report, save_of, states, typed,
+};
+
+/// How long a client may take: the way to the other system is long.
+const CLIENT_WAIT: Duration = Duration::from_secs(1500);
+
+/// The trade window's controls (`NN_Trade`, by their number in it): the
+/// player's credits and first item, the quantity's and the trade's accept.
+const MY_CREDITS: &str = "IconFrame-000076";
+const MY_FIRST_ITEM: &str = "IconFrame-000083";
+const QUANTITY_ACCEPT: &str = "QuantAccept-000022";
+const TRADE_ACCEPT: &str = "AcceptTradeFrame-000025";
+
+/// The way to the next system: the lane that begins beside the first base,
+/// the one after it and the gate at its end.
+const LANES: [&str; 2] = ["he01_Trade_Lane_Ring_146", "he01_Trade_Lane_Ring_16"];
+const GATE: &str = "he01_to_he03";
+
+/// Both ships stop after the launch, near the ring.
+const STOP: &str = "players launch 400
+wait 210
+command USER_DEC_THROTTLE down
+wait 60
+command USER_DEC_THROTTLE up
+wait 100
+meet space 1800
+";
+
+/// An offer in the open trade: the row's whole quantity.
+fn offer(row: &str) -> String {
+    format!(
+        "waitfor {TRADE_ACCEPT} 900
+wait 60
+dump trade
+clickat {row}
+waitfor {QUANTITY_ACCEPT} 90
+wait 15
+dump quantity
+clickat {QUANTITY_ACCEPT}
+wait 30
+meet offered 900
+wait 60
+dump offers
+clickat {TRADE_ACCEPT}
+wait 60
+dump accepted
+meet accepted 900
+wait 90
+dump traded
+meet traded 600
+"
+    )
+}
+
+/// Through both lanes and the gate, by the dock command at each.
+fn travel() -> String {
+    let [first, second] = LANES;
+    format!(
+        "waitnear {first} 1500 3000
+command USER_MANEUVER_DOCK
+waitnear {second} 2700 3600
+wait 300
+dump lane
+select {second}
+wait 5
+command USER_MANEUVER_DOCK
+waitnear {GATE} 5000 3600
+wait 300
+select {GATE}
+wait 5
+command USER_MANEUVER_DOCK
+waitnear {GATE} 1200 3600
+dump gate
+waitnear he03_to_he01 6000 5400
+wait 150
+meet there 3600
+players there 60
+wait 70
+contactview there
+dump there
+"
+    )
+}
+
+/// The group window, and its button `button` pressed.
+fn group_window(label: &str, button: &str) -> String {
+    format!(
+        "command USER_GROUP_WINDOW
+waitfor {button} 150
+wait 20
+dump {label}
+clickat {button}
+wait 60
+"
+    )
+}
+
+/// The navigation map, with the group's ships.
+const MAP: &str = "command USER_NAV_MAP
+wait 150
+dump groupmap
+command USER_NAV_MAP
+wait 60
+dump mapclosed
+";
+
+fn sessions() -> [String; 2] {
+    let (together, travel) = (typed("together"), travel());
+    let [first, _] = LANES;
+    let ann = format!(
+        "{STOP}select player
+wait 40
+command USER_MANEUVER_GOTO
+wait 700
+dump beside
+command USER_GROUP_INVITE
+wait 30
+dump invited
+meet invited 900
+meet group 1200
+wait 60
+dump group
+{MAP}command USER_CHAT
+wait 10
+key 38
+wait 5
+{together}dump groupchat
+key 13
+wait 60
+meet groupsaid 900
+command USER_TRADE_REQUEST
+wait 30
+dump asked
+meet asked 600
+{trade}command USER_MANEUVER_FORMATION
+wait 60
+meet formation 900
+players formation 900
+wait 300
+dump formation
+wait 60
+select {first}
+wait 5
+{travel}meet left 1200
+wait 60
+dump ungrouped
+select player
+wait 40
+command USER_MANEUVER_GOTO
+wait 600
+dump duel
+players duel 1500
+fire target 1200
+meet dead 2400
+dump won
+meet returned 3600
+meet back 7200
+dump alone
+{LEAVE}",
+        trade = offer(MY_CREDITS),
+    );
+    let accept = group_window("invitation", "BtnAccept");
+    let accept_trade = group_window("traderequest", "BtnAccept");
+    let leave_group = group_window("leavegroup", "BtnLeave");
+    // Out by the pause menu, and in again as the same character.
+    let out = LEAVE.strip_suffix("quit\n").expect("the script's end");
+    let bob = format!(
+        "{STOP}meet invited 1800
+wait 30
+dump invitationlight
+{accept}dump group
+meet group 900
+{MAP}meet groupsaid 1200
+wait 60
+dump groupchat
+meet asked 900
+wait 30
+dump tradeasked
+{accept_trade}{trade}meet formation 900
+select {first}
+wait 5
+players formation 900
+command USER_MANEUVER_GOTO
+wait 300
+dump formation
+wait 60
+{travel}{leave_group}dump ungrouped
+meet left 1200
+players duel 1500
+waitfor RespawnButtonButton 2400
+dump dead
+meet dead 2400
+clickat RespawnButtonButton
+waitscreen client 3 1800
+wait 150
+players returned
+dump returned
+meet returned 1200
+{out}waitscreen menu 5 600
+wait 90
+row ServerTable 1
+wait 30
+dump serversagain
+click Connect
+waitscreen menu 9 900
+wait 90
+dump charactersagain
+row CharacterTable 1
+wait 10
+click LoadCharacter
+waitscreen client 3 1800
+wait 150
+players again
+dump again
+meet back 1200
+{LAUNCH}wait 300
+dump spaceagain
+{LEAVE}",
+        trade = offer(MY_FIRST_ITEM),
+    );
+    [opening("Ann") + &ann, opening("Bob") + &bob]
+}
+
+/// The texts on the screen at each dump, which show the way of the session.
+fn texts(client: &Client) {
+    let mut on = false;
+    let mut shown: Vec<String> = Vec::new();
+    let print = |label: Option<&str>, shown: &mut Vec<String>| {
+        if !shown.is_empty() {
+            println!("      {}", shown.join(" | "));
+        }
+        shown.clear();
+        if let Some(label) = label {
+            println!("  {} at {label}:", client.name);
+        }
+    };
+    for line in client.records("tree.jsonl") {
+        if field(&line, "rec") == Some("dump") {
+            print(field(&line, "label"), &mut shown);
+            on = true;
+        } else if on
+            && field(&line, "vis") == Some("true")
+            && let Some(text) = field(&line, "text")
+            && !text.is_empty()
+            && text != "null"
+        {
+            let name = field(&line, "name").unwrap_or_default();
+            shown.push(format!("{name}={text}"));
+        }
+    }
+    print(None, &mut shown);
+}
+
+/// The money and the cargo of a save.
+fn goods(save: &str) -> Vec<&str> {
+    let kept = |l: &&str| {
+        ["money", "cargo", "system", "base", "last_base"]
+            .iter()
+            .any(|k| l.split('=').next().is_some_and(|name| name.trim() == *k))
+    };
+    save.lines().filter(kept).collect()
+}
+
+#[test]
+fn two_real_clients_travel_together() {
+    let Some(bin) = std::env::var_os("OUTPOST_G62").map(PathBuf::from) else {
+        println!("OUTPOST_G62 is not set: Gate G6.2's second session was not run");
+        return;
+    };
+    let out = std::env::var_os("OUTPOST_G62_OUT").map_or_else(
+        || std::env::temp_dir().join(format!("outpost-g62-{}", std::process::id())),
+        PathBuf::from,
+    );
+    let out = out.join("together");
+    std::fs::create_dir_all(out.join("meet")).unwrap();
+    let install = install_dir(&out, false);
+    let mut server = Server::start(&bin.join("OutpostServer.exe"), &install, &out);
+    let address = server.wait_for("Listening on ");
+    server.wait_for("Server running, ready for log in.");
+
+    let exe = bin.join("OutpostFrontier.exe");
+    let [ann, bob] = sessions();
+    let mut ann = Client::start(&exe, &install, &out, &address, ("Ann", &ann));
+    std::thread::sleep(Duration::from_secs(5));
+    let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
+    ann.end_within(CLIENT_WAIT);
+    bob.end_within(CLIENT_WAIT);
+    server.quit();
+    println!("--- the server\n{}", server.log.join("\n"));
+
+    let failed = [report(&ann), report(&bob)];
+    for client in [&ann, &bob] {
+        texts(client);
+        println!("--- {}: states {:?}", client.name, states(client));
+        println!(
+            "--- {}'s save: {:#?}",
+            client.name,
+            goods(&save_of(&out, client))
+        );
+    }
+    assert!(failed.iter().all(Vec::is_empty), "{failed:#?}");
+}
