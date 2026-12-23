@@ -33,6 +33,7 @@ mod ai;
 mod ambient;
 mod animate;
 mod cargo;
+mod client_lights;
 mod combat;
 mod debris;
 mod descs;
@@ -79,6 +80,7 @@ use super::{Arena, DamageList, ObjHandle, Object};
 pub use ai::ManagerHook;
 pub use animate::ActivateResult;
 pub use cargo::{ScanResult, ScannedEquip};
+pub use client_lights::{LightSeed, LightSwitch};
 pub use combat::{Contact, EquipSeparation, GroupSeparation, InPlaceDetach, damage_sub_obj};
 pub use land_action::LAND_SECONDS;
 pub use launch_action::{LAUNCH_ACTION_CALLBACK, LAUNCH_COAST_TIME, LAUNCH_DECEL_TIME};
@@ -480,6 +482,12 @@ pub struct World {
     /// to it ([`ServerHooks::server_requests`]), oldest first.
     server_requests: Vec<ServerRequest>,
     client_lane_slots: Vec<ClientLaneSlot>,
+    /// The objects whose light wrappers a client made
+    /// ([`World::connect_client_lights`]).
+    client_lights: std::collections::BTreeSet<ObjHandle>,
+    /// The lights switched on or off under them
+    /// ([`World::take_light_switches`]).
+    light_switches: Vec<LightSwitch>,
     anim_channels: Vec<turret::AnimChannel>,
     anim_playbacks: Vec<(ObjHandle, animate::AnimKind)>,
     /// The scene's animation component (`NeuronRuntime::Anim`), which
@@ -636,6 +644,8 @@ impl World {
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
+            client_lights: std::collections::BTreeSet::new(),
+            light_switches: Vec::new(),
             anim_channels: Vec::new(),
             anim_playbacks: Vec::new(),
             animation: neuron_core::scene::animation::Animation::new(),
@@ -1362,6 +1372,7 @@ impl World {
         let Some(mut obj) = self.objects.remove(h) else {
             return;
         };
+        self.client_lights.remove(&h);
         let id = obj.simple.id;
         if self.ids.get(&id) == Some(&h) {
             self.ids.remove(&id);
@@ -1462,6 +1473,7 @@ impl World {
         let Some(mut obj) = self.objects.remove(h) else {
             return;
         };
+        self.client_lights.remove(&h);
         self.client_taken.remove(&h);
         if self.ids.get(&obj.simple.id) == Some(&h) {
             self.ids.remove(&obj.simple.id);

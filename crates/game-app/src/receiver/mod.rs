@@ -925,7 +925,7 @@ impl ClientReceiver {
         }
         // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
         // lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
+        if let (Some(world), Some(h)) = (world, handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }

@@ -772,7 +772,7 @@ impl SpaceEffects {
 
     /// The running lights' part of the frame. The lights follow the
     /// objects' light wrappers (one made for each new seed, one whose
-    /// owner or wrapper is gone dropped). Each light of an owner the frame
+    /// owner or wrapper is gone, or that was switched off, dropped). Each light of an owner the frame
     /// swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
     /// with the `FLASHLIGHTS` option at 1, draws its flare with the
     /// "shine" texture (`BuildGeometry`, `CliEquipLightDrawFlare`) at its
@@ -792,7 +792,7 @@ impl SpaceEffects {
                 objects
                     .light_seeds
                     .get(&l.owner)
-                    .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
+                    .is_some_and(|seeds| seeds.contains(&l.seed))
             });
         self.equip_lights = kept;
         for mut light in gone {
@@ -804,7 +804,7 @@ impl SpaceEffects {
                     if !self
                         .equip_lights
                         .iter()
-                        .any(|l| l.owner == key && l.equip == seed.equip)
+                        .any(|l| l.owner == key && l.seed == *seed)
                     {
                         let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
                         let mut light = EquipLight::new(key, *seed, arch);
@@ -834,12 +834,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             let camera = scene.camera();
             let mut batch = light.flare(&world, camera, shine, self.flare_notes.as_mut());
             if let (Some(batch), Some(fog)) = (batch.as_mut(), fog.as_ref()) {
@@ -863,12 +864,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             self.game_lights.set_world(id, &world);
         }
     }
