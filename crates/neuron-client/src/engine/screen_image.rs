@@ -290,7 +290,9 @@ impl<B: Backend + 'static> Engine<B> {
             super::loading_frame::begin_loading_frame(&mut side, Some(CLEAR_OPAQUE_BLACK));
             self.draw_big_image(&mut side, &mut image, ImageAlign::Centre, None);
             let _ = super::frame::flush_quads(&mut self.quads, &mut side.stack.shading);
-            self.end_loading_frame(&mut side);
+            let mut ui = self.ui.take();
+            self.end_loading_frame(&mut side, ui.as_mut());
+            self.ui = ui;
         }
         self.destroy_big_image(image);
         frames

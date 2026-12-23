@@ -341,6 +341,9 @@ pub struct PlayerState {
     /// The comm inboxes (`G_CommInboxPlayer`, `G_CommInboxOther`) the
     /// server's comm messages land in (`ClientSendComm`).
     pub comm: crate::hud::comm::CommInboxes,
+    /// The costumes the server's hints say will speak, for the comm to load
+    /// ahead (`HudCommPreloadCostume`); without a HUD they are dropped.
+    pub comm_costume_hints: Vec<crate::hud::comm::CommCostume>,
     /// The mission log's block (`StoryStarLoadHistory`'s input).
     pub mission_log: Vec<u8>,
     /// The music override's calls since the space frame last took them,
@@ -1409,8 +1412,9 @@ impl ClientReceiver {
         self.player.nn_voice_requests.push((message, false));
     }
 
-    /// `IClientImpl::SendServerLoadHint` (slot 81): a costume hint (kind 1)
-    /// preloads the comm costume (`HudCommPreloadCostume`, P5.7's).
+    /// `IClientImpl::SendServerLoadHint` (slot 81): a costume hint (kind 1),
+    /// the `Costume`'s thirteen words, preloads the comm costume
+    /// (`HudCommPreloadCostume`, [`PlayerState::comm_costume_hints`]).
     fn load_hint(&mut self, client_id: u32, hint: &LoadHint) {
         self.call(SLOT_LOAD_HINT, "SendServerLoadHint", |a| {
             a.uint("ClientId", client_id)
@@ -1418,8 +1422,19 @@ impl ClientReceiver {
                 .uint("Kind", hint.kind)
                 .end_object();
         });
-        if hint.kind == 1 {
-            self.unported_effect("SendServerLoadHint");
+        let (words, _) = hint.data.as_chunks::<4>();
+        if hint.kind == 1
+            && let Some(words) = words.first_chunk::<13>()
+        {
+            let [parts @ .., _, _, _, _, _, _, _, _, count] = words.map(u32::from_le_bytes);
+            let count = usize::try_from(count).map_or(8, |n| n.min(8));
+            let accessories = words[4..4 + count].iter().map(|w| u32::from_le_bytes(*w));
+            self.player
+                .comm_costume_hints
+                .push(crate::hud::comm::CommCostume {
+                    parts,
+                    accessories: accessories.collect(),
+                });
         }
     }
 
@@ -5097,6 +5112,37 @@ mod tests {
                 r#"{"frame":0,"seq":2,"slot":85,"m":"SendServerRemoteObjectCargoUpdate","a":{"ClientId":1,"ObjectId":85,"Cargo":[],"Flag":1}}"#,
             ]
         );
+    }
+
+    /// A costume hint's thirteen words: the parts, eight accessories and
+    /// their count. Another kind, or fewer bytes, asks for nothing.
+    #[test]
+    fn a_costume_hint_is_kept_for_the_comm() {
+        let mut r = ClientReceiver::new(true);
+        let words = [1u32, 2, 3, 4, 10, 11, 0, 0, 0, 0, 0, 0, 2];
+        let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        for hint in [
+            LoadHint {
+                kind: 1,
+                data: data.clone(),
+            },
+            LoadHint {
+                kind: 2,
+                data: data.clone(),
+            },
+            LoadHint {
+                kind: 1,
+                data: data[..48].to_vec(),
+            },
+        ] {
+            r.deliver(None, 1, ToClient::Server(hint.into()));
+        }
+        let kept = crate::hud::comm::CommCostume {
+            parts: [1, 2, 3, 4],
+            accessories: vec![10, 11],
+        };
+        assert_eq!(r.player.comm_costume_hints, [kept]);
+        assert!(r.unported_effects.is_empty());
     }
 
     #[test]

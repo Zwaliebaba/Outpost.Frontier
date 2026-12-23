@@ -713,6 +713,9 @@ impl<B: Backend + 'static> Engine<B> {
     /// listener object's velocity) the listener takes. The frame after it
     /// is told so ([`super::FrameInput::sounds_ticked`]).
     pub fn tick_client_sound_mixer(&mut self, dt: f32, camera: Option<&ListenerPose>) {
+        let _profile = neuron_core::diag::tick_profile::scope(
+            neuron_core::diag::tick_profile::ClientTickSection::Sound,
+        );
         let (client, mixer, device, wavs, options, now, attachments) = sound_env!(self);
         let mut env = SoundEnv {
             mixer,
