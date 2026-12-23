@@ -166,6 +166,78 @@ fn a_switch_out_without_the_ship_only_logs() {
     assert!(r.unported.is_empty() && r.unported_effects.is_empty());
 }
 
+/// `SendServerSystemSwitchOut`'s event 3 to the player's behaviour manager
+/// (D1425): the leader of his formation jumps, and he keeps the gate to
+/// follow through; another ship's jump tells him nothing of it.
+#[test]
+fn a_leaders_jump_leaves_the_following_player_the_gate() {
+    use game_app::jump::JUMP_TYPE_BITS;
+    use game_sim::ai::state_graph::GraphType;
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let gate = world.load_system_solars(system).into_iter().find(|&h| {
+        let gate = world.get(h);
+        gate.is_some_and(|o| o.simple.type_bits & JUMP_TYPE_BITS != 0)
+    });
+    let gate = gate.expect("a jump gate");
+    let mut ships = [0.0, 200.0, 400.0].map(|x| {
+        let spawn = ShipSpawn::new(
+            create_id(b"ge_fighter"),
+            create_id(b"msn_playerloadout"),
+            Vector::new(x, 0.0, 0.0),
+            Matrix::IDENTITY,
+        );
+        world.spawn_ship(system, &spawn).expect("the ship")
+    });
+    let [player, leader, other] = &mut ships;
+    let (player, leader, other) = (*player, *leader, *other);
+    world
+        .get_mut(player)
+        .and_then(|o| o.as_ship_mut())
+        .expect("the player")
+        .is_player = true;
+    let graph = world.data().state_graphs.find(b"Player", GraphType::Leader);
+    assert!(world.create_behavior_interface(player, graph));
+    let id = |world: &World, h: ObjHandle| world.get(h).expect("it is there").simple.id;
+    let mut r = ClientReceiver::new(false);
+    r.objects.physics_active = true;
+    let kinds = [
+        (gate, ClientObjectKind::Solar),
+        (player, ClientObjectKind::Ship),
+        (leader, ClientObjectKind::Ship),
+        (other, ClientObjectKind::Ship),
+    ];
+    for (h, kind) in kinds {
+        r.objects.register(
+            ClientObject {
+                id: id(&world, h),
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    r.player.character_id = id(&world, player);
+    let follow = game_sim::ai::world::AiCommand::SetFormationLeader(Some(leader));
+    let _ = game_sim::ai::world::AiWorld::command(&mut world, player, follow);
+    let kept = |world: &World| {
+        let manager = world.behavior_manager(player).expect("the manager");
+        manager.state.sys.formation.value_b0
+    };
+    for (ship, gate_kept) in [(other, None), (leader, Some(id(&world, gate)))] {
+        let out = SystemSwitchOut {
+            field_00: id(&world, ship),
+            field_04: id(&world, gate),
+        };
+        r.deliver(Some(&mut world), 1, ToClient::Server(out.into()));
+        assert_eq!(kept(&world), gate_kept);
+    }
+}
+
 /// `a_jump_through_a_gate_switches_the_ship_to_its_system`: the player's
 /// ship leaves through one of Cinderwell's jump gates. The jump takes the
 /// gate's `jumpeffect.ini` timings, reaches the switch with the gate's

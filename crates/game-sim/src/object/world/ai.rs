@@ -1872,17 +1872,24 @@ impl World {
             if self.get(h).is_none_or(|o| o.simple.owner_player != 0) {
                 continue;
             }
-            // `Slot00` returns at once without a current behaviour.
-            if self
-                .behavior_managers
-                .get(&h)
-                .is_none_or(|m| m.state.behavior == -1)
-            {
-                continue;
-            }
-            self.leaving_system_update(h, event.ship);
-            let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
+            self.dock_event_of(h, event);
         }
+    }
+
+    /// The type-3 event of one ship, as [`World::dock_event`] gives it to
+    /// each: the client gives it to the player's ship
+    /// (`IClientImpl::SendServerSystemSwitchOut`).
+    pub fn dock_event_of(&mut self, h: ObjHandle, event: &crate::ai::behavior::DockEvent) {
+        // `Slot00` returns at once without a current behaviour.
+        if self
+            .behavior_managers
+            .get(&h)
+            .is_none_or(|m| m.state.behavior == -1)
+        {
+            return;
+        }
+        self.leaving_system_update(h, event.ship);
+        let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
     }
 
     /// `StarSystem::notify_object_left(ObjId)` (`Server/server_classes.cpp:
