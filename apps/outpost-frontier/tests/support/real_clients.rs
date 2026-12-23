@@ -263,7 +263,12 @@ impl Client {
 
     /// The client's end; what it wrote when it does not end well.
     pub fn end(&mut self) {
-        let end = Instant::now() + CLIENT_WAIT;
+        self.end_within(CLIENT_WAIT);
+    }
+
+    /// [`Self::end`] for a script of another length.
+    pub fn end_within(&mut self, wait: Duration) {
+        let end = Instant::now() + wait;
         let status = loop {
             if let Some(status) = self.program.0.try_wait().unwrap() {
                 break Some(status);
