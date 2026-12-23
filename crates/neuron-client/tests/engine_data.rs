@@ -1468,6 +1468,52 @@ fn an_envmapped_hull_draws_its_reflection() {
     );
 }
 
+/// PT120: the player's gun at the low detail setting
+/// (`BindRendererLods(ship, 1)`): each of its parts at the second level, a
+/// part of one level not drawn. The binding holds for its own draw, though
+/// another gun of the same archetype, whose parts share the levels, is
+/// drawn before it at the first level.
+#[test]
+fn a_mounted_gun_is_drawn_at_the_level_its_ship_is_bound_to() {
+    use neuron_client::engine::LodBind;
+    use neuron_client::render::mesh::manager::DRAW_KEEP_CURRENT;
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.destroy_model(ship);
+    let gun = |engine: &mut Engine<RecordingBackend>| {
+        engine
+            .create_model_with_materials(
+                b"equipment\\models\\weapons\\li_heavy_ion_blaster.cmp",
+                &[b"equipment\\models\\li_equip.mat".to_vec()],
+            )
+            .expect("the gun")
+    };
+    let first = gun(&mut engine);
+    let second = gun(&mut engine);
+    for (part, _, levels) in engine.model_lod_parts(first) {
+        println!("{}: {levels} levels", String::from_utf8_lossy(&part));
+    }
+    let triangles = |engine: &mut Engine<RecordingBackend>| -> (usize, u32) {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        (draws.len(), draws.iter().map(|d| d.primitive_count).sum())
+    };
+    engine.set_model_visible(second, false);
+    let fine = triangles(&mut engine);
+    engine.set_model_visible(second, true);
+    engine.set_model_visible(first, false);
+    engine.set_model_draw(second, DRAW_KEEP_CURRENT, Some(LodBind::Child(1)));
+    let coarse = triangles(&mut engine);
+    println!("the first level {fine:?}, the second {coarse:?}");
+    assert!(coarse.1 > 0 && coarse.1 < fine.1);
+    engine.set_model_visible(first, true);
+    let both = triangles(&mut engine);
+    assert_eq!(both, (fine.0 + coarse.0, fine.1 + coarse.1));
+}
+
 /// A planet through the engine (the render residuals): the `SphereMesh`
 /// archetype draws its faces and, with an `AtmosphereMaterial` in its
 /// seventh slot, the atmosphere shell, whose material asks the engine its
