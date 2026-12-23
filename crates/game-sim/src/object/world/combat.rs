@@ -635,10 +635,16 @@ impl World {
 
     /// `StarSystem_ProcessCollisions`: every bullet's ray
     /// (`PhySys::GenerateCollisions`), then every collision event, each side
-    /// reporting itself (`on_collision`).
+    /// reporting itself (`on_collision`). An event with a side that is no
+    /// `CSimple` is dropped (`StarSystem_ResolveCollisionSide`: the server
+    /// has no object for it), as one with a piece split off a ship (D1083).
     pub(crate) fn process_collisions(&mut self, system: u32, hooks: &mut dyn ServerHooks) {
         self.generate_beam_collisions(system, false);
         for c in self.resolved_contacts(system) {
+            let known = |h| self.objects.get(h).is_some_and(|o| o.is(class::SIMPLE));
+            if !known(c.a) || !known(c.b) {
+                continue;
+            }
             self.on_collision(c.a, c.sub_a, c.b, c.sub_b, c.point, hooks);
             self.on_collision(c.b, c.sub_b, c.a, c.sub_a, c.point, hooks);
         }
@@ -1984,12 +1990,14 @@ impl World {
 
     /// `CArchGroup::Destroy` (`common_carchgroup.cpp:186-256`): a separable
     /// group on a live root instance leaves the object's body. Separated
-    /// (fate 2) in single player (outside it the parts go in place, D1083):
-    /// `ComputeExplosiveImpulses` of its root, `DetachInstance`
+    /// (fate 2): `ComputeExplosiveImpulses` of its root, `DetachInstance`
     /// (`PhySys_SplitInstance`, [`World::split_instance`]) into a piece with
     /// the group's mass and inertia named after the owner's id, the child
     /// push on the piece and the parent push on the owner at the point, and
-    /// the owner's `notify(7)`: the separation is answered. With the health
+    /// the owner's `notify(7)`: the separation is answered. A client's pass
+    /// takes the piece over (`RetreiveDestroyedObj`); on a server nobody
+    /// does, and the group keeps it until the owner goes
+    /// (`~CArchGroup`, [`World::remove_now`]). With the health
     /// proxy's or a loot fate the parts go in place (`DetachInstanceInPlace`,
     /// `notify(8)`). The group is destroyed (state 3).
     pub(crate) fn destroy_group_state(
@@ -2022,13 +2030,6 @@ impl World {
         // `AttachDamageObjs(Owner, ParentDamageObjs())`, whatever the fate.
         self.attach_damage_objs(h, h, &dmg_objs);
         match fate {
-            // On a multiplayer server the separated group's parts go in
-            // place until its split comes with P6 (D1083); a client's pass
-            // splits them off.
-            Fate::Separated if !self.config.single_player && self.in_place_sink.is_none() => {
-                self.detach_instance_in_place(h, root);
-                None
-            }
             Fate::Separated => {
                 let (mass, inertia, parent_impulse, child_impulse, debris_type, explosion) = arch;
                 let (parent, child, point) = self.explosive_impulses(root);
@@ -2048,11 +2049,12 @@ impl World {
                 let piece = self.split_instance(h, root, parms)?;
                 // `AttachDamageObjs(DestroyedObj, GroupDamageObjs())`.
                 self.attach_damage_objs(h, piece, &group_dmg_objs);
-                if let Some(g) = self
-                    .objects
-                    .get_mut(h)
-                    .and_then(|o| o.equipped.as_deref_mut())
-                    .and_then(|eq| eq.arch_groups.iter_mut().find(|g| g.id == id))
+                if self.in_place_sink.is_none()
+                    && let Some(g) = self
+                        .objects
+                        .get_mut(h)
+                        .and_then(|o| o.equipped.as_deref_mut())
+                        .and_then(|eq| eq.arch_groups.iter_mut().find(|g| g.id == id))
                 {
                     g.destroyed_obj = Some(piece);
                 }
