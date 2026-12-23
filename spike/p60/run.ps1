@@ -144,10 +144,15 @@ Capture 'server'
 if (-not $running) { Write-Host 'STAGE 1: not reached in 240 s'; Finish $server $null 1 }
 Write-Host "STAGE 1: the server runs after $t s"
 Get-NetUDPEndpoint -OwningProcess $server.Id -ErrorAction SilentlyContinue | Format-Table LocalAddress, LocalPort -AutoSize | Out-String | Write-Host
+# DirectPlay binds the port on each adapter's own address and not on 127.0.0.1.
+$address = Get-NetUDPEndpoint -OwningProcess $server.Id -LocalPort $port -ErrorAction SilentlyContinue |
+  Where-Object LocalAddress -match '^\d+\.' | Select-Object -First 1 -ExpandProperty LocalAddress
+if (-not $address) { Write-Host 'STAGE 1: the server listens on no IPv4 address'; Finish $server $null 1 }
+Write-Host 'the client joins the server at this machine''s own address'
 foreach ($top in [Win]::Of([uint32]$server.Id)) { if ([Win]::Visible($top)) { [Win]::Minimize($top) } }
 
 # Stages 2 and 3: the client, its script's screens as they come.
-$client = Start-Process "$run\OutpostFrontier.exe" -ArgumentList "+S127.0.0.1:$port", '+oracle', "`"$PWD\spike\p60\session.txt`"", "`"$out\client`"" -WorkingDirectory $run -PassThru
+$client = Start-Process "$run\OutpostFrontier.exe" -ArgumentList "+S${address}:$port", '+oracle', "`"$PWD\spike\p60\session.txt`"", "`"$out\client`"" -WorkingDirectory $run -PassThru
 $fronted = $false
 $code = 'timeout'
 for ($t = 1; $t -le 600; $t++) {
@@ -171,7 +176,19 @@ Write-Host '--- the script''s lines that did not succeed, and the last ones'
 Get-Content $session | Select-String '"timeout"|"ok":\s*false' | ForEach-Object { Write-Host "  $($_.Line)" }
 Get-Content $session -Tail 12 | ForEach-Object { Write-Host "  $_" }
 $joined = [bool]($screens -match '"kind":\s*"menu",\s*"id":\s*9\b')
-$base = [bool]($screens -match '"kind":\s*"room"')
+# The room of frame 0 is the menu's own intro base.
+$base = [bool](($screens | Where-Object { $_ -notmatch '"frame":\s*0,' }) -match '"kind":\s*"room"')
+# The texts on the screens, since the pictures stay in the artifact.
+$tree = "$out\client\tree.jsonl"
+if (Test-Path $tree) {
+  $wanted = $false
+  foreach ($line in Get-Content $tree) {
+    if ($line -match '"rec":\s*"dump"') {
+      $wanted = $line -match '"label":\s*"(notice|lan-or-internet|servers-later|server-picked|characters|create|characters-made|character-picked|base|base-later)"'
+      if ($wanted) { Write-Host "--- screen $($Matches[1])" }
+    } elseif ($wanted -and $line -match '"text":\s*"([^"]+)"') { Write-Host "    $($Matches[1])" }
+  }
+}
 Write-Host "STAGE 2: logged in on the server: $joined"
 Write-Host "STAGE 3: in a base's room: $base"
 Finish $server $client ([int](-not ($joined -and $base)))

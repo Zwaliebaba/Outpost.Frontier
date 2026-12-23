@@ -1,5 +1,5 @@
 # P6.0 spike: one C++ client on the real C++ server on this machine (never merged).
-# Started with +S127.0.0.1:<port> +oracle <this file> <out>. Format: oracle_mode.cpp.
+# Started with +S<this machine's address>:<port> +oracle <this file> <out>. Format: oracle_mode.cpp.
 waitscreen menu 1 1800
 wait 90
 dump main-menu
@@ -89,7 +89,7 @@ wait 30
 dump server-picked
 log connect
 click Connect
-waitscreen menu 9 7200
+waitscreen menu 9 3600
 wait 200
 dump characters
 click NewCharacter
@@ -106,7 +106,7 @@ key 0x45
 wait 30
 dump name
 click SelectShip
-waitscreen menu 9 7200
+waitscreen menu 9 3600
 wait 300
 dump characters-made
 cursor 642 200
@@ -194,7 +194,7 @@ wait 30
 dump character-picked
 log load
 click LoadCharacter
-waitscreen client 3 7200
+waitscreen client 3 3600
 wait 300
 dump base
 wait 900

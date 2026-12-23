@@ -58,13 +58,29 @@ jobs:
           (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
 
       - name: Keep the server on this machine
-        # The C++ server has no bind address, so the firewall refuses it every sender but this
-        # machine: a block rule for the program and every address outside 127.0.0.0/8 and ::1.
+        # The C++ server has no bind address and listens on the machine's own adapters, not on
+        # 127.0.0.1 (run 51260176752), so the client joins it at the machine's own address and
+        # the firewall refuses the server every other sender: a block rule for the program and
+        # every address but this machine's own.
         shell: pwsh
         run: |
           Set-NetFirewallProfile -All -Enabled True
           $exe = "$env:RUNNER_TEMP\run\OutpostServer.exe"
-          New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv4)' -Direction Inbound -Action Block -Program $exe -RemoteAddress '1.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255' | Out-Null
+          function Number($ip) { $b = ([ipaddress]$ip).GetAddressBytes(); [Array]::Reverse($b); [BitConverter]::ToUInt32($b, 0) }
+          function Address([uint32]$n) { $b = [BitConverter]::GetBytes($n); [Array]::Reverse($b); ([ipaddress]$b).ToString() }
+          $own = @(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { Number $_.IPAddress } | Sort-Object -Unique)
+          $others = @()
+          foreach ($range in @(@('1.0.0.0', '126.255.255.255'), @('128.0.0.0', '255.255.255.254'))) {
+            $from = Number $range[0]; $to = Number $range[1]
+            foreach ($n in $own) {
+              if ($n -lt $from -or $n -gt $to) { continue }
+              if ($n -gt $from) { $others += "$(Address $from)-$(Address ($n - 1))" }
+              $from = $n + 1
+            }
+            $others += "$(Address $from)-$(Address $to)"
+          }
+          Write-Host "Refused senders: $($others -join ', ')"
+          New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv4)' -Direction Inbound -Action Block -Program $exe -RemoteAddress $others | Out-Null
           New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv6)' -Direction Inbound -Action Block -Program $exe -RemoteAddress '2000::/3', 'fc00::/7', 'fe80::/10' | Out-Null
           $rules = @(Get-NetFirewallRule -DisplayName 'P6.0 server*' | Where-Object Enabled -eq 'True')
           Write-Host "Block rules in force: $($rules.Count)"
