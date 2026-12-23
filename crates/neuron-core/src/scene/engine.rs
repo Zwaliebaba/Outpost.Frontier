@@ -27,10 +27,10 @@
 //! reference's engine-owned `IInstanceTransform`).
 //! [`Engine::update_instance`] composes world transforms down the tree.
 //!
-//! Instances and archetypes are arena slots named by ids where the
-//! reference uses pointers. The root-instance map is keyed by the id, so
-//! [`Engine::find_mapped_instance`] walks the roots in creation order
-//! rather than by address (divergence register).
+//! Instances and archetypes are named by ids, never given twice
+//! ([`Slots`]), where the reference uses pointers. The root-instance map is
+//! keyed by the id, so [`Engine::find_mapped_instance`] walks the roots in
+//! creation order rather than by address (divergence register).
 //!
 //! [`joint`]: super::joint
 
@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{DumpFlags, dump};
 use crate::hash::{c_str, name_crc32};
 use crate::math::{Matrix, Transform, Vector, inverse_transform, mul_transform, transform_xform};
+use crate::util::slots::Slots;
 use crate::vfs::{FileSystem, FindToken, FsDesc, VfsError};
 
 use super::joint::{JointKind, JointPayload, RECORD_HEADER_BYTES, RECORD_NAME_BYTES, joint_local};
@@ -282,9 +283,9 @@ const ANONYMOUS_LIMIT: u32 = u32::MAX;
 /// The engine.
 #[derive(Default)]
 pub struct Engine {
-    archetypes: Vec<Option<Archetype>>,
+    archetypes: Slots<Archetype>,
     by_crc: BTreeMap<u32, ArchetypeId>,
-    instances: Vec<Option<Instance>>,
+    instances: Slots<Instance>,
     roots: BTreeSet<InstanceId>,
     components: Vec<Box<dyn EngineComponent>>,
     search_path: Option<Box<SearchPathFn>>,
@@ -294,8 +295,8 @@ pub struct Engine {
 impl core::fmt::Debug for Engine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Engine")
-            .field("archetypes", &self.archetypes.len())
-            .field("instances", &self.instances.len())
+            .field("archetypes", &self.archetypes.given())
+            .field("instances", &self.instances.given())
             .field("components", &self.components)
             .finish_non_exhaustive()
     }
@@ -357,26 +358,24 @@ impl Engine {
     pub fn archetypes(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
         self.archetypes
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((ArchetypeId(i as u32), a.as_ref()?)))
+            .map(|(i, a)| (ArchetypeId(i as u32), a))
     }
 
     /// Every instance that exists, in id order.
     pub fn instances(&self) -> impl Iterator<Item = (InstanceId, &Instance)> {
         self.instances
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((InstanceId(i as u32), a.as_ref()?)))
+            .map(|(i, a)| (InstanceId(i as u32), a))
     }
 
     /// The archetype `id`, while it exists.
     #[must_use]
     pub fn archetype(&self, id: ArchetypeId) -> Option<&Archetype> {
-        self.archetypes.get(id.0 as usize)?.as_ref()
+        self.archetypes.get(id.0 as usize)
     }
 
     fn archetype_mut(&mut self, id: ArchetypeId) -> Option<&mut Archetype> {
-        self.archetypes.get_mut(id.0 as usize)?.as_mut()
+        self.archetypes.get_mut(id.0 as usize)
     }
 
     /// `FindArchetype` without its reference: the archetype with name CRC
@@ -430,7 +429,7 @@ impl Engine {
         for component in &mut self.components {
             component.destroy_archetype(id);
         }
-        if let Some(archetype) = self.archetypes[id.0 as usize].take() {
+        if let Some(archetype) = self.archetypes.take(id.0 as usize) {
             if self.by_crc.get(&archetype.crc) == Some(&id) {
                 self.by_crc.remove(&archetype.crc);
             } else {
@@ -463,14 +462,14 @@ impl Engine {
                 }
             }
         };
-        let id = ArchetypeId(u32::try_from(self.archetypes.len()).unwrap_or(u32::MAX));
-        self.archetypes.push(Some(Archetype {
+        let index = self.archetypes.push(Archetype {
             name,
             crc,
             ref_count: 0,
             children: Vec::new(),
             constraints: Vec::new(),
-        }));
+        });
+        let id = ArchetypeId(u32::try_from(index).unwrap_or(u32::MAX));
         self.by_crc.entry(crc).or_insert(id);
         self.add_ref_handle(id);
         id
@@ -676,12 +675,12 @@ impl Engine {
     /// The instance `id`, while it exists.
     #[must_use]
     pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
-        self.instances.get(id.0 as usize)?.as_ref()
+        self.instances.get(id.0 as usize)
     }
 
     /// The instance `id`, while it exists.
     pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
-        self.instances.get_mut(id.0 as usize)?.as_mut()
+        self.instances.get_mut(id.0 as usize)
     }
 
     fn get(&self, id: InstanceId) -> &Instance {
@@ -694,10 +693,15 @@ impl Engine {
             .unwrap_or_else(|| unreachable!("live instance"))
     }
 
+    /// The pages held of the instances and of the archetypes.
+    #[cfg(test)]
+    pub(super) fn held_pages(&self) -> [usize; 2] {
+        [self.instances.pages(), self.archetypes.pages()]
+    }
+
     fn alloc_instance(&mut self, archetype: ArchetypeId) -> InstanceId {
-        let id = InstanceId(u32::try_from(self.instances.len()).unwrap_or(u32::MAX));
-        self.instances.push(Some(Instance::new(archetype)));
-        id
+        let index = self.instances.push(Instance::new(archetype));
+        InstanceId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     /// The roots of instance trees the engine keeps (`Instances`), in id
@@ -910,7 +914,7 @@ impl Engine {
             component.destroy_instance(id);
         }
         self.roots.remove(&id);
-        let Some(instance) = self.instances[id.0 as usize].take() else {
+        let Some(instance) = self.instances.take(id.0 as usize) else {
             return;
         };
         self.release_handle(instance.archetype);
