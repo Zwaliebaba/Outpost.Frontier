@@ -1,8 +1,6 @@
 //! The target view's camera and sub-target pick (`SetupViewCamera`,
 //! `PickSubTarget`), and the update's clear of a cloaked or far target.
 
-use std::collections::BTreeMap;
-
 use game_sim::object::{ObjHandle, World};
 use neuron_client::ui::tree::QuadHost;
 use neuron_client::ui::widescreen::Surface;
@@ -265,7 +263,13 @@ fn ship_at(world: &mut World, id: u32, position: Vector) -> ObjHandle {
 
 fn view_of(world: &mut World, me: ObjHandle) -> Option<TargetView> {
     let mut names = super::super::target_view::SolarNames::default();
-    super::super::target_view::read(world, me, SYSTEM, &mut names, &BTreeMap::new())
+    super::super::target_view::read(
+        world,
+        me,
+        SYSTEM,
+        &mut names,
+        crate::hud::known::Known::default(),
+    )
 }
 
 fn target(world: &mut World, me: ObjHandle, other: ObjHandle) {
@@ -547,6 +551,11 @@ fn only_a_far_ship_is_cleared_not_a_far_solar() {
     let mut ship = far(11);
     crate::hud::sync_target_objects(&mut ship, Some(&objects));
     assert!(!ship.lost && ship.far && ship.cloaked);
+    // A mission's mark keeps a far ship, not a cloaked one.
+    objects.set_watch_listed(11, 1);
+    let mut marked = far(11);
+    crate::hud::sync_target_objects(&mut marked, Some(&objects));
+    assert!(!marked.lost && !marked.far && marked.cloaked);
     let mut gone = far(12);
     crate::hud::sync_target_objects(&mut gone, Some(&objects));
     assert!(gone.lost);

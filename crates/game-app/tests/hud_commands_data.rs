@@ -470,7 +470,13 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
     let mut names = game_app::hud::target_view::SolarNames::default();
     // No target: no caption.
     assert_eq!(
-        game_app::hud::status::live::docking_target_caption(&mut f.world, ship, &mut names, &ui),
+        game_app::hud::status::live::docking_target_caption(
+            &mut f.world,
+            ship,
+            &mut names,
+            game_app::hud::known::Known::default(),
+            &ui
+        ),
         None
     );
     let bits = |w: &World, h| w.get(h).map_or(0, |o| o.simple.type_bits);
@@ -484,19 +490,36 @@ fn the_docking_hold_caption_names_a_target_with_bit_7() {
     assert_eq!(bits(&f.world, without) & 0x80, 0);
     target(&mut f.world, ship, Some(without));
     assert_eq!(
-        game_app::hud::status::live::docking_target_caption(&mut f.world, ship, &mut names, &ui),
+        game_app::hud::status::live::docking_target_caption(
+            &mut f.world,
+            ship,
+            &mut names,
+            game_app::hud::known::Known::default(),
+            &ui
+        ),
         None
     );
     target(&mut f.world, ship, Some(with));
-    let caption =
-        game_app::hud::status::live::docking_target_caption(&mut f.world, ship, &mut names, &ui)
-            .expect("a caption");
+    let caption = game_app::hud::status::live::docking_target_caption(
+        &mut f.world,
+        ship,
+        &mut names,
+        game_app::hud::known::Known::default(),
+        &ui,
+    )
+    .expect("a caption");
     // Mode 1: the location line, as the caption builder makes it.
     let me = f.world.get(ship).unwrap().engine.position;
     let system = f.world.get(ship).unwrap().simple.system.unwrap_or(0);
-    let object =
-        game_app::hud::target_view::caption_object(&mut f.world, with, me, system, &mut names)
-            .unwrap();
+    let object = game_app::hud::target_view::caption_object(
+        &mut f.world,
+        with,
+        me,
+        system,
+        &mut names,
+        Default::default(),
+    )
+    .unwrap();
     let place = game_app::hud::target_view::caption_system(&f.world, system);
     let expected = game_app::hud::caption::build(
         &object,
