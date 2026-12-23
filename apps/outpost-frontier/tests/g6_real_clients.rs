@@ -398,10 +398,21 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 
 /// How far a ship as another client shows it was away from its place, by the
 /// part of the session: each frame's metres, what the way of an update is
-/// worth there, and when. An update waits for a frame of each client, and
-/// until it comes a ship that brakes is shown flying on, so that is the
-/// ship's greatest speed in the last second times the longest frame of both
-/// clients around the moment or around the ship's newest update.
+/// worth there, and when.
+///
+/// The way of an update: until it arrives, the other client flies the ship
+/// on at the speed it had. The owner's client sends it in the frame after
+/// the change, the other takes it in the frame after it came, so it waits
+/// for a frame of each. A ship that brakes is then too far on by up to its
+/// old speed times those two frames. The case that showed it is run
+/// 51311458443's docking: from 80 to 18 m/s before the ring, 9.64 m off,
+/// with frames of about 0.04 s and 0.09 s, worth 10 m at 80 m/s. The speed
+/// is therefore the ship's greatest in the last second, the frames are the
+/// longest of each client around the moment or around the ship's newest
+/// update, and a ship that stood for a second gets nothing.
+///
+/// Do not raise this for a run that goes past it: look for the cause in the
+/// port (the conductor, 2026-12-23).
 type Apart = Vec<(String, Vec<(f32, f32, f64)>)>;
 
 /// The most metres allowed, by the part of the session, and whether an
