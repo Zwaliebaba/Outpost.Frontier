@@ -128,6 +128,9 @@ pub struct ShipData {
     pub jumped_out: bool,
     /// +0x2b0 the bay door animation (`BayAnim`), `None` (-1) without one.
     pub bay_anim: Option<super::anim::Playback>,
+    /// The same animation in the world's mixer, whose channels move the
+    /// doors.
+    pub bay_mixer: Option<u32>,
     /// The jump-in action in the ship's `ActionDB` (`JumpInAction`), from
     /// `CShip::jump_in` until it completes.
     pub jump_in: Option<JumpIn>,

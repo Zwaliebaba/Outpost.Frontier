@@ -7164,6 +7164,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
         }
+        if let Some(session) = cx.core.session.as_deref_mut() {
+            session.world().keep_client_lights(None);
+        }
         if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
             crate::star_system::leave_own_system(session.world(), system);
         }

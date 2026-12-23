@@ -7,7 +7,6 @@
 use game_sim::equip::EquipKind;
 use game_sim::object::{KindData, World};
 use game_sim::protocol::common::TractorObjects;
-use game_sim::protocol::records::EquipRecord;
 use game_sim::protocol::to_client::{ItemTractored, UseItem};
 
 use super::{ClientReceiver, args};
@@ -112,11 +111,8 @@ impl ClientReceiver {
         if info.object_id & 0x3fff_ffff == 0 || info.object_id != self.player.character_id {
             return;
         }
-        remove_player_equip(
-            &mut self.player.equipment,
-            info.equip_id,
-            i32::from(info.count),
-        );
+        self.player
+            .remove_equipment(info.equip_id, i32::from(info.count));
     }
 }
 
@@ -168,25 +164,4 @@ pub fn drop_loot(
     if remove {
         world.tractor_remove_target(ship, tractor, loot_id);
     }
-}
-
-/// `RemovePlayerEquipbaseline(_, id, count)` with
-/// `EquipDescList::remove_equipment_item`: false for no item of the id; the
-/// count taken (all of it for -1, else subtracted and the rest counted as
-/// undamaged) and the item gone at a count of 0.
-fn remove_player_equip(items: &mut Vec<EquipRecord>, id: u16, count: i32) -> bool {
-    let Some(at) = items.iter().position(|i| i.id == id) else {
-        return false;
-    };
-    let item = &mut items[at];
-    if count == -1 {
-        item.count = 0;
-    } else {
-        item.count = item.count.wrapping_sub(count);
-        item.health = 1.0;
-    }
-    if item.count == 0 {
-        items.remove(at);
-    }
-    true
 }

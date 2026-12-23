@@ -436,7 +436,10 @@ impl Destruction {
                     };
                     cx.effects.clear_object_list(key.watch(), &host, cx.fx);
                 }
-                let _ = cx.objects.unregister(key);
+                let gone = cx.objects.unregister(key).and_then(|o| o.handle);
+                if let Some(h) = gone {
+                    cx.world.disconnect_client_lights(h);
+                }
                 // Its actions go with it (`~FClientGameobj`): a kept
                 // rock's explosion may still run.
                 if reap.handle.is_none() {
