@@ -859,3 +859,41 @@ fn the_inventory_shows_its_empty_mounts_and_its_hold() {
     let asked = neuron_client::ui::tree::Property::ChildToolTip(bars[1].unwrap());
     assert_eq!(ui.property(id, asked), 1);
 }
+
+/// The news window of `count` items.
+fn news_window(ui: &mut Ui, count: i32) -> NodeId {
+    use game_sim::protocol::base_props::NewsBroadcastProperties;
+    let input = news::NewsInput {
+        news: (1..=count)
+            .map(|key| NewsBroadcastProperties {
+                key,
+                ..NewsBroadcastProperties::default()
+            })
+            .collect(),
+        ticker_goods: Vec::new(),
+    };
+    news::open(ui, input).expect("the news")
+}
+
+/// The clicked headline's box lights as it is clicked, by the window's
+/// answer to its own click, and the box lit before goes dark (PT193).
+#[test]
+fn a_clicked_headline_lights() {
+    use neuron_client::ui::controls::wire::WireWidget;
+    let (mut ui, _) = ui();
+    let id = news_window(&mut ui, 3);
+    let boxes = ui.widget::<news::NnNews>(id).unwrap().headline_boxes;
+    let lit = |ui: &Ui| -> Vec<bool> {
+        boxes[..3]
+            .iter()
+            .map(|b| ui.widget::<WireWidget>(b.unwrap()).unwrap().wire.wire_state & 0x10 != 0)
+            .collect()
+    };
+    assert_eq!(lit(&ui), [true, false, false]);
+    let clicked = boxes[1].unwrap();
+    ui.with_widget(clicked, (), |w, ui| {
+        let w = w.as_any_mut().downcast_mut::<WireWidget>().unwrap();
+        w.wire.activate(ui, clicked);
+    });
+    assert_eq!(lit(&ui), [false, true, false]);
+}
