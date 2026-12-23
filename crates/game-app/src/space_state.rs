@@ -169,8 +169,9 @@ pub fn camera_ready(requests: &mut Vec<crate::space_camera_script::SpaceCameraRe
 
 /// The jump part of each ship's update (`FClientShipGameobj::update`,
 /// [`crate::jump`]): the steps the jumps' state changes ask for, on the
-/// shared world. The player camera is taken here; the fades and the
-/// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
+/// shared world. The player camera is taken here; the fades, the arrival
+/// caption and the NeuroNet's screen flag go to the client's frame
+/// ([`SpaceApp::jump_presentation`]).
 /// The effects of a jump that ended with its ship end too, and what the
 /// watched ship's jump does to the cameras is noted
 /// ([`SpaceApp::jump_views`]).
@@ -277,7 +278,10 @@ fn run_jump_steps<T>(
                 position,
                 orientation,
             } => world.beam_object(ship, position, orientation),
-            crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            step @ crate::jump::JumpStep::Ended { ship } => {
+                world.set_control_exclusion(ship, 0);
+                app.jump_presentation.push(step);
+            }
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
             crate::jump::JumpStep::DropTarget { ship } => {
                 let ship = link.receiver.objects.find(ship, 1);
@@ -292,6 +296,7 @@ fn run_jump_steps<T>(
                     .find(player, 1)
                     .and_then(|(_, o)| o.handle);
                 app.switch_attached(world, b"player", ship);
+                app.jump_presentation.push(step);
             }
             step @ (crate::jump::JumpStep::FadeOut
             | crate::jump::JumpStep::FadeIn
@@ -2796,8 +2801,8 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
-    /// The jump's fades and arrival caption for the client's frame
-    /// ([`update_jumps`]).
+    /// The jump's fades, arrival caption and screen flag for the client's
+    /// frame ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
     /// +0xbaa `bDockingPending`: the approach to a docking port is under
     /// way ([`update_space_docking_approach`]).

@@ -7190,6 +7190,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 cx.interface.ui(),
             );
         }
+        // The NeuroNet's screen flag, which a jump left halfway keeps up
+        // (`space_state.cpp:1248`).
+        cx.core.nn_screen_up = false;
+        cx.core.services.borrow_mut().nn_screen_up = false;
         let system = self.app.as_ref().map(|app| app.system);
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
@@ -7504,7 +7508,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(ui) = interface.ui() {
             close_hud_views(app, ui);
         }
-        // The jump's tunnel fades and the arrival caption.
+        // The jump's tunnel fades, the arrival caption, and the NeuroNet's
+        // screen flag, up while the player's ship jumps
+        // (`FClientShipGameobj::SetJumpState` 1 and 0; PT204).
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
                 crate::jump::JumpStep::FadeOut => core.cinema.fade.fade_out_coloured(
@@ -7516,6 +7522,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     crate::jump::TUNNEL_FADE_IN_TIME,
                     true,
                 ),
+                crate::jump::JumpStep::PlayerCamera | crate::jump::JumpStep::Ended { .. } => {
+                    let up = step == crate::jump::JumpStep::PlayerCamera;
+                    core.nn_screen_up = up;
+                    core.services.borrow_mut().nn_screen_up = up;
+                }
                 crate::jump::JumpStep::ArrivalCaption => {
                     let system = app.system;
                     let strid = player_system_strid(core.session.as_deref_mut(), system);
