@@ -159,6 +159,15 @@ pub enum ImeEvent {
     StateChanged,
 }
 
+/// Which messages of a key press the oracle mode's `key` posts to the
+/// window: a key held over frames comes in two halves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyHalf {
+    Both,
+    Down,
+    Up,
+}
+
 /// What the window procedure reports to the game, in the order the
 /// messages arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

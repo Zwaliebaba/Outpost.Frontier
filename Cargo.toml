@@ -20,7 +20,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
-game-app = { path = "crates/game-app" }
+game-app = { path = "crates/game-app", default-features = false }
 game-logic = { path = "crates/game-logic" }
 game-sim = { path = "crates/game-sim" }
 lua32-compiler = { path = "crates/lua32-compiler" }

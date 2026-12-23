@@ -243,3 +243,26 @@ fn row_presses_the_hovered_row_of_a_list() {
     );
     assert_eq!(row(&mut ui, "Child 0"), Err("not a list box".into()));
 }
+
+/// G6.2: a table's row, without the mouse over it; a caption's row or one
+/// that is not there is refused.
+#[test]
+fn row_selects_a_row_of_a_table() {
+    use neuron_client::ui::controls::fast_table::{FastTableRow, UiFastTable};
+    let (mut ui, [root, ..]) = sample();
+    let mut table = UiFastTable::new();
+    table.row_edges = vec![0.0, -0.1, -0.2];
+    table.rows = vec![FastTableRow::new(); 3];
+    table.rows[0].selectable = false;
+    let id = ui
+        .create(Box::new(table), None, Some(root), &mut Payload::None)
+        .unwrap();
+    ui.node_mut(id).unwrap().set_name(Some(b"Servers"));
+    let selected = |ui: &Ui| ui.widget::<UiFastTable>(id).unwrap().selected_row();
+    assert_eq!(row(&mut ui, "Servers 0"), Err("not selectable".to_string()));
+    assert_eq!(selected(&ui), None);
+    assert_eq!(row(&mut ui, "Servers 2"), Ok("selected".to_string()));
+    assert_eq!(selected(&ui), Some(2));
+    assert_eq!(row(&mut ui, "Servers 3"), Err("not selectable".to_string()));
+    assert_eq!(selected(&ui), Some(2));
+}

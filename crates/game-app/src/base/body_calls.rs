@@ -76,6 +76,8 @@ struct State {
     /// The sequence of each DEFORMABLE's script.
     owners: BTreeMap<u32, SequenceId>,
     notes: Vec<PoseNote>,
+    /// Walk mode, whose player a script may take over.
+    walk: Option<super::walk_mode::SharedWalk>,
 }
 
 impl State {
@@ -161,6 +163,34 @@ impl BodyCalls {
         }
     }
 
+    /// Walk mode's controller, for the scripts' take-overs.
+    pub fn set_walk(&self, walk: Option<super::walk_mode::SharedWalk>) {
+        self.0.borrow_mut().walk = walk;
+    }
+
+    /// The controller given last.
+    #[must_use]
+    pub fn walk(&self) -> Option<super::walk_mode::SharedWalk> {
+        self.0.borrow().walk.clone()
+    }
+
+    /// `IEngine::SetInstancePosition` of a body's root bone, and with
+    /// `update` the bones under it with what the body is drawn from
+    /// (`UpdateInstance`, which hands every bone's `FBoneRuntime` its
+    /// matrix).
+    pub fn place_root(&self, body: DeformableId, root: InstanceId, pos: [f32; 3], update: bool) {
+        let s = self.0.borrow();
+        if let Some(scene) = s.scene.as_ref() {
+            scene.set_instance_position(
+                Some(root),
+                neuron_core::math::Vector::new(pos[0], pos[1], pos[2]),
+            );
+            if update && let Some(bodies) = s.bodies() {
+                bodies.update(body);
+            }
+        }
+    }
+
     /// The DEFORMABLE of that serial belongs to `sequence`'s script.
     pub fn own(&self, serial: u32, sequence: SequenceId) {
         self.0.borrow_mut().owners.insert(serial, sequence);
@@ -243,7 +273,7 @@ impl BodyCalls {
         animation: &[u8],
         play: &DeformablePlay,
         locked: Option<InstanceId>,
-        source: &Rc<PoseSource>,
+        source: Option<&Rc<PoseSource>>,
     ) {
         let mut s = self.0.borrow_mut();
         let Some(bodies) = s.bodies() else {
@@ -277,7 +307,7 @@ impl BodyCalls {
         );
         s.note(
             body,
-            Some(source),
+            source,
             "motion",
             Some(animation),
             &[play.time, play.twist],

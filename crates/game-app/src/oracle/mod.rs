@@ -273,6 +273,8 @@ impl OracleRun {
     }
 }
 
+pub use neuron_client::window::KeyHalf;
+
 /// What the oracle mode needs of the engine beside the interface: the
 /// renderer's screenshot and the window's posted keys.
 pub trait OracleDevice {
@@ -281,8 +283,9 @@ pub trait OracleDevice {
     /// or `name` names no format it writes.
     fn screenshot(&mut self, name: &str) -> Option<Vec<u8>>;
     /// `DoKey`'s `PostMessageA(g_client.window, WM_KEYDOWN / WM_KEYUP, vk,
-    /// ...)`: false when either post failed (or there is no window).
-    fn post_key(&mut self, vk: u32) -> bool;
+    /// ...)`, those of `half`: false when a post failed (or there is no
+    /// window).
+    fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool;
     /// `SetClientSoftwareCursor(x, y)` on the window's mouse (`DoClickAt`):
     /// the software cursor the frame draws and later motion starts from.
     /// False when there is no window to reach (the default).
@@ -318,9 +321,44 @@ impl OracleDevice for NoDevice {
     fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
         None
     }
-    fn post_key(&mut self, _: u32) -> bool {
+    fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
         false
     }
+}
+
+/// The variable that gives an `+oracle` run a user folder of its own, so
+/// that two clients play on one machine as two players (Gate G6.2; the
+/// port's only).
+pub const USER_DIR_VARIABLE: &str = "OUTPOST_ORACLE_USER_DIR";
+
+/// The `+oracle` run's own user folder; `None` without the oracle mode or
+/// the variable.
+#[must_use]
+pub fn user_dir() -> Option<std::path::PathBuf> {
+    std::env::args_os()
+        .any(|a| a.eq_ignore_ascii_case("+oracle"))
+        .then(|| std::env::var_os(USER_DIR_VARIABLE))
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// The variable that names the folder where two `+oracle` clients meet
+/// (the script's `meet` line; Gate G6.2, the port's only).
+pub const MEET_DIR_VARIABLE: &str = "OUTPOST_ORACLE_MEET_DIR";
+
+/// This client's mark at `label` in the folder `dir`, and how many clients
+/// have left theirs there.
+fn meet_in(dir: &Path, label: &str) -> std::io::Result<usize> {
+    let mark = dir.join(format!("{label}@{}", std::process::id()));
+    if !mark.exists() {
+        std::fs::write(&mark, b"")?;
+    }
+    let start = format!("{label}@");
+    let names = std::fs::read_dir(dir)?.filter_map(Result::ok);
+    Ok(names
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&start))
+        .count())
 }
 
 /// The client's answers to the script for one frame: the tree of its
@@ -340,7 +378,7 @@ pub struct ClientHost<'a> {
     /// The HUD command dispatcher's registry.
     pub events: &'a RefCell<HudEvents>,
     /// The `fire` command's distance, for the space state's next update.
-    pub fire: &'a mut Option<u32>,
+    pub fire: &'a mut Option<crate::weapons_fx::FireAim>,
     /// The `rock` command's distance, for the same update.
     pub rock: &'a mut Option<u32>,
     /// `G_bNnScreenUp`, for the `cmdgates` record.
@@ -378,6 +416,10 @@ pub struct ClientHost<'a> {
     pub frame: u32,
     /// `GetPlayerShipId()`, for `shipview player` (PT81).
     pub player_ship: Option<u32>,
+    /// The frame's seconds as the client's clock measured them.
+    pub frame_seconds: f64,
+    /// Set by a `realtime` line, for the client's clock.
+    pub realtime: &'a mut bool,
 }
 
 impl ClientHost<'_> {
@@ -563,13 +605,21 @@ impl script::OracleHost for ClientHost<'_> {
     fn command(&mut self, nickname: &str) -> Result<String, String> {
         self.do_command(nickname)
     }
-    /// `DoKey(arg)`: a virtual key from 1 to 0xff, its key down and key up
-    /// posted to the window ("posted", else "post failed").
-    fn key(&mut self, arg: &str) -> Result<String, String> {
+    /// `DoKey(line)`: a virtual key from 1 to 0xff, its key down and key up,
+    /// or only the half named after it, posted to the window ("posted",
+    /// else "post failed").
+    fn key(&mut self, line: &str) -> Result<String, String> {
+        let (arg, half) = line.split_once(' ').unwrap_or((line, ""));
+        let half = match half.trim() {
+            "" => KeyHalf::Both,
+            "down" => KeyHalf::Down,
+            "up" => KeyHalf::Up,
+            _ => return Err("usage: key <virtual key> [down|up]".into()),
+        };
         let vk = script::parse_unsigned(arg)
             .filter(|vk| (1..=0xff).contains(vk))
             .ok_or("bad virtual key")?;
-        if self.device.post_key(vk) {
+        if self.device.post_key(vk, half) {
             Ok("posted".into())
         } else {
             Err("post failed".into())
@@ -656,6 +706,16 @@ impl script::OracleHost for ClientHost<'_> {
     fn set_pending_state(&mut self, id: u32) {
         *self.pending_state = Some(id);
     }
+    fn realtime(&mut self) {
+        *self.realtime = true;
+    }
+    fn frame_seconds(&mut self) -> f64 {
+        self.frame_seconds
+    }
+    fn meet(&mut self, label: &str) -> Option<usize> {
+        let dir = std::env::var_os(MEET_DIR_VARIABLE)?;
+        meet_in(Path::new(&dir), label).ok()
+    }
     fn take_cmd_gates(&mut self) -> Option<script::CmdGates> {
         self.gates.take()
     }
@@ -684,13 +744,14 @@ impl script::OracleHost for ClientHost<'_> {
     /// The distance (1000 when none is given) handed to the space state,
     /// which fires at the start of its update in this frame, before the
     /// frame's simulation (the C++ fires at once, from the script).
+    /// `target`, the port's only, is the player's target.
     fn fire(&mut self, arg: &str) -> Result<String, String> {
-        let distance = if arg.is_empty() {
-            1000
-        } else {
-            script::parse_unsigned(arg).ok_or("bad distance")?
-        };
-        *self.fire = Some(distance);
+        use crate::weapons_fx::FireAim;
+        *self.fire = Some(match arg {
+            "" => FireAim::Ahead(1000),
+            "target" => FireAim::Target,
+            _ => FireAim::Ahead(script::parse_unsigned(arg).ok_or("bad distance")?),
+        });
         Ok(String::new())
     }
     /// The distance (80 when none is given) handed to the space state,
@@ -808,15 +869,15 @@ mod tests {
     struct FakeDevice {
         bytes: Option<Vec<u8>>,
         posted: bool,
-        keys: Vec<u32>,
+        keys: Vec<(u32, KeyHalf)>,
     }
 
     impl OracleDevice for FakeDevice {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             self.bytes.clone()
         }
-        fn post_key(&mut self, vk: u32) -> bool {
-            self.keys.push(vk);
+        fn post_key(&mut self, vk: u32, half: KeyHalf) -> bool {
+            self.keys.push((vk, half));
             self.posted
         }
     }
@@ -860,6 +921,8 @@ mod tests {
             layout: None,
             frame: 0,
             player_ship: None,
+            frame_seconds: script::FRAME_SECONDS,
+            realtime: &mut false,
         })
     }
 
@@ -870,7 +933,7 @@ mod tests {
         fn screenshot(&mut self, _: &str) -> Option<Vec<u8>> {
             None
         }
-        fn post_key(&mut self, _: u32) -> bool {
+        fn post_key(&mut self, _: u32, _: KeyHalf) -> bool {
             false
         }
         fn instance_pose(
@@ -880,6 +943,23 @@ mod tests {
             (instance.index() == 7)
                 .then_some(([57.44, 4.24, -62.57], [1., 0., 0., 0., 1., 0., 0., 0., 1.]))
         }
+    }
+
+    #[test]
+    fn the_fire_line_names_a_distance_or_the_target() {
+        use crate::weapons_fx::FireAim;
+        with_host(&mut PoseDevice, &std::env::temp_dir(), |host| {
+            for (arg, aim) in [
+                ("", FireAim::Ahead(1000)),
+                ("110", FireAim::Ahead(110)),
+                ("target", FireAim::Target),
+            ] {
+                assert_eq!(script::OracleHost::fire(host, arg), Ok(String::new()));
+                assert_eq!(host.fire.take(), Some(aim));
+            }
+            assert!(script::OracleHost::fire(host, "far").is_err());
+            assert_eq!(*host.fire, None);
+        });
     }
 
     #[test]
@@ -992,15 +1072,34 @@ mod tests {
             with_host(&mut device, &out, |h| h.key("0x70")),
             Ok("posted".into())
         );
-        assert_eq!(device.keys, [27, 0x70]);
-        for bad in ["", "0", "256", "x", "27 ", "-1"] {
+        // A half alone (P6.3), for a key held over frames.
+        for line in ["0x57 down", "87 up"] {
+            assert_eq!(
+                with_host(&mut device, &out, |h| h.key(line)),
+                Ok("posted".into())
+            );
+        }
+        assert_eq!(
+            with_host(&mut device, &out, |h| h.key("87 held")),
+            Err("usage: key <virtual key> [down|up]".into())
+        );
+        assert_eq!(
+            device.keys,
+            [
+                (27, KeyHalf::Both),
+                (0x70, KeyHalf::Both),
+                (0x57, KeyHalf::Down),
+                (0x57, KeyHalf::Up)
+            ]
+        );
+        for bad in ["", "0", "256", "x", "-1"] {
             assert_eq!(
                 with_host(&mut device, &out, |h| h.key(bad)),
                 Err("bad virtual key".into()),
                 "{bad:?}"
             );
         }
-        assert_eq!(device.keys.len(), 2, "a bad key posts nothing");
+        assert_eq!(device.keys.len(), 4, "a bad key posts nothing");
         device.posted = false;
         assert_eq!(
             with_host(&mut device, &out, |h| h.key("13")),
