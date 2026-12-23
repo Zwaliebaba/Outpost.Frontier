@@ -117,6 +117,9 @@ pub struct ShipData {
     pub gun_stats: GunStats,
     /// The group id.
     pub group_id: u32,
+    /// A client's: the ship's player asks this one for a trade (the client's
+    /// ship object's `Field_0x18c` bit 2).
+    pub asks_for_trade: bool,
     /// The group name id.
     pub group_name_id: u32,
     /// The atmosphere the ship is in (a solar).

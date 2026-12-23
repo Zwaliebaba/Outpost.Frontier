@@ -87,13 +87,16 @@ pub(super) fn notices(world: &World, ship: ObjHandle, damage: &DamageList) -> Ve
 
 /// `slot_50(false, true, own connection)` and the behaviour's
 /// `update_current_behavior_cruise(false)`: the player's ship's cruise ends
-/// at once and its behaviour does not take it up again.
-pub(super) fn stop_player_cruise(world: &mut World, ship: ObjHandle) {
+/// at once and its behaviour does not take it up again. Whether it was
+/// cruising, which a remote server is told of.
+pub(super) fn stop_player_cruise(world: &mut World, ship: ObjHandle) -> bool {
     let engine = world
         .get(ship)
         .and_then(|o| o.as_equipped())
         .and_then(|e| e.equipment.first(types::ENGINE));
-    if engine.is_some_and(|e| matches!(&e.kind, EquipKind::Engine(e) if e.cruise_active)) {
+    let cruising =
+        engine.is_some_and(|e| matches!(&e.kind, EquipKind::Engine(e) if e.cruise_active));
+    if cruising {
         let stop = Command::EngageCruise {
             engage: false,
             instant: true,
@@ -103,6 +106,7 @@ pub(super) fn stop_player_cruise(world: &mut World, ship: ObjHandle) {
     let _ = world.with_behavior_manager(ship, |m, w| {
         m.update_current_behavior_cruise(w, ship, false);
     });
+    cruising
 }
 
 impl ClientReceiver {

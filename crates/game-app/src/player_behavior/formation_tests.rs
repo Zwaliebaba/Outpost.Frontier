@@ -14,12 +14,24 @@ use super::{formation_available, formation_members};
 const SYSTEM: u32 = 7;
 const ARCH: u32 = 0x1234;
 
-/// A world with one system and a ship archetype without parts.
+/// A single-player world with one system and a ship archetype without
+/// parts.
 pub(crate) fn world() -> World {
+    world_of(true)
+}
+
+/// [`world`], or a remote server's client's.
+pub(crate) fn world_of(single_player: bool) -> World {
     let mut data = GameData::default();
     let ship = Ship::new(&mut data.strings);
     data.archetypes.ships.insert(ARCH, ship);
-    let mut world = World::new(Arc::new(data), WorldConfig::default());
+    let mut world = World::new(
+        Arc::new(data),
+        WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        },
+    );
     world.load_system(SYSTEM);
     world
 }
@@ -64,8 +76,8 @@ pub(crate) fn formation(world: &mut World, leader: ObjHandle, followers: &[ObjHa
 fn a_ship_without_followers_or_formation_has_no_formation() {
     let mut world = world();
     let me = ship(&mut world, 1);
-    assert!(!formation_available(&world, Some(me)));
-    assert!(!formation_available(&world, None));
+    assert!(!formation_available(&world, Some(me), None, &[]));
+    assert!(!formation_available(&world, None, None, &[]));
     assert!(formation_members(&world, Some(me)).is_empty());
 }
 
@@ -76,7 +88,7 @@ fn followers_give_the_formation_even_a_cleared_slot() {
     let wing = ship(&mut world, 2);
     let gone = ship(&mut world, 3);
     formation(&mut world, me, &[wing, gone]);
-    assert!(formation_available(&world, Some(me)));
+    assert!(formation_available(&world, Some(me), None, &[]));
     // The leader heads its own list, then its live followers.
     assert_eq!(formation_members(&world, Some(me)), vec![me, wing, gone]);
     // A follower gone from the world leaves the list.
@@ -90,7 +102,7 @@ fn followers_give_the_formation_even_a_cleared_slot() {
         .and_then(|o| o.as_ship_mut())
         .unwrap()
         .formation_followers = vec![None];
-    assert!(formation_available(&world, Some(me)));
+    assert!(formation_available(&world, Some(me), None, &[]));
     assert_eq!(formation_members(&world, Some(me)), vec![me]);
 }
 
@@ -102,9 +114,9 @@ fn behaviour_10_gives_the_formation_and_lists_the_leaders_wing() {
     let other = ship(&mut world, 3);
     formation(&mut world, lead, &[other, me]);
     // A follower without the formation behaviour has none of its own.
-    assert!(!formation_available(&world, Some(me)));
+    assert!(!formation_available(&world, Some(me), None, &[]));
     assert!(world.ensure_behavior_manager(me));
     let _ = world.with_behavior_manager(me, |m, _| m.state.behavior = ids::FORMATION);
-    assert!(formation_available(&world, Some(me)));
+    assert!(formation_available(&world, Some(me), None, &[]));
     assert_eq!(formation_members(&world, Some(me)), vec![lead, other, me]);
 }
