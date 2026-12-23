@@ -10,14 +10,16 @@
 //! always available.
 //!
 //! The C++ keeps the profile in globals and hands Common's physics a
-//! per-thread pointer. Here the profile is a value, and the physics
-//! counters are a [`PhysicsTickProfile`] passed to the physics code by the
-//! scope that owns them. With the feature on, every section scope also
-//! enters a `tracing` span named `tick` with the section's name.
+//! per-thread pointer. Here each thread has its own profile ([`frame`],
+//! [`scope`], [`physics`] and the rest work on it), and the physics
+//! sections count only while a client physics block is open on the thread
+//! ([`physics_block`]), so a server's steps are never among them. With the
+//! feature on, every section scope also enters a `tracing` span named
+//! `tick` with the section's name.
 
 use std::cell::Cell;
 
-use crate::time::Clock;
+use crate::time::{Clock, InstantClock};
 
 /// Whether the `tick-profile` feature is on.
 pub const ENABLED: bool = cfg!(feature = "tick-profile");
@@ -222,6 +224,12 @@ pub struct TickProfile<C: Clock> {
     active: Cell<bool>,
     rendering: Cell<bool>,
     render_start: Cell<i64>,
+    /// A client physics block is open.
+    physics: Cell<bool>,
+    /// The start of the last frame, and the milliseconds from the start of
+    /// the one before it.
+    last_start: Cell<Option<i64>>,
+    interval_ms: Cell<f64>,
 }
 
 impl<C: Clock> TickProfile<C> {
@@ -235,7 +243,17 @@ impl<C: Clock> TickProfile<C> {
             active: Cell::new(false),
             rendering: Cell::new(false),
             render_start: Cell::new(0),
+            physics: Cell::new(false),
+            last_start: Cell::new(None),
+            interval_ms: Cell::new(0.0),
         }
+    }
+
+    /// The milliseconds from the start of the frame before the last one to
+    /// the last one's: with what runs between the ticks (the message pump,
+    /// the frame timer's wait). Zero for the first frame. Port only.
+    pub fn interval_ms(&self) -> f64 {
+        self.interval_ms.get()
     }
 
     /// Whether a frame is running.
@@ -268,6 +286,11 @@ impl<C: Clock> TickProfile<C> {
         if owns {
             self.begin();
             start = read(&self.clock);
+            let interval = self
+                .last_start
+                .replace(Some(start))
+                .map_or(0, |last| start.wrapping_sub(last));
+            self.interval_ms.set(self.milliseconds(interval));
         }
         TickFrame {
             profile: self,
@@ -293,10 +316,13 @@ impl<C: Clock> TickProfile<C> {
         self.ticks[ClientTickSection::Tick.index()].set(tick_counts);
         self.active.set(false);
         self.rendering.set(false);
-        let frequency = self.frequency.get() as f64;
         for (ticks, ms) in self.ticks.iter().zip(&self.completed_ms) {
-            ms.set(ticks.get() as f64 * 1000.0 / frequency);
+            ms.set(self.milliseconds(ticks.get()));
         }
+    }
+
+    fn milliseconds(&self, ticks: i64) -> f64 {
+        ticks as f64 * 1000.0 / self.frequency.get() as f64
     }
 
     /// Sets the frequency the milliseconds are computed with, as the first
@@ -336,16 +362,21 @@ impl<C: Clock> TickProfile<C> {
         }
     }
 
-    /// Arms physics counters for the client physics block
-    /// (`FClientPhysicsProfileScope`). The physics code times its sections
-    /// with [`PhysicsScope::counters`]; when the scope ends, they are added
-    /// to the matching client sections.
-    pub fn physics_scope(&self) -> PhysicsScope<'_, C> {
-        PhysicsScope {
+    /// Opens the client physics block (`FClientPhysicsProfileScope`): until
+    /// the guard drops, [`TickProfile::physics`] counts.
+    pub fn physics_block(&self) -> PhysicsBlock<'_, C> {
+        PhysicsBlock {
             profile: self,
-            counters: PhysicsTickProfile::new(),
-            running: self.active.get(),
+            previous: self.physics.replace(self.active.get()),
         }
+    }
+
+    /// Times a physics section (`FPhysicsTickScope`), summed over all
+    /// sub-steps; nothing outside a client physics block.
+    pub fn physics(&self, section: PhysicsTickSection) -> Option<TickScope<'_, C>> {
+        self.physics
+            .get()
+            .then(|| self.scope(section.client_section()))
     }
 }
 
@@ -395,108 +426,98 @@ impl<C: Clock> Drop for TickScope<'_, C> {
     }
 }
 
-/// Physics section counts (`FPhysicsTickProfile`).
-#[derive(Debug, Default)]
-pub struct PhysicsTickProfile {
-    ticks: [Cell<i64>; PhysicsTickSection::COUNT],
-}
-
-impl PhysicsTickProfile {
-    /// All counts zero.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The counts of `section`.
-    pub fn ticks(&self, section: PhysicsTickSection) -> i64 {
-        self.ticks[section as usize].get()
-    }
-
-    /// Adds `ticks` counts to `section`.
-    pub fn add_ticks(&self, section: PhysicsTickSection, ticks: i64) {
-        let cell = &self.ticks[section as usize];
-        cell.set(cell.get().wrapping_add(ticks));
-    }
-}
-
-/// Times a physics section into `profile` until dropped or stopped
-/// (`FPhysicsTickScope`). With `profile` `None`, as when no client scope
-/// armed the counters, it records nothing.
+/// An open client physics block; see [`TickProfile::physics_block`].
 #[derive(Debug)]
-pub struct PhysicsSectionScope<'a, C: Clock + ?Sized> {
-    profile: Option<&'a PhysicsTickProfile>,
-    clock: &'a C,
-    section: PhysicsTickSection,
-    start: i64,
-}
-
-impl<'a, C: Clock + ?Sized> PhysicsSectionScope<'a, C> {
-    /// Starts timing `section`.
-    pub fn new(
-        profile: Option<&'a PhysicsTickProfile>,
-        clock: &'a C,
-        section: PhysicsTickSection,
-    ) -> Self {
-        let profile = profile.filter(|_| ENABLED);
-        let start = if profile.is_some() { read(clock) } else { 0 };
-        Self {
-            profile,
-            clock,
-            section,
-            start,
-        }
-    }
-
-    /// Ends the section early.
-    pub fn stop(&mut self) {
-        if let Some(profile) = self.profile.take() {
-            profile.add_ticks(self.section, read(self.clock).wrapping_sub(self.start));
-        }
-    }
-}
-
-impl<C: Clock + ?Sized> Drop for PhysicsSectionScope<'_, C> {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// The client physics block's counters; see [`TickProfile::physics_scope`].
-#[derive(Debug)]
-pub struct PhysicsScope<'a, C: Clock> {
+pub struct PhysicsBlock<'a, C: Clock> {
     profile: &'a TickProfile<C>,
-    counters: PhysicsTickProfile,
-    running: bool,
+    previous: bool,
 }
 
-impl<C: Clock> PhysicsScope<'_, C> {
-    /// The counters to hand to the physics code, `None` outside a frame.
-    pub fn counters(&self) -> Option<&PhysicsTickProfile> {
-        self.running.then_some(&self.counters)
-    }
-
-    /// The clock the physics code times with.
-    pub fn clock(&self) -> &C {
-        &self.profile.clock
-    }
-
-    /// Adds the counters to the client sections and disarms them.
-    pub fn stop(&mut self) {
-        if !self.running {
-            return;
-        }
-        for section in PhysicsTickSection::ALL {
-            self.profile
-                .add_ticks(section.client_section(), self.counters.ticks(section));
-        }
-        self.running = false;
-    }
-}
-
-impl<C: Clock> Drop for PhysicsScope<'_, C> {
+impl<C: Clock> Drop for PhysicsBlock<'_, C> {
     fn drop(&mut self) {
-        self.stop();
+        self.profile.physics.set(self.previous);
+    }
+}
+
+thread_local! {
+    /// The thread's profile. It lives as long as the process: the scopes
+    /// borrow it for as long as they like, and a thread that never times
+    /// anything never makes one.
+    static CURRENT: &'static TickProfile<InstantClock> =
+        Box::leak(Box::new(TickProfile::new(InstantClock::new())));
+}
+
+/// The thread's profile, `None` without the feature.
+#[must_use]
+pub fn current() -> Option<&'static TickProfile<InstantClock>> {
+    ENABLED.then(|| CURRENT.with(|profile| *profile))
+}
+
+/// A guard of the thread's profile: a frame, a section or the physics
+/// block, which ends when it drops. Without the feature it holds nothing
+/// and has nothing to drop, as the C++'s scopes are empty classes then.
+#[must_use = "it ends when it drops"]
+#[derive(Debug)]
+pub struct Guard<T> {
+    #[cfg(feature = "tick-profile")]
+    _held: Option<T>,
+    #[cfg(not(feature = "tick-profile"))]
+    _held: std::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> Guard<T> {
+    #[cfg(feature = "tick-profile")]
+    fn new(make: impl FnOnce(&'static TickProfile<InstantClock>) -> Option<T>) -> Self {
+        Self {
+            _held: current().and_then(make),
+        }
+    }
+
+    #[cfg(not(feature = "tick-profile"))]
+    fn new(_: impl FnOnce(&'static TickProfile<InstantClock>) -> Option<T>) -> Self {
+        Self {
+            _held: std::marker::PhantomData,
+        }
+    }
+
+    /// Ends it before the end of its block.
+    pub fn stop(self) {}
+}
+
+/// A frame of the thread's profile (`FClientTickProfileFrame`).
+pub fn frame() -> Guard<TickFrame<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.frame()))
+}
+
+/// Times `section` in the thread's frame until the guard drops
+/// (`FClientTickScope`).
+pub fn scope(section: ClientTickSection) -> Guard<TickScope<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.scope(section)))
+}
+
+/// The client physics block of the thread's frame
+/// (`FClientPhysicsProfileScope`).
+pub fn physics_block() -> Guard<PhysicsBlock<'static, InstantClock>> {
+    Guard::new(|profile| Some(profile.physics_block()))
+}
+
+/// Times a physics section in the thread's client physics block
+/// (`FPhysicsTickScope`).
+pub fn physics(section: PhysicsTickSection) -> Guard<TickScope<'static, InstantClock>> {
+    Guard::new(|profile| profile.physics(section))
+}
+
+/// `BeginClientProfileRender`.
+pub fn begin_render() {
+    if let Some(profile) = current() {
+        profile.begin_render();
+    }
+}
+
+/// `EndClientProfileRender`.
+pub fn end_render() {
+    if let Some(profile) = current() {
+        profile.end_render();
     }
 }
 
@@ -547,27 +568,72 @@ mod tests {
                 let _ui = profile.scope(ClientTickSection::Ui);
                 clock.advance(7, 0);
             }
-            let physics = profile.physics_scope();
-            {
-                let _step = PhysicsSectionScope::new(
-                    physics.counters(),
-                    physics.clock(),
-                    PhysicsTickSection::Contacts,
-                );
+            // A physics section counts in the client's block only.
+            for block in [true, false] {
+                let _block = block.then(|| profile.physics_block());
+                let _step = profile.physics(PhysicsTickSection::Contacts);
                 clock.advance(3, 0);
             }
-            drop(physics);
             profile.begin_render();
             clock.advance(2, 0);
             profile.end_render();
         }
         let expect = |ms: f64| if ENABLED { ms } else { 0.0 };
-        assert_eq!(profile.completed_ms(ClientTickSection::Tick), expect(12.0));
+        assert_eq!(profile.completed_ms(ClientTickSection::Tick), expect(15.0));
         assert_eq!(profile.completed_ms(ClientTickSection::Ui), expect(7.0));
         assert_eq!(
             profile.completed_ms(ClientTickSection::PhysicsContacts),
             expect(3.0)
         );
         assert_eq!(profile.completed_ms(ClientTickSection::Render), expect(2.0));
+    }
+
+    #[test]
+    fn the_interval_is_from_start_to_start() {
+        let clock = ManualClock::new(Some(1000));
+        let profile = TickProfile::new(&clock);
+        drop(profile.frame());
+        clock.advance(33, 0);
+        drop(profile.frame());
+        assert_eq!(profile.interval_ms(), if ENABLED { 33.0 } else { 0.0 });
+    }
+
+    /// The game's default build has no profile, so no clock to read, and
+    /// its guards are nothing.
+    #[test]
+    fn the_threads_profile_is_there_only_with_the_feature() {
+        assert_eq!(current().is_some(), ENABLED);
+        assert_eq!(size_of_val(&frame()) > 0, ENABLED);
+        assert_eq!(size_of_val(&physics_block()) > 0, ENABLED);
+        assert_eq!(size_of_val(&scope(ClientTickSection::Ui)) > 0, ENABLED);
+        assert_eq!(
+            std::mem::needs_drop::<Guard<TickFrame<'static, InstantClock>>>(),
+            ENABLED
+        );
+    }
+
+    #[test]
+    fn the_threads_guards_time_its_frame() {
+        let ticks = |section| current().map(|profile| profile.ticks(section));
+        let whole = frame();
+        assert_eq!(current().is_some_and(TickProfile::is_active), ENABLED);
+        let spend = || std::thread::sleep(std::time::Duration::from_millis(1));
+        let outside = physics(PhysicsTickSection::Simulate);
+        spend();
+        outside.stop();
+        assert_eq!(
+            ticks(ClientTickSection::PhysicsSimulate),
+            ENABLED.then_some(0),
+            "no block"
+        );
+        let block = physics_block();
+        let inside = physics(PhysicsTickSection::Simulate);
+        spend();
+        inside.stop();
+        block.stop();
+        let simulate = ticks(ClientTickSection::PhysicsSimulate);
+        assert_eq!(simulate.is_some_and(|t| t > 0), ENABLED);
+        whole.stop();
+        assert!(!current().is_some_and(TickProfile::is_active));
     }
 }
