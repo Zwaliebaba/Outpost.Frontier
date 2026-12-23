@@ -473,6 +473,23 @@ pub struct PendingError {
     pub lost: bool,
 }
 
+/// The rest of a failed `DestroyCharacter` on the multiplayer character page
+/// (`page_character_select.cpp:836-848`), which the C++ runs in one call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeleteFailed {
+    /// The box 0x73b is up; the list is asked for once it is gone.
+    Shown,
+    /// The list is asked for again.
+    Listing,
+    /// The box 0x73c is up; the server page comes once it is gone.
+    NoList,
+}
+
+/// `NnErrorRunModal`'s ids of a failed delete and of the list that does not
+/// come after it.
+const IDS_DELETE_FAILED: u32 = 0x73b;
+const IDS_LIST_FAILED: u32 = 0x73c;
+
 /// Everything of the client but its interface.
 pub struct ClientCore<'a, C: Clock> {
     /// The client clock (`client_timing.cpp`), with the global time.
@@ -717,12 +734,11 @@ pub struct ClientCore<'a, C: Clock> {
     remote_answer: Option<bool>,
     /// The multiplayer character page (`G_PageCharacterSelect`), once made,
     /// the version of the message of the day it shows, the answer of its
-    /// last request and whether a delete failed before the list was asked
-    /// for again.
+    /// last request and where the rest of a failed delete stands.
     character_page: Option<NodeId>,
     motd_shown: u32,
     character_answer: Option<(WaitKind, i32)>,
-    delete_failed: bool,
+    delete_failed: Option<DeleteFailed>,
     /// The character creation page (`G_PageCharacterCreate`), once made, and
     /// whether the server refused the name before the list was asked for
     /// again.
@@ -922,7 +938,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 character_page: None,
                 motd_shown: 0,
                 character_answer: None,
-                delete_failed: false,
+                delete_failed: None,
                 create_page: None,
                 create_refused: false,
                 remote_selection: None,
@@ -2533,16 +2549,22 @@ impl RequestParts<'_> {
         // `SwitchSpaceCameraMode(name, null)`: a camera it installs is
         // attached to the player's ship (`InstallSpaceCamera`'s
         // `Attach(GetPlayerObjRW())`).
+        // The rear and turret views it closes close at once.
         let switch = |app: &mut space_state::SpaceApp,
+                      ui: &mut Ui,
                       session: &mut Option<Box<dyn Session>>,
                       name: &[u8]| {
-            let _ = app.cameras.switch_mode(name);
-            let installed = !app.cameras.installs.is_empty();
             if let Some(session) = session.as_deref_mut() {
+                app.hud_views = hud_views(Some(ui), app.closed_views);
+                app.switch_mode(session.world(), name, ship);
+                let installed = !app.cameras.installs.is_empty();
                 app.apply_camera_installs(session.world());
                 if installed {
                     app.attach_camera(session.world(), ship);
                 }
+                close_hud_views(app, ui);
+            } else {
+                let _ = app.cameras.switch_mode(name);
             }
         };
         match msg {
@@ -2572,8 +2594,10 @@ impl RequestParts<'_> {
                     1 => true,
                     _ => return true,
                 };
+                app.cameras.player_preference = i32::from(!first);
                 switch(
                     app,
+                    ui,
                     self.session,
                     if first {
                         b"first_person"
@@ -2605,10 +2629,10 @@ impl RequestParts<'_> {
                             m.reset_current_behavior_direction(w, h);
                         });
                     }
-                    switch(app, self.session, b"turret");
+                    switch(app, ui, self.session, b"turret");
                 } else {
                     ui.post_command(0x36);
-                    switch(app, self.session, b"player");
+                    switch(app, ui, self.session, b"player");
                 }
                 crate::hud::status::update_special_mode_captions(ui);
                 true
@@ -2623,7 +2647,7 @@ impl RequestParts<'_> {
                 }
                 crate::hud::status::set_views(ui, None, Some(rear));
                 if rear {
-                    switch(app, self.session, b"rearview");
+                    switch(app, ui, self.session, b"rearview");
                 } else if app.cameras.active() == Some(SpaceCameraMode::Rearview) {
                     // `SpaceAppRestoreViewAfterRear`.
                     let back: &[u8] = if crate::hud::status_views(ui).0 {
@@ -2631,7 +2655,7 @@ impl RequestParts<'_> {
                     } else {
                         b"player"
                     };
-                    switch(app, self.session, back);
+                    switch(app, ui, self.session, back);
                 }
                 crate::hud::status::update_special_mode_captions(ui);
                 true
@@ -2641,13 +2665,33 @@ impl RequestParts<'_> {
     }
 }
 
-/// The status panel's views and the mouse pick's gate for the player's death.
-fn hud_views(ui: Option<&mut Ui>) -> space_state::HudViews {
+/// The views the space state closed (`HudPostCommand(0x39)`,
+/// `HudPostCommand(0xbf)`) closed on the status panel; their cameras are
+/// the space state's ([`space_state::SpaceApp::close_rear_and_turret_views`]).
+fn close_hud_views(app: &mut space_state::SpaceApp, ui: &mut Ui) {
+    let closed = std::mem::take(&mut app.closed_views);
+    if closed == space_state::ClosedViews::default() {
+        return;
+    }
+    crate::hud::status::set_views(
+        ui,
+        closed.turret.then_some(false),
+        closed.rear.then_some(false),
+    );
+    if closed.turret {
+        ui.post_command(0x36);
+    }
+    crate::hud::status::update_special_mode_captions(ui);
+}
+
+/// The status panel's views and the mouse pick's gate for the views' close;
+/// a view in `closed` is still up on the panel but closed already.
+fn hud_views(ui: Option<&mut Ui>, closed: space_state::ClosedViews) -> space_state::HudViews {
     ui.map(|ui| {
         let (turret, rear) = crate::hud::status_views(ui);
         space_state::HudViews {
-            turret,
-            rear,
+            turret: turret && !closed.turret,
+            rear: rear && !closed.rear,
             pick_blocked: crate::hud::contact_list::mouse_pick_blocked(ui),
         }
     })
@@ -3862,7 +3906,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         }
         self.motd_shown = 0;
         self.character_answer = None;
-        self.delete_failed = false;
+        self.delete_failed = None;
         self.ask_characters(ui);
         Some(page)
     }
@@ -3953,17 +3997,34 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .filter(|l| l.motd_version != self.motd_shown);
         let motd = motd.map(|l| (l.motd_version, String::from_utf16_lossy(&l.motd)));
         let answer = self.character_answer.take();
-        let failed = std::mem::take(&mut self.delete_failed);
         let rows = match answer {
-            Some((_, 1)) => Some(self.character_rows(ui)),
-            _ => None,
+            Some((_, 1)) => self.character_rows(ui),
+            _ => Vec::new(),
         };
-        if let Some((WaitKind::Delete, result)) = answer
-            && result != 1
-            && result != 2
-        {
-            self.delete_failed = true;
-            self.ask_characters(ui);
+        // `DestroyCharacter`'s other answers: the box 0x73b, then the list
+        // again, then the box 0x73c and the server page when that fails
+        // too, each once the box before it is gone (its frames are the
+        // modal ones, in which nothing is served).
+        let mut leave = false;
+        match (self.delete_failed.take(), answer) {
+            (_, Some((WaitKind::Delete, result))) if result != 1 && result != 2 => {
+                crate::neuronet::error::run_modal(ui, IDS_DELETE_FAILED);
+                self.delete_failed = Some(DeleteFailed::Shown);
+            }
+            (Some(DeleteFailed::Shown), _) => {
+                self.ask_characters(ui);
+                self.delete_failed = Some(DeleteFailed::Listing);
+            }
+            (Some(DeleteFailed::Listing), Some((WaitKind::Characters, result))) => match result {
+                1 => {}
+                2 => leave = true,
+                _ => {
+                    crate::neuronet::error::run_modal(ui, IDS_LIST_FAILED);
+                    self.delete_failed = Some(DeleteFailed::NoList);
+                }
+            },
+            (Some(DeleteFailed::NoList), _) => leave = true,
+            (step, _) => self.delete_failed = step,
         }
         let mut request = None;
         ui.with_widget(page, (), |w, ui| {
@@ -3975,11 +4036,13 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                 p.set_motd(ui, text);
             }
             match answer {
-                Some((WaitKind::Delete, result @ (1 | 2))) => p.deleted(ui, result, rows),
-                Some((WaitKind::Characters, 2)) if failed => p.deleted(ui, 2, None),
-                Some((WaitKind::Characters, _)) if failed => p.deleted(ui, 0, rows),
-                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows.unwrap_or_default()),
+                Some((WaitKind::Delete, 1)) => p.deleted(ui, rows),
+                Some((WaitKind::Delete, 2)) => p.leave_for_servers(),
+                Some((WaitKind::Characters, 1)) => p.set_characters(ui, rows),
                 _ => {}
+            }
+            if leave {
+                p.leave_for_servers();
             }
             request = p.request.take();
         });
@@ -5388,6 +5451,23 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
 }
 
 impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
+    /// A frame of `NnErrorRunModal(ids, false, nullptr)`'s loop for a box a
+    /// page raised ([`crate::neuronet::error::run_modal`]): the interface
+    /// updated and drawn, with no state update and nothing asked of the
+    /// server. True while the box is up.
+    fn page_box_frame(&mut self, dt: f64) -> bool {
+        if !self
+            .interface
+            .ui()
+            .is_some_and(|ui| crate::neuronet::error::modal_up(ui))
+        {
+            return false;
+        }
+        self.update_interface(dt);
+        self.core.skip_frame_draw = false;
+        true
+    }
+
     /// A frame of `WaitForServerResponse` in multiplayer: the network's
     /// messages delivered, a look at the wait and, while it goes on, the
     /// interface's update. False when the client waits for nothing.
@@ -5567,7 +5647,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             return true;
         }
         let Some(pending) = self.core.pending_error else {
-            return false;
+            return self.page_box_frame(dt);
         };
         if !pending.opened {
             let opened = self
@@ -5810,7 +5890,7 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
             // the server's frame: the shots it queued (`slot_34`, D1421).
             if let Some(app) = space.as_deref_mut() {
                 let single_player = s.single_player();
-                app.hud_views = hud_views(interface.ui());
+                app.hud_views = hud_views(interface.ui(), app.closed_views);
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,
@@ -7202,7 +7282,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         };
         // `GetFadeDuration`, which the docking camera's sequence reads.
         app.fade_duration = core.cinema.fade.duration;
-        app.hud_views = hud_views(interface.ui());
+        app.hud_views = hud_views(interface.ui(), app.closed_views);
         // The frame, with the engine's particle system for the HUD camera's
         // fire step; its 0x3006 broadcasts go to the interface after it.
         let mut next = 0;
@@ -7253,21 +7333,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 );
             }
         }
-        // The views the player's death closed (`HudPostCommand(0x39)`,
-        // `HudPostCommand(0xbf)`); the cameras are the death's (PT85).
-        let closed = std::mem::take(&mut app.death_views);
-        if closed != space_state::ClosedViews::default()
-            && let Some(ui) = interface.ui()
-        {
-            crate::hud::status::set_views(
-                ui,
-                closed.turret.then_some(false),
-                closed.rear.then_some(false),
-            );
-            if closed.turret {
-                ui.post_command(0x36);
-            }
-            crate::hud::status::update_special_mode_captions(ui);
+        // The views the player's death (PT85), a dock's camera or a switch
+        // to a piloting camera closed.
+        if let Some(ui) = interface.ui() {
+            close_hud_views(app, ui);
         }
         // The jump's tunnel fades and the arrival caption.
         for step in std::mem::take(&mut app.jump_presentation) {
