@@ -1024,6 +1024,11 @@ pub fn notify_rand_encs(cx: &mut Cx<'_>, id: ControllerId, message: &ControllerM
         };
         let fire = accept(cx, &mut params, message);
         if fire {
+            if let Some(super::Instance::Mission(s)) = cx.logic.content.instance_mut(id)
+                && let Some(r) = s.object.rand_encs.get_mut(at)
+            {
+                r.npc_count = 0;
+            }
             spawn_forced(cx, &mut params);
         }
         if let Some(super::Instance::Mission(s)) = cx.logic.content.instance_mut(id)
@@ -1031,7 +1036,6 @@ pub fn notify_rand_encs(cx: &mut Cx<'_>, id: ControllerId, message: &ControllerM
         {
             r.params = Some(params);
             if fire {
-                r.npc_count = 0;
                 r.enabled = false;
             }
         }
