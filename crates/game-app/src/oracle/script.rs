@@ -426,6 +426,10 @@ pub struct OracleScript {
     /// The kind-10 objects as the client left them before the coming frame
     /// ([`Self::set_debris_views`]).
     debris_views: Vec<DebrisView>,
+    /// The `players` line's label and last frame, and the client's objects
+    /// for the coming frame ([`Self::set_players_view`]).
+    players_watch: Option<(String, u32)>,
+    players_view: Option<PlayersView>,
     /// The first and last frame whose physics the `psiunit` records cover
     /// (PT10), `(0, 0)` for none.
     psi_frames: (u32, u32),
@@ -504,6 +508,36 @@ pub struct ShipView {
     pub movement_check: i32,
     /// `IVP_FastRandomFloat`'s seed, 0 without a core.
     pub ivp_seed: u32,
+}
+
+/// A player's ship as a `players` record shows it (the port's, Gate G6.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayerShipView {
+    pub id: u32,
+    /// The player's connection number on the server.
+    pub player: u32,
+    /// The archetype's id.
+    pub arch: u32,
+    pub pos: [f32; 3],
+    /// In row order.
+    pub orient: [f32; 9],
+    pub vel: [f32; 3],
+    /// `get_relative_health` and the shields' ratio, 0 to 1.
+    pub hull: f32,
+    pub shield: f32,
+}
+
+/// What a `players` record shows of the client's objects (the port's, Gate
+/// G6.2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayersView {
+    /// The machine's clock in milliseconds since 1970, which two clients on
+    /// one machine share.
+    pub wall_ms: f64,
+    /// Per bucket with objects its number, the objects, and the ids among
+    /// them: fewer ids than objects is an object the client has twice.
+    pub counts: Vec<[u32; 3]>,
+    pub ships: Vec<PlayerShipView>,
 }
 
 /// A ship's behaviour manager as an `ai` record reads it (`OracleAi`,
@@ -650,6 +684,8 @@ impl OracleScript {
             psi_frames: (0, 0),
             psi_units: Vec::new(),
             debris_views: Vec::new(),
+            players_watch: None,
+            players_view: None,
             ai: Vec::new(),
         };
         let mut j = s.head("start");
@@ -928,6 +964,58 @@ impl OracleScript {
                 .float_array("tllm", &u.last_long_motion)
                 .float_array("now", &u.now)
                 .float_array("pos", &u.pos);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// Whether the coming frame's start records the players' ships.
+    #[must_use]
+    pub fn watching_players(&self) -> bool {
+        self.players_watch
+            .as_ref()
+            .is_some_and(|&(_, last)| self.frame < last)
+    }
+
+    /// The client's objects as it left them before the coming frame.
+    pub fn set_players_view(&mut self, view: PlayersView) {
+        self.players_view = Some(view);
+    }
+
+    /// The port's `players` record (Gate G6.2), one a frame in `ai.jsonl`
+    /// while a `players` line lasts.
+    fn note_players(&mut self) {
+        let view = self.players_view.take();
+        let frame = self.frame;
+        let Some((label, _)) = self.players_watch.clone().filter(|w| frame <= w.1) else {
+            self.players_watch = None;
+            return;
+        };
+        let Some(view) = view else {
+            return;
+        };
+        let mut j = self.head("players");
+        j.str("label", &label).double("wall", view.wall_ms);
+        j.begin_array("counts");
+        for count in view.counts {
+            for n in count {
+                j.item_uint(n);
+            }
+        }
+        j.end_array();
+        j.uint("ships", u32::try_from(view.ships.len()).unwrap_or(u32::MAX));
+        self.ai.push(j.finish());
+        for v in view.ships {
+            let mut j = self.head("playership");
+            j.str("label", &label)
+                .double("wall", view.wall_ms)
+                .uint("id", v.id)
+                .uint("player", v.player)
+                .uint("arch", v.arch)
+                .float_array("pos", &v.pos)
+                .float_array("orient", &v.orient)
+                .float_array("vel", &v.vel)
+                .float("hull", v.hull)
+                .float("shield", v.shield);
             self.ai.push(j.finish());
         }
     }
@@ -1322,6 +1410,20 @@ impl OracleScript {
                 };
                 self.debris_until = self.frame.wrapping_add(frames);
             }
+            // The port's (Gate G6.2): recorded from the next frame on.
+            "players" => {
+                const USAGE: &str = "usage: players <label> [frames]";
+                let (label, frames) = first_word(rest);
+                if label.is_empty() {
+                    return Err(USAGE.into());
+                }
+                let frames = if frames.is_empty() {
+                    1
+                } else {
+                    parse_unsigned(frames).ok_or(USAGE)?
+                };
+                self.players_watch = Some((label.into(), self.frame.wrapping_add(frames)));
+            }
             // PT10: the simulation units' PSIs of the next `frames` frames.
             "psitrace" => {
                 let frames = parse_unsigned(rest).ok_or("usage: psitrace <frames>")?;
@@ -1491,6 +1593,7 @@ impl OracleScript {
         self.note_ai();
         self.note_ship_views();
         self.note_debris_views();
+        self.note_players();
         self.note_psi_units();
         self.note_fade();
         self.note_hud_gate();
@@ -1632,6 +1735,50 @@ mod tests {
         );
         assert!(!s.ai()[1].contains("ipos"), "no instance: {}", s.ai()[1]);
         assert!(!s.watching_debris());
+    }
+
+    /// G6.2: `players <label> <frames>` records the players' ships and the
+    /// object counts as each of the next frames begins, then stops.
+    #[test]
+    fn players_records_the_players_ships_for_its_frames() {
+        let mut s = OracleScript::start("players flight 2\nplayers\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        assert!(!s.watching_players());
+        s.frame_tick(&mut host);
+        assert!(s.watching_players());
+        assert!(
+            s.session()
+                .iter()
+                .any(|l| l.contains("usage: players <label> [frames]"))
+        );
+        for _ in 0..3 {
+            s.set_players_view(PlayersView {
+                wall_ms: 1.0,
+                counts: vec![[1, 2, 2], [3, 280, 140]],
+                ships: vec![PlayerShipView {
+                    id: 9,
+                    player: 2,
+                    arch: 5,
+                    hull: 1.0,
+                    ..PlayerShipView::default()
+                }],
+            });
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(s.ai().len(), 4, "{:?}", s.ai());
+        assert_eq!(
+            s.ai()[0],
+            r#"{"frame":2,"rec":"players","label":"flight","wall":"3ff0000000000000","counts":[1,2,2,3,280,140],"ships":1}"#
+        );
+        assert!(
+            s.ai()[1].starts_with(
+                r#"{"frame":2,"rec":"playership","label":"flight","wall":"3ff0000000000000","id":9,"player":2,"arch":5,"pos":"#
+            ),
+            "{}",
+            s.ai()[1]
+        );
+        assert!(s.ai()[1].ends_with(r#""hull":"3f800000","shield":"00000000"}"#));
+        assert!(!s.watching_players());
     }
 
     /// PT10: `psitrace <frames>` records each simulation unit's PSI of the

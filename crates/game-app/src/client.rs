@@ -4379,6 +4379,16 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                         &link.receiver.objects,
                     ));
                 }
+                if run.script.watching_players() {
+                    let wall = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                    run.script.set_players_view(crate::oracle::ai::players_view(
+                        session.world_ref(),
+                        &link.receiver.objects,
+                        wall,
+                    ));
+                }
                 let watched = run.script.watched_ships();
                 run.script.set_ship_views(crate::oracle::ai::ship_views(
                     session.world_ref(),

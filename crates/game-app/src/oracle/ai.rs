@@ -6,7 +6,7 @@
 use game_sim::equip::types;
 use game_sim::object::World;
 
-use super::script::{AiKey, AiRow, DebrisView, ShipView};
+use super::script::{AiKey, AiRow, DebrisView, PlayerShipView, PlayersView, ShipView};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The client's ships (`ClientObjDb`'s ship bucket, 1) that have a
@@ -123,6 +123,52 @@ pub fn ship_views(world: &World, objects: &ClientObjects, ids: &[u32]) -> Vec<Sh
         });
     }
     views
+}
+
+/// The ships of players the client has, its own among them, and how many
+/// objects of each bucket (the port's `players` record, Gate G6.2).
+#[must_use]
+pub fn players_view(world: &World, objects: &ClientObjects, wall_ms: f64) -> PlayersView {
+    let mut counts = Vec::new();
+    for kind in ClientObjectKind::ALL {
+        let mut ids: Vec<u32> = objects.bucket(kind).map(|(_, o)| o.id).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if count > 0 {
+            let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+            counts.push([kind.bucket(), n(count), n(ids.len())]);
+        }
+    }
+    let mut ships = Vec::new();
+    for (_, o) in objects.bucket(ClientObjectKind::Ship) {
+        let Some((h, object)) = o.handle.and_then(|h| Some((h, world.get(h)?))) else {
+            continue;
+        };
+        if object.simple.owner_player == 0 {
+            continue;
+        }
+        let gauges = crate::hud::core::read_input(world, h).unwrap_or_default();
+        let v = |v: neuron_core::math::Vector| [v.x, v.y, v.z];
+        let m = &object.engine.orientation.m;
+        ships.push(PlayerShipView {
+            id: o.id,
+            player: object.simple.owner_player,
+            arch: o.archetype,
+            pos: v(object.engine.position),
+            orient: [
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
+            ],
+            vel: v(world.velocity(h)),
+            hull: gauges.hull,
+            shield: gauges.shield,
+        });
+    }
+    PlayersView {
+        wall_ms,
+        counts,
+        ships,
+    }
 }
 
 /// The client's kind-10 objects (debris, the plain objects) in link order,
