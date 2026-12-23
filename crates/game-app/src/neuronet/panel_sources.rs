@@ -44,6 +44,7 @@ use game_sim::data::DataSource;
 use game_sim::data::Reports;
 use game_sim::data::config::GameData;
 use game_sim::data::reputation::Reputation;
+use game_sim::data::spatial::{BspPartition, SpatialPartition};
 use game_sim::data::vibe::Vibes;
 use neuron_core::id::create_id;
 
@@ -303,11 +304,12 @@ impl PanelSources {
         // built once per system, with the visit map's flags of each zone.
         if self.navmap_zones.as_ref().map(|z| z.system) != Some(shown) {
             self.navmap_zones = data.map(|d| {
-                let (tree, zones) = d.universe.zone_tree(shown);
+                let tree = d.universe.zone_tree(shown);
+                let none = || SpatialPartition::Bsp(BspPartition::default());
                 Rc::new(navmap::NavMapZones {
                     system: shown,
-                    zones: zones.into_iter().cloned().collect(),
-                    tree,
+                    zones: d.universe.system_zones(shown).cloned().collect(),
+                    tree: tree.map_or_else(none, |t| t.partition.clone()),
                 })
             });
         }
@@ -875,22 +877,16 @@ fn zone_at(
     pos: neuron_core::math::Vector,
     visit: &dyn Fn(u32) -> u8,
 ) -> Option<(i32, i32)> {
-    let (tree, zones) = data.universe.zone_tree(system);
-    let mut found = game_sim::data::spatial::QueryResult::default();
     let sphere = game_sim::data::zone::query::Sphere {
         center: pos,
         radius: 0.1,
     };
-    if tree.query_sphere(&sphere, &mut found) == 0 {
-        return None;
-    }
+    let found = data.universe.zones_found(system, |tree, found| {
+        tree.query_sphere(&sphere, found);
+    });
     let mut best: Option<(i32, i32)> = None;
     let mut best_radius = 1.0e20_f32;
-    for zone in found
-        .items
-        .iter()
-        .filter_map(|&h| zones.get(usize::try_from(h).ok()?.checked_sub(1)?))
-    {
+    for zone in found {
         if zone.ids_name == 0 {
             continue;
         }

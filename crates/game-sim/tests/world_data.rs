@@ -2420,6 +2420,45 @@ fn outside_single_player_a_separated_group_goes_in_place() {
     assert_eq!(world.objects_in(system).len(), objects_before, "no piece");
 }
 
+/// A system builds its zone tree at the first question and keeps it
+/// (`SYSTEM::BuildZoneTree`): the ships ask it in every step, and a player
+/// that enters a base some hundred times. The kept tree answers as one
+/// built anew.
+#[test]
+fn a_system_keeps_its_zone_tree() {
+    use game_sim::data::zone::query::Sphere;
+    let Some(world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let universe = &world.data().universe;
+    let system = create_id(b"he01");
+    let tree = universe.zone_tree(system).expect("Cinderwell");
+    assert!(tree.zones.len() > 100, "{} zones", tree.zones.len());
+    assert!(std::ptr::eq(tree, universe.zone_tree(system).unwrap()));
+    assert!(universe.zone_tree(1).is_none(), "no such system");
+
+    let mut anew = universe.clone();
+    anew.systems.get_mut(&system).unwrap().zone_tree = Default::default();
+    let mut found = 0;
+    for i in 0..200_u16 {
+        let along = f32::from(i) * 700.0 - 70_000.0;
+        let sphere = Sphere {
+            center: Vector::new(along, 0.0, -along * 0.5),
+            radius: 3000.0,
+        };
+        let ask = |u: &game_sim::data::universe::Universe| -> Vec<u32> {
+            let zones = u.zones_found(system, |tree, hits| {
+                tree.query_sphere(&sphere, hits);
+            });
+            zones.iter().map(|z| z.nickname).collect()
+        };
+        assert_eq!(ask(universe), ask(&anew));
+        found += ask(universe).len();
+    }
+    assert!(found > 0);
+}
+
 /// `CEqObj::create_behavior_interface(Owner, GraphId)` (the local player's
 /// ship of `SpawnPlayerShip`'s slot 92): the first call constructs the
 /// manager, with its draws, and gives it the graph; `GetBehaviorManager`
