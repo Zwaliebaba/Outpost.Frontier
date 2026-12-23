@@ -31,7 +31,7 @@ pub mod identity;
 mod io;
 
 pub use host::{
-    DEFAULT_MAX_PLAYERS, HostConfig, HostError, HostSettings, HostTiming, MAX_CLIENTS, PeerInfo,
-    QuicServer,
+    DEFAULT_MAX_PLAYERS, HostConfig, HostError, HostSettings, HostTiming, LinkLoad, MAX_CLIENTS,
+    PeerInfo, QuicServer, SentKind,
 };
 pub use identity::{IdentityError, ServerIdentity};

@@ -904,6 +904,20 @@ impl World {
         }));
     }
 
+    /// The physics steps the world ran so far
+    /// ([`PhysicsSystems::steps`]).
+    #[must_use]
+    pub fn physics_steps(&self) -> u64 {
+        self.physics.steps()
+    }
+
+    /// The ships in the world, and all its objects.
+    #[must_use]
+    pub fn census(&self) -> (usize, usize) {
+        let ships = self.objects.iter().filter(|(_, o)| o.as_ship().is_some());
+        (ships.count(), self.objects.iter().count())
+    }
+
     /// The physics world of a system.
     #[must_use]
     pub fn physics(&self, system: u32) -> Option<&PhysicsWorld> {
