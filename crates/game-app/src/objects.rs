@@ -202,6 +202,16 @@ pub trait ObjectView {
         None
     }
 
+    /// The parts of the object's model that went in place
+    /// (`DetachInstanceInPlace`, which destroys their instances): the name
+    /// CRC of each collision group destroyed with the health proxy's or a
+    /// loot fate, a fuse's `fate = disappear` among them, and of each lost
+    /// before the object was made (PT149). A group that came off as debris
+    /// is not one of them: its piece takes the part along.
+    fn vanished_parts(&self, _object: &ClientObject) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// `Slot178` (`CObject::get_physical_radius_r`): the physical sphere's
     /// radius and world centre, which `GameobjPickLod` classifies against
     /// the view and the draw lights the object with; `None` where the view
@@ -324,6 +334,24 @@ impl ObjectView for World {
                     radius,
                 })
             })
+            .collect()
+    }
+
+    fn vanished_parts(&self, object: &ClientObject) -> Vec<u32> {
+        use game_sim::equip::Fate;
+        use game_sim::object::damage::GroupState;
+        let Some(eq) = object
+            .handle
+            .and_then(|h| self.get(h))
+            .and_then(|o| o.equipped.as_deref())
+        else {
+            return Vec::new();
+        };
+        eq.arch_groups
+            .iter()
+            .filter(|g| g.separable && g.state == GroupState::Destroyed)
+            .filter(|g| matches!(g.fate, Fate::HealthProxy | Fate::Loot | Fate::LootSilent))
+            .map(|g| neuron_core::hash::name_crc32(&g.name))
             .collect()
     }
 
