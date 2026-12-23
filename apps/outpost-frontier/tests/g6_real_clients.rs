@@ -398,7 +398,7 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 /// How far a ship as another client shows it was away from its place, by the
 /// part of the session: each frame's metres, what the way of an update is
 /// worth there, and when; then how many frames of the part the other client
-/// had the ship in, compared or not.
+/// had the ship in while its owner recorded too, compared or not.
 ///
 /// The way of an update: until it arrives, the other client flies the ship
 /// on at the speed it had. The owner's client sends it in the frame after
@@ -443,8 +443,8 @@ fn within_bounds(watcher: &Client, apart: &Apart) -> Vec<String> {
     for (label, bound, timed) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
         let (_, frames, had) = part.unwrap_or_else(|| panic!("{name}: no {label}"));
-        // Both clients record a part at nearly the same time.
-        if frames.len() * 2 < *had {
+        // Fewer would mean that the comparison looks at the wrong moments.
+        if frames.is_empty() || frames.len() * 2 < *had {
             out.push(format!("{name}: {label}, only {} of {had}", frames.len()));
         }
         if frames.is_empty() {
@@ -669,10 +669,11 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
         }
         let settled = s.wall - appeared >= 5000.0;
         if settled {
-            match metres.last_mut().filter(|l| l.0 == s.label) {
-                Some(part) => part.2 += 1,
-                None => metres.push((s.label.clone(), Vec::new(), 1)),
+            if metres.last().is_none_or(|l| l.0 != s.label) {
+                metres.push((s.label.clone(), Vec::new(), 0));
             }
+            let part = metres.last_mut().expect("the part");
+            part.2 += usize::from(place_at(&own, s.wall).is_some());
         }
         let update = sent.unwrap_or(s.wall);
         let now = if s.speed > 0.0 {
