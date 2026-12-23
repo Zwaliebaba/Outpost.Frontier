@@ -1,8 +1,10 @@
 # Outpost:Frontier
 
-Outpost:Frontier is a Windows x64 game workspace using Rust 2024. Its two
-executables currently start their respective Rust crate stacks, print the
-application role and engine version, and exit.
+Outpost:Frontier is a Windows x64 game workspace using Rust 2024. It builds
+two executables: `OutpostFrontier.exe`, the game, which hosts single player
+itself, and `OutpostServer.exe`, the dedicated server for playing with
+others. To run a server for an evening, follow
+[design/play-together.md](design/play-together.md).
 
 ## Build on Windows
 
