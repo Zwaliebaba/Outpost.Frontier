@@ -18,10 +18,8 @@
 //! ship's answer to a shot refused in cruise, in a trade lane or cloaked
 //! ([`FireFailed`]).
 //!
-//! Not here yet:
-//! - the gun's turret motion sound (`FCliGunFx`'s turret voice, D1406);
-//! - the muzzle's cockpit light (D1406);
-//! - the launcher's fire animation (`EvalPlayback`, D1409).
+//! Left out: the muzzle's fire animation, which moves nothing in the
+//! reference (D1409).
 
 use std::collections::BTreeMap;
 
