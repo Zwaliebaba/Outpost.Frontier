@@ -362,14 +362,17 @@ hex after `0x`.
 | `clickat <target>` | the software cursor put over the target's hit box, then `click` (P5.10): the target's position, offset and hit offset projected through the interface camera (`Win3DGetCamera`, the inverse of `ScreenToNearPlane`) and rounded to a pixel (`SetClientSoftwareCursor`). The target must be a `WinControl` in front of the camera. The note gives `click`'s and the cursor's position. The cursor stays where it was put |
 | `clickchar <key>`, `clickchar script:<text>` | the current room's first character with the record key, or (P5.11) whose idle script (`CharacterProperties::Script`) contains the text, ignoring case: the software cursor put on its hotspot's centre and a left button-down there through the gameflow's hotspot tracking (`OracleClickHotspotAt`, P5.9), which a playing scene's `LockHotspotInput` refuses. The note gives whether a hotspot took the click, and for `script:` the key it found; `not found` without such a character. The port's reader (`game-app::oracle`) takes both forms |
 | `charpos` | each character of the current room as its last update left it, as a `charpos` layout record: its record key, its idle script and placement name (`script`, `name`; P5.11), its engine instance's position (with its orientation, `orient`, since PT6 and PT7), its hotspot's rectangle (P5.9) and its costume (`parts`, head first, and `accessories`; PT6). The port writes the same records from the hotspot tracker. The note counts them; the port's reader only counts them |
-| `row <target> <index>` | a list box's row clicked (P5.3): `<target>` as for `click`, which must be a `ListBox`; its hovered row becomes `<index>` and it gets the press `{-1, 2}`, so `ListBox::MouseEvent` selects the row and tells its parent (slot 23, `0xf001`) as a click on the row does. The note gives the press result and the selected index |
+| `row <target> <index>` | a list box's row clicked (P5.3): `<target>` as for `click`, which must be a `ListBox`; its hovered row becomes `<index>` and it gets the press `{-1, 2}`, so `ListBox::MouseEvent` selects the row and tells its parent (slot 23, `0xf001`) as a click on the row does. The note gives the press result and the selected index. In the port a table (`UiFastTable`: the server's, the characters') works too (Gate G6.2): the row is selected as by a click on it, and the note is `selected`, or the line fails with `not selectable` |
 | `state <id>` | `G_PendingClientStateId = id`; the frame enters that client state (6 is the main menu) |
-| `fire [distance]` | the player's ship fires as the HUD camera's first frame of a held fire key does (P5.6): `CliShipFireWeapons` with no hardpoint list at the point `distance` (default 1000) ahead of the ship (its −Z). `effects.jsonl` gets the ship's `fire` record and a `gun` record per gun first. The port fires at the start of the space state's update in the same frame |
+| `fire [distance]` | the player's ship fires as the HUD camera's first frame of a held fire key does (P5.6): `CliShipFireWeapons` with no hardpoint list at the point `distance` (default 1000) ahead of the ship (its −Z). `effects.jsonl` gets the ship's `fire` record and a `gun` record per gun first. The port fires at the start of the space state's update in the same frame, and has `fire target [frames]` for itself, at the point the ship's target is at, in each of the next `[frames]` frames (default 1), so that the guns fire as fast as they load (Gate G6.2) |
 | `rock [distance]` | (PT94, decision O75) the first active drifting asteroid, in the order of the fields, their `[DynamicAsteroids]` managers and the managers' slots, put at rest `distance` (default 80) ahead of the player's ship (its −Z) by `PhySys::BeamR`, with no `rand()` draw, so that a `fire` at the same distance hits it. `effects.jsonl` gets a `rock` record. `no player ship` without one, `bad distance` for a bad number. The port moves the rock where it fires, before the shot |
 | `destroy <label>` | (PT10, decision O73) every live object a story mission (a `Mission_` controller) keeps under the mission label `<label>` (the rest of the line) destroyed through the server's normal destroy path, as `Act_Destroy`'s `EXPLODE` destroys one: `pub::SpaceObj::Destroy(id, DESTROY_TYPE1)`, killer 0, so the label's `Cnd_Destroyed` and what follows fire as in a game (Mission 1A's `destroy pirates` stands for the fight). The label is queued and handed, after the frame's lines, to Content.dll's export `OracleDestroyMissionLabel`, found by name; `session.jsonl` then gets a `destroy` record. An empty label fails with the note `usage: destroy <label>`. The port queues it the same way and hands it to the local server (`Session::oracle_destroy_label`) before the local server's tick |
 | `select <nickname>` | (PT10, o1d) the select-target command 0x1c for the object whose id is `CreateID(<nickname>)` (the rest of the line), or, written `select #<id>`, whose id is `<id>` (decimal or `0x` hex, as `ParseUnsigned` reads it: a mission's spawned ship has no nickname id; a bad one fails with `bad id`), sent through `SpaceSendCommand` as the contact list's `SelectEntry` sends a row's object (`SendSelectTarget`), so an object no visible row lists can be targeted before a maneuver (Mission 1A's `select #13`, the convoy's transport, before `command USER_MANEUVER_FORMATION`, and `select he01_02_dock_ring` before `command USER_MANEUVER_DOCK`). The note is `id=<id>`; `no controller` when `SpaceSendCommand` had no camera controller, and an empty nickname fails with `usage: select <nickname>`. The port puts the id in the contact list's pending selection, which the HUD's `apply_commands` turns into `SetTargetWithGuns` after the frame's dispatch, as it does a clicked row's; without the flight HUD's contact list the note is `no controller` |
 | `shipview <id> [frames]` | (PT10, owner 2026-12-15) the ship `<id>` (decimal or `0x` hex; (PT81) `player` for `GetPlayerShipId()` as the line runs, the note then `id=<id>`) of the client's ship bucket (1) recorded as each of the next `[frames]` frames begins (default 1): one `shipview` record in `ai.jsonl` per frame (below). A missing or bad id or count fails with the note `usage: shipview <id> [frames]`; a later line for the same ship replaces its count |
 | `psitrace <frames>` | (PT10) every simulation unit's PSI of the next `<frames>` frames' physics, one `psiunit` record in `ai.jsonl` each (below), labelled with the frame that ran it. A missing or bad count fails with the note `usage: psitrace <frames>` |
+| `realtime` | The port's only (Gate G6.2, P6.6's multiplayer hour): from the next frame on a frame steps by the time it took instead of 1/30 s, as a player's client does, and still waits out its 1/30 s. A slow machine then draws fewer frames, but the client keeps to its server's time. Every count of frames in the script (`wait`, `waitscreen`, `players`, `shipview`, `debrisview`, `meet`, the settling dumps) stands for thirtieths of a second from there on; `psitrace` keeps counting frames. Runs that are compared with the C++ client do not use it |
+| `meet <label> <frames>` | The port's only (Gate G6.2): this client has come to `<label>`; continue once two clients have, or after `<frames>` frames with result `timeout`. The clients meet in the folder `OUTPOST_ORACLE_MEET_DIR` names, where each leaves an empty file; without the variable the line fails with the note `nowhere to meet` |
+| `players <label> [frames]` | The port's only (Gate G6.2, two clients on one server): as each of the next `[frames]` frames begins (default 1), one `players` record in `ai.jsonl` and one `playership` record per player's ship the client has, its own among them. `players`: wall (the machine's clock in ms, which two clients on one machine share), counts (triples of bucket, objects and distinct ids, one per bucket with objects) and ships; `playership`: wall, id, player (the connection number), arch, name (what the contact list shows for the ship, null before it has), pos, orient (row order), vel, hull and shield (0 to 1), launching (on a dock's launch path) and, for a ship that follows its owner's updates, samples (how many it has had), sample (the newest one's position) time (its time, a double, on the owner's clock) and since (the seconds the ship has moved on since, a double) |
 | `debrisview [frames]` | (PT48) every object of the client's ObjDB kind 10 (debris and the other plain objects) recorded, in link order, as each of the next `[frames]` frames begins (default 1): one `debrisview` record in `ai.jsonl` per object and frame (below). A bad count fails with the note `usage: debrisview [frames]` |
 | `log <text>` | a marker in `session.jsonl` |
 | `quit` | client state 1, the client's own quit path |
@@ -674,6 +677,73 @@ Tree dumps at rest and the client's calls can be compared without their
 times, ids and positions in flight. Until then Gate G6.2 is planned without a
 C++ comparison: its scripts assert the outcomes
 ([migration-plan.md](migration-plan.md)).
+
+### Two real clients of the port (Gate G6.2)
+
+`apps/outpost-frontier/tests/g6_real_clients.rs`, run by the workflow "Real
+clients" (`.github/workflows/g62.yml`; every night when main changed, by hand, and on
+a pull request that changes the session) on `windows-2025-vs2026`: two
+`OutpostFrontier.exe +oracle` and one `OutpostServer.exe` on one machine,
+without the server's traffic and pirates. Two players make characters,
+launch, fly, fight, write to each other, one docks and launches again, and
+both leave through the pause menu. Each client has a user folder of its own
+(`OUTPOST_ORACLE_USER_DIR`, read only with `+oracle`), so that they are two
+players. The scripts wait for each other (`meet`)
+and record both players' ships (`players`). No C++ session stands beside it;
+the test asserts outcomes.
+
+**The two clients' clocks.** A client in the oracle mode steps 1/30 s a frame
+however long the frame took. Two clients on the runner's software renderer
+draw about 28 frames a second in space, and 12 to 17 where a ship docks or
+launches at the ring in view, so their game time fell behind the wall clock
+and apart. That alone showed the other's ship 292 m off while it docked and
+480 m off after its second launch (run 51300228904). Both scripts therefore
+start with `realtime`: a frame takes the time it took, and the waits count
+thirtieths of a second. The same two parts then came to 5 m and, once
+settled, 1 to 3 m, at the same frame rates (run 51304441199). Positions are
+compared on the wall clock: the place the owner's ship had as long after its
+newest update as the watcher has moved it on since.
+
+**Where the original shows a ship in the wrong place too.** A client moves
+another player's ship by dead reckoning from its owner's updates
+(`CRemotePhysicsSimulation`), and takes the place the server made it at for
+the first sample, stamped time 0 (`PhySys::RCBegin`). Two cases follow:
+
+- *At a launch* the server makes the ship at the ring's launch point
+  (`Server_GetLaunchPosition`), but the launch path the owner's ship starts
+  on begins 233 m behind it (`LaunchAction`), and the owner's first update
+  comes with time 0.033 s. That reads as 7000 m/s: another player's ship
+  jumps up to about a kilometre away for a few frames (940 m measured in run
+  51280580159).
+- *A player who arrives while the other is flying* has the same first
+  sample at time 0, and then updates on the owner's clock, seconds later.
+  The curve through them bends wrongly, and the ship lags and then runs
+  ahead of its place. A ship that flies straight on sends its updates 5, 10,
+  20 and more seconds apart (`CheckForSync` doubles the wait), so it takes
+  that long to come right: 946 m off after 15 s, right after 25 s (run
+  51304441199). As soon as the ship turns, brakes or speeds up, updates come
+  several times a second and it is right within a few seconds.
+
+The port does the same, on purpose, and no divergence is recorded. The
+evidence: the C++ of both sides was read, and its `CDeadReckonedVector`
+(`common_deadreckonedvector.cpp`), compiled with g++ and fed the updates of
+the runs, makes the same jump at the launch (run 51280580159) and the same
+flight for a player who arrives: 939 m off where the port was 940 m, at
+20.14 s of run 51304441199. No C++ client was watched doing it. To repeat the
+second: `AddSample` with the five updates below as they arrived, `Doit` with
+the time between them in steps of 1/75 s, and `GetProjectedPosition` beside
+the owner's place, which was (-32964.35, -337.31, -27205.75) at 20.14 s.
+
+| Arrived (s) | Update's time (s) | Place |
+| --- | --- | --- |
+| 4.719 | 0 (the server's place) | -33313.887, -41.625893, -28385.799 |
+| 5.068 | 6.2224 | -33298.69, -54.520287, -28332.283 |
+| 10.097 | 11.2528 | -33187.39, -148.67802, -27957.186 |
+| 20.103 | 21.2628 | -32965.848, -336.04214, -27210.79 |
+| 40.135 | 41.2925 | -32522.523, -710.95416, -25717.283 |
+
+The test's bounds on positions count a ship from 5 s after it appeared, and
+Ann stops hers before Bob's view of it counts.
 
 ### Owner check (decision O53 (5))
 
