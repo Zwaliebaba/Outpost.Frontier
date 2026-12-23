@@ -147,3 +147,27 @@ fn a_mesh_dropped_inside_the_draw_is_released_after_it() {
     assert_eq!(line_width(&engine), Some(6));
     drop(offer);
 }
+
+/// PT138: a mesh asked for while the interface's draw holds the render side
+/// is there in the next frame, counted once however often it is asked for.
+#[test]
+fn a_mesh_asked_for_inside_the_draw_is_there_after_it() {
+    let Some((engine, mut loader)) = engine() else {
+        return;
+    };
+    let side = engine.render();
+    for _ in 0..2 {
+        assert!(loader.load(NAV_MAP, b"").is_none());
+        assert!(loader.load_with_libraries(NAV_MAP, &[]).is_none());
+        assert!(!loader.preload(NAV_MAP, b""));
+    }
+    drop(side);
+    assert_eq!(engine.late_models(), 1);
+    // As the engine does before the next interface draw.
+    loader.load_late();
+    let side = engine.render();
+    assert!(loader.load(NAV_MAP, b"").is_some());
+    drop(side);
+    assert_eq!(engine.late_models(), 1);
+    assert_eq!(line_width(&engine), Some(2));
+}
