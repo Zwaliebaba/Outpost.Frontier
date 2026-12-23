@@ -1521,3 +1521,134 @@ it, `OracleBusTick` (the heartbeat walk, then timer firing, as `ElapseTime`
 runs them) and `OracleBusShutdown` (`Server_ControllerCleanup`), drive the
 rest. It writes `controller_bus.jsonl`, which CI's oracle job compares with
 `crates\neuron-server\tests\vectors\`. It needs no game data.
+
+## 11. The volumetric nebula's settings
+
+The port reads `DATA_EXTRA\VOLUMETRIC\volumetric.ini`, beside the `data`
+folder, each time a system is loaded, when it is built with the feature
+`volumetric-nebula` (P6.4, D1733) and the file exists. The data does not have
+the file (fact F12). The keys and defaults are the C++ client's
+(`nebula_volume.cpp`, `DefaultSettings`); what they do to the picture is the
+port's own shader's, which does not read `exterior_shadow_fade_in`: the
+shapes seen from outside come in from the zone's surface to a third of its
+size away.
+
+- `[Nebula]` holds the keys below. A switch is on above 0.5.
+- `[NebulaOverride]` holds `file = <nebula file>` and any of the keys, over
+  `[Nebula]`'s, for that nebula alone.
+- `[Debug]` holds `nebula_view` (1 how much is covered, 2 the key light's
+  shadow, 3 the haze alone, 4 the clouds alone), `lightning_force = 1` (one
+  strike after another) and `lightning_show_positions = 1`.
+
+| Key | Default | What it sets |
+| --- | --- | --- |
+| `enabled` | 1 | The volume draws at all. |
+| `resolution_scale` | 0.5 | The ray march's target, of the scene's size. |
+| `step_count` | 96 | Steps along the longest march (at most 128). |
+| `step_distribution` | 1.5 | Above 1 the steps are shorter near the camera. |
+| `jitter` | 1 | How much each pixel's steps are shifted. |
+| `max_march_distance` | 0 | The longest march in metres; 0 from the haze. |
+| `march_end_transmittance` | 0.02 | What the haze leaves at the longest march. |
+| `auto_march_fog_distances` | 3 | The march is at least this many clear spans of the widest exclusion zone. |
+| `edge_softness` | 0.08 | The narrowest the outer shell can be, of the radius. |
+| `density_scale` | 1 | Both densities' scale. |
+| `haze_transmittance_at_fog_distance` | 0.5 | What the haze leaves at the fog's `distance`. |
+| `cloud_density` | 6 | The optical depth of the fog's `distance` of full cloud. |
+| `cloud_scale_m` | 0 | A cloud's size in metres; 0 from the next. |
+| `cloud_scale_fog_distances` | 2.5 | A cloud's size in fog `distance`s. |
+| `coverage` | 0.4 | The part of space inside clouds. |
+| `cloud_softness` | 0.6 | The part of a cloud that is its soft edge. |
+| `layer_stretch` | 1.6 | How much flatter the clouds are along the zone's up axis. |
+| `detail_scale` | 4 | The edge detail's size in puff radii. |
+| `erosion` | 0.5 | How much the detail cuts from the edges. |
+| `wispiness` | 0.35 | Billows (0) to wisps (1). |
+| `warp` | 0.3 | How far the clouds are bent, of their size. |
+| `drift_scale` | 6 | Metres a second for each of the clouds' `puff_drift`. |
+| `cloud_near_fade_scale` | 1 | The clouds' `near_fade_distance`, scaled. |
+| `cloud_brightness` | 1 | The clouds' colours, scaled. |
+| `haze_albedo` | 0.15 | How much light the haze scatters. |
+| `emission` | 0.25 | The clouds' own glow in the fog's colour. |
+| `haze_emission` | 0.6 | The haze's. |
+| `ambient_scale` | 1.5 | The `[NebulaLight]` ambient, scaled. |
+| `ao_strength` | 1 | How much the clouds above darken the ambient. |
+| `ao_distance` | 0 | How far above is looked; 0 from the clouds' height. |
+| `key_light_source` | 0 | The key light: 0 the system's star, 1 the fixed one. |
+| `key_light_intensity` | 3 | The star's intensity. |
+| `key_light_fixed_intensity` | 1.5 | The fixed key's. |
+| `phase_g` | 0.6 | The forward lobe's asymmetry. |
+| `phase_back_g` | 0.3 | The backward lobe's. |
+| `phase_back_weight` | 0.2 | The backward lobe's share. |
+| `ms_strength` | 0.5 | Each further scattering's share of the one before. |
+| `ms_extinction` | 0.35 | Its extinction. |
+| `ms_phase` | 0.5 | Its asymmetry. |
+| `powder_strength` | 0.6 | How much thin edges darken. |
+| `shadow_steps` | 6 | Samples toward the key light (at most 6). |
+| `shadow_distance` | 0 | How far they reach; 0 a cloud's size. |
+| `shadow_density` | 1 | Their density's scale. |
+| `exclusion_density_scale` | 1 | The haze inside exclusion zones, scaled. |
+| `haze_tail` | 1 | The haze goes on past the longest march. |
+| `real_background` | 1 | The stars and the space colour stay behind the haze. |
+| `extend_far_plane` | 1 | The far plane moves out to where the haze hides everything. |
+| `exposure` | 1 | The light's scale before the tone mapping. |
+| `tonemap` | 2 | 0 none, 1 Reinhard, 2 filmic. |
+| `tonemap_white` | 2 | Reinhard's white. |
+| `upsample_depth_threshold` | 0.1 | How far apart two depths may be, of the depth, to share a pixel. |
+| `replace_object_fog` | 1 | The objects' fog stays out. |
+| `replace_fog_overlay` | 1 | The fog overlay stays out. |
+| `replace_clouds` | 1 | The cloud puffs stay out. |
+| `exterior` | 1 | The volume draws from outside too. |
+| `exterior_max_distance` | 80000 | Up to this distance. |
+| `exterior_fade_distance` | 20000 | Fading in over the last of it. |
+| `max_nebulae` | 4 | The nebulae drawn a frame (at most 4). |
+| `replace_exterior_bits` | 1 | The exterior billboards stay out. |
+| `replace_fill_sheets` | 1 | The fill sheets stay out. |
+| `lod_start_distance` | 5000 | The level of detail starts to fall this far from the nebula. |
+| `lod_end_distance` | 50000 | And is lowest here. |
+| `lod_min_step_fraction` | 0.5 | The steps left there. |
+| `lod_shadow_switch` | 0.5 | The level where half the shadow samples are left. |
+| `lod_detail_fade` | 1 | The edge detail goes where it is smaller than a pixel. |
+| `exterior_shadow_density` | 0.25 | The large-scale shadow's density from outside. |
+| `exterior_shadow_fade_in` | 5000 | The distance it comes in over. |
+| `asteroid_spawn` | 1 | The asteroid cubes go out as far as the haze shows them. |
+| `asteroid_spawn_transmittance` | 0.05 | To where it leaves this. |
+| `asteroid_max_spawn_distance` | 6000 | At most this far. |
+| `asteroid_fade_fraction` | 0.25 | Fading over this part of it. |
+| `lightning_enabled` | 1 | Lightning strikes light the clouds from inside. |
+| `lightning_intensity_scale` | 20 | Their intensity. |
+| `lightning_radius` | 0 | Their reach; 0 for one and a half clouds. |
+| `lightning_core_size` | 0.45 | The even middle of the light, of its reach. |
+| `lightning_core_emission` | 2 | The strike's own glow. |
+| `lightning_core_glow_size` | 0.04 | Its size, of the reach. |
+| `lightning_frequency_scale` | 1 | Strikes in the time of one. |
+| `lightning_duration_scale` | 1 | Their length, scaled. |
+| `lightning_burst_chance` | 0.35 | How often one brings more. |
+| `lightning_min_distance` | 400 | The nearest a strike comes. |
+| `lightning_max_distance` | 6000 | And the farthest of the near ones. |
+| `lightning_far_chance` | 0.25 | How often one is a far one. |
+| `lightning_far_distance` | 0 | Its farthest; 0 for the longest march. |
+| `lightning_view_bias` | 0.75 | The part of them in view. |
+| `lightning_candidates` | 12 | The places tried, of which the cloudiest is taken. |
+| `lightning_min_density` | 0.3 | The least cloud a near one needs. |
+| `lightning_shadow` | 2 | The clouds between a strike and a point: 0 none, 1 guessed, 2 sampled. |
+| `lightning_shadow_density` | 0.25 | Their density's scale. |
+| `lightning_haze_scale` | 4 | The strikes' light on the haze. |
+| `lightning_phase_g` | 0.2 | Its asymmetry. |
+| `lightning_flicker` | 0.5 | How much a strike flickers. |
+| `lightning_pulse_jitter` | 0.1 | How far its pulses lie apart, of the reach. |
+| `lightning_haze_flash` | 0.025 | How much a strike lifts the whole haze. |
+| `lightning_lights_ships` | 2 | The strikes light ships: 0 not, 1 where the nebula has a light, 2 everywhere. |
+| `lightning_ship_intensity` | 1.5 | How strongly. |
+| `lightning_ship_distance` | 0 | How far; 0 for three reaches. |
+| `shell_width` | 0.35 | The outer shell's width, of the radius. |
+| `shell_noise` | 0.12 | How far its radius is displaced. |
+| `shell_noise_scale` | 0.5 | The displacement's size, of the radius. |
+| `shell_cloud_falloff` | 1.25 | How much sparser its clouds are. |
+| `halo_extent` | 0.25 | The halo's width past the surface. |
+| `halo_density` | 0.12 | Its density at the surface. |
+| `exterior_shell_density` | 0.3 | The shell's density from far outside. |
+| `far_cloud_softening` | 2 | How much softer far clouds are. |
+| `far_detail_fade` | 0.6 | How much of their detail goes. |
+| `star_glow_weight` | 2 | How much of the scene a star's glow is at its centre. |
+| `key_light_dir` | 0.3, 0.8, 0.5 | The fixed key's direction in the zone's frame. |
+| `key_light_colour` | 0, 0, 0 | The fixed key's colour; black takes the clouds' first colour. |
+| `lightning_colour` | 0, 0, 0 | The strikes' colour; black takes the nebula's. |

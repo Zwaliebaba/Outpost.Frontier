@@ -16,3 +16,6 @@ pub mod fields;
 pub mod gate_tunnel;
 pub mod nebula;
 pub mod planet_ring;
+pub mod replaced;
+#[cfg(feature = "volumetric-nebula")]
+pub mod volume;

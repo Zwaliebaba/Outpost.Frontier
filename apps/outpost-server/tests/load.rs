@@ -1,0 +1,974 @@
+//! P6.2: the server under load. Many scripted pilots on one server, over
+//! QUIC on 127.0.0.1: each makes an account and a character and launches
+//! from the one start base; then they fight in pairs, talk, use a trade
+//! lane, dock and launch again, lose their connection without a goodbye and
+//! come back, and leave and log in again.
+//!
+//! Without the environment below it is a short run with few pilots. A load
+//! run sets:
+//! - `OUTPOST_LOAD_PILOTS`, `OUTPOST_LOAD_SECONDS` (after the last pilot's
+//!   launch), `OUTPOST_LOAD_SEED`;
+//! - `OUTPOST_LOAD_DIR`: the folder of the output, which it keeps;
+//! - `OUTPOST_SERVER_EXE`: the server to measure (a release build);
+//! - `OUTPOST_LOAD_SPARE`: slots left free for real clients;
+//! - `OUTPOST_LOAD_SLOW`: the bytes a second of the last pilots' lines, a
+//!   list with commas; these pilots fly and talk.
+//!
+//! It prints the run's figures and writes them to `summary.txt`. It also
+//! writes `server.json` once the server runs (its address, fingerprint
+//! and both process ids), the server's own `server_load.jsonl`
+//! (`neuron_server::load`), `pilots.jsonl` (a line a second) and
+//! `server.log`. A file `stop` in the folder ends the run early.
+//!
+//! It fails when the server ends or logs an error, when one of its own
+//! pilots loses the server without having asked for it or waits too long
+//! for an answer, and when a save can't be read afterwards.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a scripted flight"
+)]
+
+mod support;
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use game_sim::protocol::ToClient;
+use game_sim::protocol::common::{CommonMessage, FireWeapon, GoTradeLane, StopTradeLane};
+use game_sim::protocol::to_client::ServerMessage;
+use game_sim::protocol::to_server::{EnterBase, LaunchComplete, MunCollision, RequestEvent};
+use neuron_client::net::{ConnectConfig, QuicClient, SERVER_CONNECTION};
+use neuron_core::id::create_id;
+use neuron_core::net::pin::ServerTrust;
+use neuron_core::net::transport::{DisconnectReason, Transport, TransportEvent};
+use neuron_core::rng::CrtRand;
+use support::{
+    Pilot, Relay, START_BASE, STEP_WAIT, data_root, dock_point, fresh_dir, start_server, step,
+    toml_string, update_ship,
+};
+
+/// A pilot's own pace.
+const TICK: Duration = Duration::from_millis(50);
+/// The speed of a ship on its circle.
+const SPEED: f32 = 80.0;
+/// The chat id of the players around.
+const LOCAL: u32 = 0x0001_0002;
+
+/// `DOCK_HOST_RESPONSE`: the ring is busy, or the way is free.
+const DOCK_WAIT: u8 = 3;
+const DOCK_PROCEED: u8 = 4;
+/// How long a ship may wait for its turn at the ring.
+const DOCK_TURN: Duration = Duration::from_secs(600);
+
+/// The run's settings from the environment.
+struct Settings {
+    pilots: usize,
+    seconds: u64,
+    seed: u32,
+    spare: usize,
+    slow: Vec<u32>,
+    folder: Option<PathBuf>,
+}
+
+impl Settings {
+    fn read() -> Self {
+        let number = |name: &str, default: u32| match std::env::var(name) {
+            Ok(text) => text.parse().unwrap_or_else(|_| panic!("{name}: {text:?}")),
+            Err(_) => default,
+        };
+        Self {
+            pilots: number("OUTPOST_LOAD_PILOTS", 8) as usize,
+            seconds: u64::from(number("OUTPOST_LOAD_SECONDS", 40)),
+            seed: number("OUTPOST_LOAD_SEED", 1),
+            spare: number("OUTPOST_LOAD_SPARE", 0) as usize,
+            slow: std::env::var("OUTPOST_LOAD_SLOW").map_or(Vec::new(), |list| {
+                let rate = |text: &str| text.parse().expect("OUTPOST_LOAD_SLOW");
+                list.split(',').map(rate).collect()
+            }),
+            folder: std::env::var_os("OUTPOST_LOAD_DIR").map(PathBuf::from),
+        }
+    }
+}
+
+/// What a pilot does once it flies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// Fights the next pilot (or the one before), to the end and again.
+    Fight,
+    /// Flies and talks.
+    Talk,
+    /// Docks and launches again.
+    Dock,
+    /// Uses a trade lane.
+    Lane,
+    /// Loses its connection without a goodbye and comes back.
+    Drop,
+    /// Leaves and logs in again.
+    Leave,
+}
+
+/// Of eight pilots four fight.
+const PARTS: [Part; 8] = [
+    Part::Fight,
+    Part::Fight,
+    Part::Dock,
+    Part::Talk,
+    Part::Lane,
+    Part::Drop,
+    Part::Fight,
+    Part::Fight,
+];
+
+fn part_of(index: usize) -> Part {
+    match PARTS[index % 8] {
+        // Every other pilot that would lose its line leaves instead.
+        Part::Drop if index % 16 >= 8 => Part::Leave,
+        part => part,
+    }
+}
+
+/// What the pilots did, for a line a second.
+#[derive(Default)]
+struct Tally {
+    flying: AtomicU32,
+    docked: AtomicU32,
+    away: AtomicU32,
+    failed: AtomicU32,
+    updates: AtomicU64,
+    shots: AtomicU64,
+    lines: AtomicU64,
+    kills: AtomicU32,
+    docks: AtomicU32,
+    lanes: AtomicU32,
+    drops: AtomicU32,
+    leaves: AtomicU32,
+}
+
+/// What all pilots share.
+struct Shared {
+    address: SocketAddr,
+    fingerprint: String,
+    seed: u32,
+    start: Instant,
+    stop: AtomicBool,
+    /// One pilot at a time makes its account and launches, so that the
+    /// ramp is the server's and not the runner's.
+    gate: Mutex<()>,
+    /// Each pilot's ship, 0 for none, and where it is.
+    ships: Mutex<Vec<(u32, [f32; 3])>>,
+    /// Where a ship docks at each ring, once one asked.
+    doors: Mutex<Vec<(u32, [f32; 3])>>,
+    root: PathBuf,
+    tally: Tally,
+    /// How long each launch took, from the request to the launch.
+    launches: Mutex<Vec<f64>>,
+    /// How long each dock waited for its turn.
+    turns: Mutex<Vec<f64>>,
+    /// The slow lines: the slot and the bytes a second.
+    slow: Mutex<Vec<(u32, u32)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn time(&self) -> f32 {
+        self.start.elapsed().as_secs_f32()
+    }
+
+    fn door(&self, ring: u32) -> [f32; 3] {
+        let mut doors = lock(&self.doors);
+        if let Some((_, at)) = doors.iter().find(|(r, _)| *r == ring) {
+            return *at;
+        }
+        let at = dock_point(&self.root, b"he01", ring);
+        doors.push((ring, at));
+        at
+    }
+}
+
+/// How a stretch of flight ended.
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Time,
+    Stop,
+    Destroyed,
+}
+
+/// One pilot of the run.
+struct Flyer<'a> {
+    shared: &'a Shared,
+    index: usize,
+    part: Part,
+    rand: CrtRand,
+    pilot: Pilot,
+    line: Option<Relay>,
+    /// Its circle's centre, and the place it is at.
+    centre: [f32; 3],
+    at: [f32; 3],
+    /// What the others reckon with: the last update's place, speed and time.
+    told: ([f32; 3], [f32; 3], f32),
+    next_shot: f32,
+    next_line: f32,
+}
+
+fn account(index: usize) -> String {
+    format!("{index:08x}-4b5a6978-8796a5b4-c3d2e1f0")
+}
+
+fn pilot_name(index: usize) -> String {
+    format!("Load{index:03}")
+}
+
+fn far(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let [x, y, z] = std::array::from_fn(|i| a[i] - b[i]);
+    (x * x + y * y + z * z).sqrt()
+}
+
+impl<'a> Flyer<'a> {
+    /// A new account's pilot, launched.
+    fn join(shared: &'a Shared, index: usize, slow: u32) -> Self {
+        let part = if slow > 0 { Part::Talk } else { part_of(index) };
+        // A line of its own for a pilot that loses it or has a slow one.
+        let line = (part == Part::Drop || slow > 0).then(|| Relay::to(shared.address));
+        if let Some(line) = line.as_ref().filter(|_| slow > 0) {
+            line.narrow(slow);
+        }
+        let mut pilot = log_in(shared, index, line.as_ref());
+        assert!(pilot.characters().is_empty(), "a new account");
+        pilot.create_character();
+        let record = pilot.character.clone().expect("the new character");
+        pilot.select(record);
+        pilot.send(EnterBase {
+            value: create_id(START_BASE),
+        });
+        let seed = shared.seed.wrapping_mul(1000).wrapping_add(index as u32);
+        let mut flyer = Self {
+            shared,
+            index,
+            part,
+            rand: CrtRand::with_seed(seed),
+            pilot,
+            line,
+            centre: [0.0; 3],
+            at: [0.0; 3],
+            told: ([0.0; 3], [0.0; 3], -100.0),
+            next_shot: 0.0,
+            next_line: 0.0,
+        };
+        flyer.launch(true);
+        if slow > 0 {
+            lock(&shared.slow).push((flyer.pilot.id, slow));
+        }
+        flyer
+    }
+
+    fn random(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.rand.rand() as f32 / 32767.0
+    }
+
+    /// Into space, from the base when it is in one, and away from the ring.
+    fn launch(&mut self, from_base: bool) {
+        let asked = Instant::now();
+        if from_base {
+            self.pilot.launch(create_id(START_BASE));
+        } else {
+            self.pilot.enter_space();
+        }
+        lock(&self.shared.launches).push(asked.elapsed().as_secs_f64());
+        let ship = self.pilot.ship;
+        if from_base {
+            // The end of the launch, which ends the ship's protection.
+            self.pilot.send(LaunchComplete {
+                field_00: create_id(START_BASE),
+                field_04: ship,
+            });
+        }
+        self.at = self.pilot.position;
+        // Pairs share a circle; eight pilots are within sight of each
+        // other, the eights stand 2.5 km apart in rows of four, away from
+        // the planet below the ring, whose death zone begins 200 m off.
+        let (eight, pair) = (self.index / 8, (self.index % 8) / 2);
+        self.centre = [
+            -37000.0 + 2500.0 * (eight % 4) as f32 + 700.0 * (pair % 2) as f32,
+            1500.0 + 300.0 * (pair / 2) as f32,
+            -27000.0 + 2500.0 * (eight / 4) as f32,
+        ];
+        self.told = (self.at, [0.0; 3], -100.0);
+        self.shared.tally.flying.fetch_add(1, Ordering::Relaxed);
+        self.show(ship);
+    }
+
+    fn show(&self, ship: u32) {
+        lock(&self.shared.ships)[self.index] = (ship, self.at);
+    }
+
+    /// No longer in space.
+    fn gone(&self) {
+        self.show(0);
+        self.shared.tally.flying.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Takes in what arrived; true when its own ship was destroyed.
+    fn listen(&mut self) -> bool {
+        self.pilot.take_in();
+        let ship = self.pilot.ship;
+        let (mut updates, mut destroyed) = (0, false);
+        for m in self.pilot.seen.drain(..) {
+            match m {
+                ToClient::Common(CommonMessage::UpdateObject(_)) => updates += 1,
+                ToClient::Server(ServerMessage::DamageObject(d)) => {
+                    destroyed |= d.object_id == ship && d.damage.destroyed != 0;
+                }
+                _ => {}
+            }
+        }
+        let tally = &self.shared.tally;
+        tally.updates.fetch_add(updates, Ordering::Relaxed);
+        destroyed
+    }
+
+    /// Moves for `dt` and tells the server when the others' reckoning is
+    /// 2 m off or 5 s old, as the client does.
+    fn fly(&mut self, dt: f32, to: Option<[f32; 3]>) {
+        let time = self.shared.time();
+        let goal = to.unwrap_or_else(|| {
+            // The two of a pair are opposite each other on the circle.
+            let radius = if self.part == Part::Fight {
+                200.0
+            } else {
+                400.0
+            };
+            let turn = time * SPEED / radius + (self.index % 2) as f32 * std::f32::consts::PI;
+            let [x, y, z] = self.centre;
+            [x + radius * turn.cos(), y, z + radius * turn.sin()]
+        });
+        let left = far(self.at, goal);
+        // Cruise while it is far away.
+        let reach = if left > 300.0 { 300.0 } else { 2.0 * SPEED } * dt;
+        let part = if left > reach { reach / left } else { 1.0 };
+        let before = self.at;
+        self.at = std::array::from_fn(|i| before[i] + (goal[i] - before[i]) * part);
+        let speed = std::array::from_fn(|i| (self.at[i] - before[i]) / dt);
+        let (place, told, since) = self.told;
+        let reckoned = std::array::from_fn(|i| place[i] + told[i] * (time - since));
+        if far(reckoned, self.at) > 2.0 || time - since > 5.0 {
+            update_ship(&mut self.pilot, self.at, time);
+            self.told = (self.at, speed, time);
+            self.show(self.pilot.ship);
+        }
+    }
+
+    /// The other one of the pair, when it is in space and near.
+    fn rival(&self) -> Option<(u32, [f32; 3])> {
+        let (ship, at) = *lock(&self.shared.ships).get(self.index ^ 1)?;
+        (ship != 0 && far(at, self.at) < 800.0).then_some((ship, at))
+    }
+
+    /// Two shots a second, and a hit reported for one in six: a ship lasts
+    /// about a minute.
+    fn shoot(&mut self) {
+        let time = self.shared.time();
+        if self.part != Part::Fight || time < self.next_shot {
+            return;
+        }
+        let Some((rival, at)) = self.rival() else {
+            return;
+        };
+        self.next_shot = time + 0.5;
+        let ship = self.pilot.ship;
+        let hardpoints = self.pilot.equipped.clone();
+        self.pilot.send_common(FireWeapon {
+            object_id: ship,
+            target: FireWeapon::target_from(at),
+            hardpoints,
+        });
+        self.shared.tally.shots.fetch_add(1, Ordering::Relaxed);
+        if self.rand.rand() % 6 == 0 {
+            self.pilot.send(MunCollision {
+                field_00: create_id(b"li_gun01_mark01_ammo"),
+                field_04: ship,
+                object_id: rival,
+                field_0c: 1,
+                hit_position: at,
+            });
+        }
+    }
+
+    fn talk(&mut self) {
+        let time = self.shared.time();
+        if time < self.next_line {
+            return;
+        }
+        if self.next_line > 0.0 {
+            let text = format!("{} at {time:.0}", self.pilot.name);
+            self.pilot.say(LOCAL, &text);
+            self.shared.tally.lines.fetch_add(1, Ordering::Relaxed);
+        }
+        let often = if self.part == Part::Talk { 5.0 } else { 40.0 };
+        self.next_line = time + self.random(often, 2.0 * often);
+    }
+
+    /// Flies its part's circle for `seconds`.
+    fn stay(&mut self, seconds: f32) -> End {
+        let until = self.shared.time() + seconds;
+        loop {
+            if self.shared.stop.load(Ordering::Relaxed) {
+                return End::Stop;
+            }
+            if self.shared.time() >= until {
+                return End::Time;
+            }
+            if self.listen() {
+                return End::Destroyed;
+            }
+            self.fly(TICK.as_secs_f32(), None);
+            self.shoot();
+            self.talk();
+            std::thread::sleep(TICK);
+        }
+    }
+
+    /// Its ship is gone: the character again, and out of the start base.
+    fn revive(&mut self) {
+        self.shared.tally.kills.fetch_add(1, Ordering::Relaxed);
+        self.gone();
+        let record = self.pilot.character.clone().expect("a character");
+        self.pilot.select(record);
+        self.pilot.send(EnterBase {
+            value: create_id(START_BASE),
+        });
+        self.launch(true);
+    }
+
+    /// Docks at the ring it came from, stays a while and launches again. The
+    /// ring takes one ship at a time: a ship it can't take yet waits outside
+    /// for its turn.
+    fn dock(&mut self) {
+        let (ship, ring) = (self.pilot.ship, self.pilot.ring);
+        let door = self.shared.door(ring);
+        let outside = [door[0], door[1] + 1000.0, door[2] + 1000.0];
+        while far(self.at, outside) > 500.0 {
+            if self.listen() {
+                return self.revive();
+            }
+            self.fly(TICK.as_secs_f32(), Some(outside));
+            std::thread::sleep(TICK);
+        }
+        self.pilot.send(RequestEvent {
+            event_type: 0,
+            arg1: ship,
+            arg2: ring,
+            arg3: 0,
+            field_10: 1,
+        });
+        let asked = Instant::now();
+        let mut granted = None;
+        loop {
+            self.pilot.take_in();
+            let (mut landed, mut destroyed) = (false, false);
+            for m in self.pilot.seen.drain(..) {
+                match m {
+                    ToClient::Server(ServerMessage::Land(l)) => landed |= l.field_00 == ship,
+                    ToClient::Server(ServerMessage::RequestReturned(r))
+                        if r.object_id == ship && r.request_type == 0 =>
+                    {
+                        match r.response {
+                            DOCK_WAIT => {}
+                            DOCK_PROCEED => granted = Some(Instant::now()),
+                            no => panic!("the ring's answer to a dock: {no}"),
+                        }
+                    }
+                    ToClient::Server(ServerMessage::DamageObject(d)) => {
+                        destroyed |= d.object_id == ship && d.damage.destroyed != 0;
+                    }
+                    _ => {}
+                }
+            }
+            if landed {
+                break;
+            }
+            if destroyed {
+                return self.revive();
+            }
+            match granted {
+                Some(at) => assert!(at.elapsed() < STEP_WAIT, "no landing at an open door"),
+                None if self.shared.stop.load(Ordering::Relaxed) => return,
+                None => assert!(asked.elapsed() < DOCK_TURN, "no turn at the ring"),
+            }
+            let to = if granted.is_some() { door } else { outside };
+            self.fly(TICK.as_secs_f32(), Some(to));
+            std::thread::sleep(TICK);
+        }
+        let waited = granted.map_or(0.0, |at| (at - asked).as_secs_f64());
+        lock(&self.shared.turns).push(waited);
+        self.gone();
+        self.shared.tally.docks.fetch_add(1, Ordering::Relaxed);
+        self.shared.tally.docked.fetch_add(1, Ordering::Relaxed);
+        self.pilot.send(EnterBase {
+            value: create_id(START_BASE),
+        });
+        self.wait(5.0);
+        self.shared.tally.docked.fetch_sub(1, Ordering::Relaxed);
+        self.launch(true);
+    }
+
+    /// Connected, but not in space.
+    fn wait(&mut self, seconds: f32) {
+        let until = self.shared.time() + seconds;
+        while self.shared.time() < until {
+            self.listen();
+            std::thread::sleep(TICK);
+        }
+    }
+
+    /// Into a lane and out of it again.
+    fn lane(&mut self) {
+        let ship = self.pilot.ship;
+        let ring = |n: u32| create_id(format!("he01_Trade_Lane_Ring_{n}").as_bytes());
+        self.pilot.send_common(GoTradeLane {
+            object_id: ship,
+            tradelane_ring1: ring(147),
+            tradelane_ring2: ring(148),
+            field_0c: 0,
+        });
+        let _ = self.stay(3.0);
+        self.pilot.send_common(StopTradeLane {
+            ship_id: ship,
+            tradelane_ring1: ring(147),
+            tradelane_ring2: ring(148),
+        });
+        self.shared.tally.lanes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Off the server, by a lost line or a goodbye, and back after a while
+    /// where it was.
+    fn away(&mut self) {
+        let tally = &self.shared.tally;
+        self.gone();
+        tally.away.fetch_add(1, Ordering::Relaxed);
+        let line = if self.part == Part::Drop {
+            tally.drops.fetch_add(1, Ordering::Relaxed);
+            self.line.take().expect("its own line").cut();
+            // The server notices after 15 s without an answer.
+            std::thread::sleep(Duration::from_secs(20));
+            Some(Relay::to(self.shared.address))
+        } else {
+            tally.leaves.fetch_add(1, Ordering::Relaxed);
+            leave(&mut self.pilot);
+            std::thread::sleep(Duration::from_secs(3));
+            None
+        };
+        let mut pilot = log_in(self.shared, self.index, line.as_ref());
+        let characters = pilot.characters();
+        assert_eq!(characters.len(), 1, "its character");
+        pilot.select(characters[0].clone());
+        let ring = self.pilot.ring;
+        (self.pilot, self.line) = (pilot, line);
+        tally.away.fetch_sub(1, Ordering::Relaxed);
+        self.launch(false);
+        self.pilot.ring = ring;
+    }
+
+    fn run(&mut self) {
+        loop {
+            let seconds = self.random(10.0, 30.0);
+            match self.stay(seconds) {
+                End::Stop => return,
+                End::Destroyed => self.revive(),
+                End::Time => match self.part {
+                    Part::Fight | Part::Talk => {}
+                    Part::Dock => self.dock(),
+                    Part::Lane => self.lane(),
+                    Part::Drop | Part::Leave => self.away(),
+                },
+            }
+        }
+    }
+}
+
+fn log_in(shared: &Shared, index: usize, line: Option<&Relay>) -> Pilot {
+    let to = line.map_or(shared.address, |l| l.address);
+    Pilot::log_in(
+        to,
+        &shared.fingerprint,
+        &account(index),
+        &pilot_name(index),
+        0,
+    )
+}
+
+/// A goodbye.
+fn leave(pilot: &mut Pilot) {
+    let _ = pilot
+        .client
+        .disconnect(SERVER_CONNECTION, DisconnectReason::Closed);
+}
+
+/// A client more than the server takes is refused, and told so.
+fn one_too_many(shared: &Shared) {
+    let mut client: support::Client = QuicClient::connect(ConnectConfig::new(
+        vec![shared.address],
+        game_sim::protocol::GAME_BUILD,
+        account(9999).as_str(),
+        "",
+        ServerTrust::FirstUse,
+    ))
+    .expect("the client starts");
+    let deadline = Instant::now() + STEP_WAIT;
+    loop {
+        match client.poll() {
+            Some(TransportEvent::Disconnected { reason, .. }) => {
+                assert!(
+                    matches!(reason, DisconnectReason::Rejected(_)),
+                    "refused for {reason:?}"
+                );
+                return;
+            }
+            Some(TransportEvent::Connected(_)) => panic!("a client more than the slots"),
+            _ => {}
+        }
+        assert!(Instant::now() < deadline, "no answer to one too many");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The pilots' line of one second.
+fn pilots_line(shared: &Shared, joined: usize, updates: u64, seen: &mut u64) -> String {
+    let t = &shared.tally;
+    let n = |c: &AtomicU32| c.load(Ordering::Relaxed);
+    let new = updates - std::mem::replace(seen, updates);
+    let mut line = format!(
+        "{{\"rec\":\"pilots\",\"t\":{:.1},\"joined\":{joined},\"flying\":{},\"docked\":{},\"away\":{},\"failed\":{}",
+        shared.time(),
+        n(&t.flying),
+        n(&t.docked),
+        n(&t.away),
+        n(&t.failed)
+    );
+    let _ = write!(
+        line,
+        ",\"updates\":{new},\"shots\":{},\"lines\":{},\"kills\":{},\"docks\":{},\"lanes\":{},\"drops\":{},\"leaves\":{}}}",
+        t.shots.load(Ordering::Relaxed),
+        t.lines.load(Ordering::Relaxed),
+        n(&t.kills),
+        n(&t.docks),
+        n(&t.lanes),
+        n(&t.drops),
+        n(&t.leaves)
+    );
+    line
+}
+
+/// The lines of the server's error log.
+fn errors_in(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("server_errors.log")).unwrap_or_default();
+    let lines = text.lines().filter(|l| !l.trim().is_empty());
+    lines.map(str::to_owned).collect()
+}
+
+/// Every pilot's save is there and holds its name and its money.
+fn saves_can_be_read(user: &Path, pilots: usize) {
+    let mut names = Vec::new();
+    for account in std::fs::read_dir(user.join("Accts/MultiPlayer")).expect("the accounts") {
+        let account = account.expect("an account").path();
+        if !account.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&account).expect("an account") {
+            let file = file.expect("a file").path();
+            if file.extension().is_none_or(|e| e != "fl") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("the save");
+            let value = |key: &str| {
+                let lines = text.lines().filter_map(|l| l.split_once(" = "));
+                lines
+                    .clone()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_owned())
+            };
+            assert!(value("money").is_some(), "{}: no money", file.display());
+            assert!(
+                value("pos").is_some() || value("base").is_some(),
+                "{}: no place",
+                file.display()
+            );
+            names.extend(value("name"));
+        }
+    }
+    for index in 0..pilots {
+        let hex: String = pilot_name(index)
+            .encode_utf16()
+            .map(|c| format!("{c:04x}"))
+            .collect();
+        assert!(names.contains(&hex), "no save of {}", pilot_name(index));
+    }
+}
+
+/// The number `key` of a line of the server's load record.
+fn figure(line: &str, key: &str) -> f64 {
+    let rest = line.split_once(&format!("\"{key}\":"));
+    let rest = rest.unwrap_or_else(|| panic!("{key} in {line}")).1;
+    let end = rest.find([',', '}', ']']).unwrap_or(rest.len());
+    rest[..end].parse().expect("a number")
+}
+
+/// The clients a line of the record lists as behind: slot, queued bytes and
+/// seconds.
+fn behind(line: &str) -> Vec<(u32, f64, f64)> {
+    let list = line.split_once("\"behind\":[").expect("behind").1;
+    let list = list.split_once("],\"").expect("its end").0;
+    list.split("],[")
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let entry = entry.trim_matches(['[', ']']);
+            let mut parts = entry
+                .split(',')
+                .map(|n| n.parse::<f64>().expect("a number"));
+            let mut next = || parts.next().expect("three numbers");
+            (next() as u32, next(), next())
+        })
+        .collect()
+}
+
+/// The run in a few lines: the frames from `from`, the record's first line
+/// with all pilots in space, to `to`, and the queues of the whole run.
+fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String {
+    let lines: Vec<&str> = record.lines().take(to).collect();
+    let steady = lines.get(from..).unwrap_or_default();
+    let sum = |key: &str| steady.iter().map(|l| figure(l, key)).sum::<f64>();
+    let most = |lines: &[&str], key: &str| {
+        let figures = lines.iter().map(|l| figure(l, key));
+        figures.fold(0.0, f64::max)
+    };
+    let frames = sum("frames").max(1.0);
+    let work: f64 = steady
+        .iter()
+        .map(|l| figure(l, "mean") * figure(l, "frames"))
+        .sum();
+    let mut p99: Vec<f64> = steady.iter().map(|l| figure(l, "p99")).collect();
+    p99.sort_by(f64::total_cmp);
+    let clients = most(&lines, "clients");
+    let sent = sum("sent") / (steady.len().max(1) as f64) / 1000.0;
+    let mut out = format!(
+        "{clients} clients, {} s: a frame's work {:.1} ms in the mean, {:.1} ms for 99 % of a \
+         second's (median), {:.0} ms at worst; {:.1} % late (over 33 ms); at worst {:.0} ms while \
+         they joined; {sent:.0} KB/s sent, {:.1} a client\n",
+        steady.len(),
+        work / frames,
+        p99.get(p99.len() / 2).copied().unwrap_or(0.0),
+        most(steady, "worst"),
+        100.0 * sum("late") / frames,
+        most(&lines[..from.min(lines.len())], "worst"),
+        sent / clients.max(1.0),
+    );
+    // Who has waited: the slow lines each, then the worst of the others,
+    // among them the lines cut without a goodbye until the server drops
+    // them.
+    let rows: Vec<(u32, f64, f64)> = lines.iter().flat_map(|l| behind(l)).collect();
+    let worst = |of: &dyn Fn(u32) -> bool| {
+        let rows = rows.iter().filter(|(slot, ..)| of(*slot));
+        rows.fold((0, 0.0_f64, 0.0_f64), |(n, bytes, time), row| {
+            (n + 1, bytes.max(row.1), time.max(row.2))
+        })
+    };
+    for &(slot, rate) in slow {
+        let (seconds, bytes, time) = worst(&|s| s == slot);
+        let _ = writeln!(
+            out,
+            "a line of {rate} bytes a second: behind by more than 1 s in {seconds} of {} s, at \
+             worst {time:.1} s and {:.0} KB",
+            lines.len(),
+            bytes / 1000.0
+        );
+    }
+    let (seconds, bytes, time) = worst(&|s| slow.iter().all(|(slot, _)| *slot != s));
+    let _ = writeln!(
+        out,
+        "the other lines: {seconds} client seconds behind by more than 1 s, at worst {time:.1} s \
+         and {:.0} KB",
+        bytes / 1000.0
+    );
+    out
+}
+
+#[test]
+fn the_summary_reads_the_record() {
+    let line = |mean: f64, behind: &str| {
+        format!(
+            "{{\"rec\":\"load\",\"t\":1.0,\"frames\":10,\"late\":1,\"mean\":{mean},\"p99\":40.0,\
+             \"worst\":50.0,\"clients\":4,\"waited\":2.0,\"behind\":[{behind}],\
+             \"saturation\":0.0,\"sent\":8000}}\n"
+        )
+    };
+    let record = [
+        line(99.0, ""),
+        line(10.0, "[2,4000,2.3]"),
+        line(20.0, "[2,9000,3.5],[4,500,1.2]"),
+    ];
+    assert_eq!(
+        summary(&record.concat(), 1, 3, &[(2, 1500)]),
+        "4 clients, 2 s: a frame's work 15.0 ms in the mean, 40.0 ms for 99 % of a second's \
+         (median), 50 ms at worst; 10.0 % late (over 33 ms); at worst 50 ms while they joined; 8 \
+         KB/s sent, 2.0 a client\na line of 1500 bytes a second: behind by more than 1 s in 2 of \
+         3 s, at worst 3.5 s and 9 KB\nthe other lines: 1 client seconds behind by more than 1 s, \
+         at worst 1.2 s and 0 KB\n"
+    );
+}
+
+#[test]
+fn the_server_carries_its_pilots() {
+    let Some(root) = data_root("the load run") else {
+        return;
+    };
+    let settings = Settings::read();
+    let slots = settings.pilots + settings.spare;
+    assert!((1..=128).contains(&slots), "{slots} slots");
+    let folder = settings.folder.clone();
+    let dir = folder.unwrap_or_else(|| fresh_dir("load"));
+    std::fs::create_dir_all(&dir).expect("the output's folder");
+    let user = dir.join("user");
+    let _ = std::fs::remove_dir_all(&user);
+
+    step("the server starts");
+    let options = format!(
+        "max_players = {slots}\nallow_pvp = true\n[log]\nload = {}\nerror_log = {}\n",
+        toml_string(&dir.join("server_load.jsonl")),
+        toml_string(&dir.join("server_errors.log")),
+    );
+    let mut server = start_server(&dir, &options);
+    let (address, fingerprint) = server.ready();
+    // The data's own errors, which every start reports.
+    let known = errors_in(&dir).len();
+    let ready = format!(
+        "{{\"address\":\"{address}\",\"fingerprint\":\"{fingerprint}\",\"server\":{},\"driver\":{}}}\n",
+        server.child.id(),
+        std::process::id()
+    );
+    // Under another name first: a reader never sees half of it.
+    std::fs::write(dir.join("server.json.new"), ready).expect("server.json");
+    std::fs::rename(dir.join("server.json.new"), dir.join("server.json")).expect("server.json");
+
+    let shared = Arc::new(Shared {
+        address,
+        fingerprint,
+        seed: settings.seed,
+        start: Instant::now(),
+        stop: AtomicBool::new(false),
+        gate: Mutex::new(()),
+        ships: Mutex::new(vec![(0, [0.0; 3]); settings.pilots]),
+        doors: Mutex::new(Vec::new()),
+        root,
+        tally: Tally::default(),
+        launches: Mutex::new(Vec::new()),
+        turns: Mutex::new(Vec::new()),
+        slow: Mutex::new(Vec::new()),
+    });
+    step("the pilots join and fly");
+    let joined = Arc::new(AtomicU32::new(0));
+    let threads: Vec<_> = (0..settings.pilots)
+        .map(|index| {
+            let (shared, joined) = (Arc::clone(&shared), Arc::clone(&joined));
+            let last = settings.pilots - 1 - index;
+            let slow = settings.slow.get(last).copied().unwrap_or(0);
+            std::thread::spawn(move || {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut flyer = {
+                        let _turn = lock(&shared.gate);
+                        if shared.stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        Flyer::join(&shared, index, slow)
+                    };
+                    joined.fetch_add(1, Ordering::Relaxed);
+                    flyer.run();
+                    leave(&mut flyer.pilot);
+                }));
+                if done.is_err() {
+                    shared.tally.failed.fetch_add(1, Ordering::Relaxed);
+                }
+                done.is_ok()
+            })
+        })
+        .collect();
+
+    let mut record = std::fs::File::create(dir.join("pilots.jsonl")).expect("pilots.jsonl");
+    let (mut full, mut seen, mut ended) = (None, 0, None);
+    let recorded = || std::fs::read_to_string(dir.join("server_load.jsonl")).expect("the record");
+    let (mut steady, mut ramp) = (0, 0.0);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let there = joined.load(Ordering::Relaxed) as usize;
+        let updates = shared.tally.updates.load(Ordering::Relaxed);
+        let line = pilots_line(&shared, there, updates, &mut seen);
+        writeln!(record, "{line}").expect("pilots.jsonl");
+        let failed = shared.tally.failed.load(Ordering::Relaxed);
+        if there + failed as usize >= settings.pilots && full.is_none() {
+            println!("the last pilot launched after {:.1} s", shared.time());
+            full = Some(Instant::now());
+            steady = recorded().lines().count();
+            ramp = shared.time();
+            if settings.spare == 0 && failed == 0 && shared.tally.away.load(Ordering::Relaxed) == 0
+            {
+                one_too_many(&shared);
+            }
+        }
+        if let Some(status) = server.child.try_wait().expect("the server's state") {
+            ended = Some(status);
+            break;
+        }
+        let long = full.is_some_and(|f| f.elapsed() >= Duration::from_secs(settings.seconds));
+        if long || dir.join("stop").exists() {
+            break;
+        }
+    }
+    println!("{}", pilots_line(&shared, 0, 0, &mut 0));
+    let record = recorded();
+    let cores = std::thread::available_parallelism().map_or(0, usize::from);
+    let text = format!(
+        "{cores} cores, shared by the server and the pilots; the last pilot launched after \
+         {ramp:.0} s\n{}",
+        summary(&record, steady, record.lines().count(), &lock(&shared.slow))
+    );
+    print!("{text}");
+    std::fs::write(dir.join("summary.txt"), text).expect("summary.txt");
+
+    step("the pilots leave and the server stops");
+    shared.stop.store(true, Ordering::Relaxed);
+    let good = threads
+        .into_iter()
+        .map(|t| t.join().unwrap_or(false))
+        .filter(|&good| good)
+        .count();
+    if ended.is_none() {
+        server.quit();
+    }
+    std::fs::write(dir.join("server.log"), server.log.join("\n")).expect("server.log");
+    for (what, times) in [
+        ("launches, from the request", &shared.launches),
+        ("docks, waiting for their turn", &shared.turns),
+    ] {
+        let mut times = lock(times).clone();
+        times.sort_by(f64::total_cmp);
+        if let (Some(worst), Some(middle)) = (times.last(), times.get(times.len() / 2)) {
+            let n = times.len();
+            println!("{n} {what}: {middle:.2} s in the middle, {worst:.2} s at worst");
+        }
+    }
+    assert!(ended.is_none(), "the server ended: {ended:?}");
+    assert_eq!(good, settings.pilots, "pilots that ended well");
+    let errors = errors_in(&dir).split_off(known);
+    assert!(errors.is_empty(), "the server's errors: {errors:#?}");
+    saves_can_be_read(&user, settings.pilots);
+    if settings.folder.is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

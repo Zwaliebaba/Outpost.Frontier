@@ -108,6 +108,8 @@ pub(super) struct HostShared {
     /// Slot `i` is client id `i + 1`; true while it is in use. A slot is
     /// freed when the server thread reports the connection's end.
     pub(super) slots: Mutex<[bool; MAX_CLIENTS]>,
+    /// Bytes of the frames QUIC took so far, of every connection.
+    pub(super) sent_bytes: AtomicU64,
 }
 
 impl HostShared {
@@ -349,6 +351,7 @@ async fn serve(incoming: Incoming, context: Context) {
         send,
         connection.clone(),
         Arc::clone(&link),
+        Arc::clone(&context.shared),
         Arc::clone(&local_reason),
         linger,
     ));
@@ -394,6 +397,7 @@ async fn write(
     mut send: SendStream,
     connection: quinn::Connection,
     link: Arc<Link>,
+    shared: Arc<HostShared>,
     local_reason: Arc<Mutex<Option<DisconnectReason>>>,
     linger: Duration,
 ) {
@@ -402,6 +406,9 @@ async fn write(
             Outbound::Frame(bytes) => {
                 let written = send.write_all(&bytes).await.is_ok();
                 link.taken(bytes.len() as u64);
+                shared
+                    .sent_bytes
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                 if !written {
                     return;
                 }
