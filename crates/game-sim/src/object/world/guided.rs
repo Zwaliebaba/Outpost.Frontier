@@ -380,13 +380,7 @@ impl World {
             if !ev.entered {
                 continue;
             }
-            let intruder = ObjHandle::from_key(ev.user_key);
-            let root = match self.objects.get(intruder).map(|o| &o.data) {
-                Some(KindData::EquipmentObject {
-                    owner: Some(owner), ..
-                }) => *owner,
-                _ => intruder,
-            };
+            let root = self.root_object(ObjHandle::from_key(ev.user_key));
             let id = self.objects.get(root).map_or(0, |o| o.simple.id);
             if let Some(KindData::Guided(g)) = self.objects.get_mut(missile).map(|o| &mut o.data) {
                 if id != 0 && id == g.projectile.owner_id && g.projectile.is_owner_safe() {

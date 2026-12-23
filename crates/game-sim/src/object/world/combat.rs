@@ -814,7 +814,8 @@ impl World {
         if o.is(class::BEAM) {
             return Some((h, SUBOBJ_ID_ROOT));
         }
-        // A physically attached item's body stands for its owner's item.
+        // A physically attached item's body stands for its owner's item,
+        // and a damage cap's for the part of the ship it sits on (PT137).
         let (owner, sub) = if let KindData::EquipmentObject {
             owner: Some(owner),
             equip,
@@ -822,8 +823,9 @@ impl World {
         {
             (owner, equip)
         } else {
-            let instance = o.part_to_inst(part_id);
-            (h, self.inst_to_sub_obj_id(h, instance))
+            let instance = o.part_to_inst(part_id).or(o.engine.instance);
+            let root = self.root_object(h);
+            (root, self.inst_to_sub_obj_id(root, instance))
         };
         if neuron_core::id::sub_object::is_shield_equip_id(sub) {
             return Some((owner, sub));
