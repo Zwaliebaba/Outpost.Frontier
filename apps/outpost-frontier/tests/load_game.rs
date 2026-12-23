@@ -204,6 +204,7 @@ fn a_saved_game_loads_as_the_cpp_client_loads_it() {
             link: &mut link,
             session: Some(&mut session),
             now: &mut now,
+            look: &mut |_| true,
         };
         if n == SELECT_FRAME + 1 {
             assert!(enter_gameflow_base(

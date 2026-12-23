@@ -38,7 +38,7 @@ use super::script_sequence::RoomSource;
 use neuron_core::diag::{self, DumpFlags};
 
 use crate::audio::SoundCalls;
-use crate::login::wait_for_server_response;
+use crate::login::wait_in_entry;
 use crate::oracle::room::RoomName;
 use crate::receiver::ClientLink;
 use crate::receiver::location::{LOCATION_CONTROLLER_CPP, LocationDb};
@@ -357,8 +357,7 @@ pub trait LocationHost {
 
 /// The controller's server over the client's link: the messages through
 /// `ClientLink::send`, the mirrors at `receiver.location`, and the waits
-/// through `login::wait_for_server_response` (the session's pump in single
-/// player).
+/// through `login::wait_in_entry` (the session's pump in single player).
 pub struct LinkServer<'a, T, S: ?Sized> {
     /// The link.
     pub link: &'a mut ClientLink<T>,
@@ -366,6 +365,8 @@ pub struct LinkServer<'a, T, S: ?Sized> {
     pub session: Option<&'a mut S>,
     /// The waits' clock in seconds.
     pub now: &'a mut dyn FnMut() -> f64,
+    /// Whether a remote server's wait goes on ([`wait_in_entry`]).
+    pub look: &'a mut dyn FnMut(f64) -> bool,
 }
 
 impl<T, S> LocationServer for LinkServer<'_, T, S>
@@ -385,8 +386,22 @@ where
     }
     fn wait(&mut self, done: &dyn Fn(&LocationDb) -> bool) -> bool {
         let session = self.session.as_deref_mut();
-        wait_for_server_response(self.link, session, |r| done(&r.location), self.now);
-        done(&self.link.receiver.location)
+        let done_yet = |r: &crate::receiver::ClientReceiver| done(&r.location);
+        wait_in_entry(
+            self.link,
+            session,
+            done_yet,
+            self.now,
+            &mut |_| {},
+            self.look,
+        );
+        let answered = done(&self.link.receiver.location);
+        // `G_bServerDisconnected` as the sync fails: the entry's later
+        // waits end at once.
+        if !answered && !self.link.receiver.single_player {
+            self.link.receiver.login.server_disconnected = true;
+        }
+        answered
     }
 
     /// The system's file read through the session's data (single player:

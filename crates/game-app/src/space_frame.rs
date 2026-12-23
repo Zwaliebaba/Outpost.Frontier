@@ -28,10 +28,13 @@
 //! camera's update and draw) is the frame's caller's.
 
 use game_sim::equip::{EquipEvent, SubObjId};
-use game_sim::object::world::{Contact, ServerHooks, ServerRequest};
+use game_sim::object::world::{AiChange, Contact, ServerHooks, ServerRequest};
 use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
-use game_sim::protocol::common::{CommonMessage, GoTradeLane, StopTradeLane};
+use game_sim::protocol::common::{
+    ActivateCruise, ActivateEquip, ActivateThrusters, CommonMessage, GoTradeLane, SetTarget,
+    StopTradeLane,
+};
 use game_sim::protocol::to_server::{
     BadlandsObjCollision, JumpInComplete, LaunchComplete, MunCollision, ObjCollision,
     RequestCancel, RequestEvent,
@@ -130,9 +133,10 @@ impl ServerHooks for PlayerRequests {
 /// `go_tradelane`'s `GoTradelane` (the ship, both rings, the fast exit) and
 /// `stop_tradelane`'s `StopTradelane` (the ship, the entrance ring, the
 /// exit ring). The world already made the ship's part (the callback kept,
-/// the lane action, the behaviour's own lane event). The other requests
-/// (the shots, the changes and the content reports) are not sent: the
-/// shared world already holds what they change (D1728).
+/// the lane action, the behaviour's own lane event). The changes the
+/// behaviour made to the ship ([`change_message`]) go to a remote server
+/// only: the shared world of single player already holds them (D1728). The
+/// shots and the content reports are not sent.
 pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServer> {
     let id = |h: ObjHandle| world.get(h).map_or(0, |o| o.simple.id);
     let mut out = Vec::new();
@@ -190,10 +194,45 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
                     tradelane_ring2: exit,
                 },
             ))),
+            ServerRequest::Changed { ship, change } if !world.config().single_player => {
+                out.push(ToServer::Common(change_message(world, id(ship), change)));
+            }
             _ => {}
         }
     }
     out
+}
+
+/// A change of the ship `object_id` by its behaviour as its slots send it:
+/// `set_target` and `slot_44` (`SetTarget`), `slot_50` (`ActivateCruise`),
+/// `slot_54` (`ActivateThrusters`), `slot_4c` (`ActivateEquip`).
+fn change_message(world: &World, object_id: u32, change: AiChange) -> CommonMessage {
+    match change {
+        AiChange::Target {
+            equip,
+            target,
+            sub_target,
+        } => CommonMessage::SetTarget(SetTarget {
+            object_id,
+            target_id: target.and_then(|t| world.get(t)).map_or(0, |o| o.simple.id),
+            sub_obj_id: equip,
+            target_sub_obj_id: sub_target,
+        }),
+        AiChange::Cruise { engage, instant } => CommonMessage::ActivateCruise(ActivateCruise {
+            object_id,
+            active: u8::from(engage),
+            field_05: u8::from(instant),
+        }),
+        AiChange::Thrusters(on) => CommonMessage::ActivateThrusters(ActivateThrusters {
+            object_id,
+            active: u8::from(on),
+        }),
+        AiChange::Equip { equip, on } => CommonMessage::ActivateEquip(ActivateEquip {
+            object_id,
+            equip_id: equip,
+            active: u8::from(on),
+        }),
+    }
 }
 
 /// `ClientObjDb_UpdateAll(dt)`: every object in the reference's order

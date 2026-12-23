@@ -42,7 +42,7 @@
 //! |---|---|
 //! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
 //! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 and 96 (`SendCommonRequestBestPath`, `RequestGroupPositions`); the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
+//! | P6.1 (multiplayer) | 54 `SendCommonUpdateObject`, 93 (`SendCommonRequestBestPath`); the effect of 114 `SendServerMiscObjUpdateMission` (taken and logged; its globals are never read in single player) |
 //!
 //! A port that takes one of them removes it here. Slot 94
 //! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
@@ -178,6 +178,8 @@ pub const SLOT_SET_MISSION_LOG: i32 = 97;
 pub const SLOT_REQUEST_BEST_PATH: i32 = 93;
 /// `SendCommonRequestPlayerStats`.
 pub const SLOT_REQUEST_PLAYER_STATS: i32 = 94;
+/// `SendCommonRequestGroupPositions`.
+pub const SLOT_REQUEST_GROUP_POSITIONS: i32 = 96;
 /// `IClient` slot 98.
 pub const SLOT_SET_INTERFACE_STATE: i32 = 98;
 /// `IClient` slot 99.
@@ -358,6 +360,9 @@ pub struct PlayerState {
     /// The player's equipment (`G_PlayerEquipDescList`: `SendServerSetEquipment`,
     /// and the list routines of [`player_equipment`]).
     pub equipment: Vec<EquipRecord>,
+    /// The ships of the player's group in formation, the first its leader
+    /// (`baselineU32QueuePushBack`, slot 120).
+    pub formation: Vec<u32>,
     /// The trade's messages since the client last took them.
     pub trades: Vec<game_sim::protocol::common::PlayerTrade>,
     /// `G_EquipListGeneration`: bumped by each change of `equipment`
@@ -374,6 +379,9 @@ pub struct PlayerState {
     pub best_paths: crate::best_path::BestPaths,
     /// `G_bNavMapNoBestPath`, the best-path answer's byte.
     pub nav_map_no_best_path: u8,
+    /// `G_NavMapGroupPositions`: where the group's other members are, as
+    /// the server's last answer gives them.
+    pub group_positions: Vec<crate::neuronet::navmap::GroupPosition>,
     /// The best path's base watch (`ResolveBaseObject`'s state).
     pub base_resolver: crate::best_path::BaseResolver,
     /// `G_SpaceNextState` (`space_state.cpp`): the client state the space
@@ -736,6 +744,7 @@ impl ClientReceiver {
                 CommonMessage::SetVisitedState(m) => self.set_visited_state(c, &m),
                 CommonMessage::SetMissionLog(m) => self.set_mission_log(c, m),
                 CommonMessage::RequestBestPath(m) => self.request_best_path(c, &m.data),
+                CommonMessage::RequestGroupPositions(m) => self.request_group_positions(c, &m.data),
                 CommonMessage::RequestPlayerStats(m) => self.request_player_stats(c, m.data),
                 CommonMessage::SetInterfaceState(m) => self.set_interface_state(c, &m),
                 CommonMessage::RequestRankLevel(m) => self.request_rank_level(c, &m),
@@ -744,7 +753,6 @@ impl ClientReceiver {
                 CommonMessage::JettisonCargo(m) => self.jettison_cargo(world, c, &m),
                 CommonMessage::ChatMsg(m) => self.chat_message(&m),
                 CommonMessage::PlayerTrade(m) => self.player_trade(c, m),
-                m => self.unported_message(m.name()),
             },
         }
     }
@@ -1599,7 +1607,7 @@ impl ClientReceiver {
                 }
                 a.end_array();
             });
-            self.unported_effect("SendServerMiscObjUpdateFormation");
+            self.player.formation.clone_from(&m.ids);
         }
     }
 
@@ -3046,8 +3054,15 @@ impl ClientReceiver {
         let own = handle.filter(|_| object_id == self.player.character_id);
         if damage.cause == damage::CAUSE_CRUISE_DISRUPTOR
             && let (Some(world), Some(ship)) = (world.as_deref_mut(), own)
+            && damage::stop_player_cruise(world, ship)
+            && !self.single_player
         {
-            damage::stop_player_cruise(world, ship);
+            let stopped = CommonMessage::ActivateCruise(ActivateCruise {
+                object_id,
+                active: 0,
+                field_05: 1,
+            });
+            self.outbox.push(ToServer::Common(stopped));
         }
         self.queue_damage(object_id, damage);
         if let (Some(world), Some(ship)) = (world, own) {
@@ -3637,6 +3652,21 @@ impl ClientReceiver {
         });
         let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
         self.player.nav_map_no_best_path = no_path;
+    }
+
+    /// `IClientImpl::SendCommonRequestGroupPositions` (slot 96):
+    /// `NavMapSetGroupPositions`.
+    fn request_group_positions(&mut self, client_id: u32, data: &[u8]) {
+        self.call(
+            SLOT_REQUEST_GROUP_POSITIONS,
+            "SendCommonRequestGroupPositions",
+            |a| {
+                a.uint("ClientId", client_id)
+                    .bytes("Data", data)
+                    .uint("Size", block_size(data));
+            },
+        );
+        self.player.group_positions = crate::neuronet::navmap::group_positions(data);
     }
 
     /// `IClientImpl::SendCommonRequestPlayerStats` (slot 94):

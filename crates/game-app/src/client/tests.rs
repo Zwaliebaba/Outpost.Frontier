@@ -553,7 +553,8 @@ fn space_without_a_controller_leaves_at_once() {
         let mut space = SpaceEnvironment::default();
         assert_eq!(space.update(cx, 0.1), 6);
         assert!(cx.core.link.is_some());
-        assert!(!space.init(cx, 0));
+        // The state is entered all the same, for the frame that leaves it.
+        assert!(space.init(cx, 0));
         assert!(space.app.is_none());
         assert!(cx.core.quit_requested);
     });
@@ -573,8 +574,9 @@ fn the_space_entry_makes_the_neuronet_bar_before_the_servers_part() {
     run_with(ui, "quit\n", &calls, &mut start, |_, cx| {
         let mut space = SpaceEnvironment::default();
         assert!(!cx.core.loading_screen.started);
-        // No answer to the ship request: the entry fails after the bar.
-        assert!(!space.init(cx, 0));
+        // No answer to the ship request: the entry ends after the bar, with
+        // the state entered (`space_state.cpp:910`).
+        assert!(space.init(cx, 0));
         // `InitSpaceState`'s `LoadingScreenStart`: started, its frame
         // drawn (none presented without an engine).
         assert!(cx.core.loading_screen.started);
