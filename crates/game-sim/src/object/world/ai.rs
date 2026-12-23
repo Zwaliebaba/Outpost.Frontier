@@ -790,6 +790,28 @@ impl AiWorld for World {
         )
     }
 
+    fn cargo_items(&self, h: ObjHandle) -> Vec<crate::ai::world::CargoItem> {
+        let Some(eq) = self.get(h).and_then(|o| o.as_equipped()) else {
+            return Vec::new();
+        };
+        eq.equipment
+            .traverse(crate::equip::types::CARGO, false)
+            .into_iter()
+            .filter_map(|s| {
+                let item = eq.equipment.get(s)?;
+                let EquipKind::Cargo(c) = &item.kind else {
+                    return None;
+                };
+                let arch = self.data().archetypes.equipment.get(&item.arch_id)?;
+                Some(crate::ai::world::CargoItem {
+                    id: item.id,
+                    class: arch.class(),
+                    count: c.count,
+                })
+            })
+            .collect()
+    }
+
     /// The item's state (`get_equipment_status`), the values the system
     /// manager reads (`get_equipment_val`) and a launcher's first barrel.
     /// A destroyed item, whose status call fails, reports
@@ -1154,6 +1176,16 @@ impl AiWorld for World {
                     kind,
                     target,
                     arg,
+                });
+                return 0;
+            }
+            // `EqObj::slot_58` is the server's too; its only caller reads
+            // no answer.
+            AiCommand::UseItem { equipment, count } => {
+                self.push_server_request(super::ServerRequest::UseItem {
+                    ship: h,
+                    equipment,
+                    count,
                 });
                 return 0;
             }
