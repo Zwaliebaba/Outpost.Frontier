@@ -30,6 +30,10 @@ pub struct MemSample {
     pub working_set: u64,
     /// The private bytes (`PrivateUsage`), what a leak grows.
     pub private_bytes: u64,
+    /// What is allocated in the process heap; 0 when the system cannot say.
+    pub heap_used: u64,
+    /// What the system holds for that heap.
+    pub heap_committed: u64,
 }
 
 /// What a line carries beside the process's counters.
@@ -101,16 +105,19 @@ impl MemoryProbe {
     }
 }
 
-/// A sample's line: `{"frame":N,"rec":"mem","ws":W,"private":P,"held":H,
+/// A sample's line: `{"frame":N,"rec":"mem","ws":W,"private":P,"heap":U,
+/// "heap_committed":C,"held":H,
 /// "pipelines":S,"textures":T,"texture_bytes":B,"live_textures":LT,
 /// "live_buffers":LB,"live_buffer_bytes":LBB,"model_textures":MT,
 /// "model_texture_bytes":MTB}`.
 #[must_use]
 pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     format!(
-        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{}}}",
+        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{}}}",
         sample.working_set,
         sample.private_bytes,
+        sample.heap_used,
+        sample.heap_committed,
         extra.held,
         extra.pipelines,
         extra.textures,
@@ -129,8 +136,8 @@ pub const TEXTURE_FILE: &str = "textures.jsonl";
 
 /// The renderer model's live textures, followed frame by frame: whenever
 /// their count changes, a `tex` line with the frame, the count, the
-/// textures added (`WxH/format/levels`, `/cube` for a cube map) and how
-/// many went, flushed at once. A change that keeps the count is seen at
+/// textures added (`WxH/format/levels`, `/cube` for a cube map), how many
+/// went and which (`gone`), flushed at once. A change that keeps the count is seen at
 /// the next one.
 pub struct TextureProbe {
     /// The live textures last seen, by handle key, with their descriptions.
@@ -166,16 +173,23 @@ impl TextureProbe {
             .filter(|(k, _)| !self.seen.contains_key(k))
             .map(|(_, d)| d)
             .collect();
-        let removed = self.seen.keys().filter(|k| !now.contains_key(k)).count();
-        let list = added
+        let gone: Vec<&String> = self
+            .seen
             .iter()
-            .map(|d| format!("\"{d}\""))
-            .collect::<Vec<_>>()
-            .join(",");
+            .filter(|(k, _)| !now.contains_key(k))
+            .map(|(_, d)| d)
+            .collect();
+        let list = |of: &[&String]| {
+            let quoted: Vec<_> = of.iter().map(|d| format!("\"{d}\"")).collect();
+            quoted.join(",")
+        };
         let _ = writeln!(
             self.sink,
-            "{{\"frame\":{frame},\"rec\":\"tex\",\"live\":{},\"added\":[{list}],\"removed\":{removed}}}",
-            now.len()
+            "{{\"frame\":{frame},\"rec\":\"tex\",\"live\":{},\"added\":[{}],\"removed\":{},\"gone\":[{}]}}",
+            now.len(),
+            list(&added),
+            gone.len(),
+            list(&gone),
         );
         let _ = self.sink.flush();
         self.seen = now;
@@ -212,6 +226,8 @@ mod tests {
             Some(MemSample {
                 working_set: next,
                 private_bytes: next * 2,
+                heap_used: 7,
+                heap_committed: 8,
             })
         });
         let mut probe = MemoryProbe::new(3, source, Box::new(sink.clone()));
@@ -236,7 +252,7 @@ mod tests {
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
         let extra = |held: u32| {
             format!(
-                ",\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64}}\n"
+                ",\"heap\":7,\"heap_committed\":8,\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64}}\n"
             )
         };
         assert_eq!(
@@ -272,9 +288,9 @@ mod tests {
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
         assert_eq!(
             text,
-            "{\"frame\":1,\"rec\":\"tex\",\"live\":2,\"added\":[\"64x64/A8R8G8B8/7\",\"32x32/DXT1/1\"],\"removed\":0}\n\
-             {\"frame\":3,\"rec\":\"tex\",\"live\":3,\"added\":[\"256x256/A8R8G8B8/9\"],\"removed\":0}\n\
-             {\"frame\":4,\"rec\":\"tex\",\"live\":1,\"added\":[],\"removed\":2}\n"
+            "{\"frame\":1,\"rec\":\"tex\",\"live\":2,\"added\":[\"64x64/A8R8G8B8/7\",\"32x32/DXT1/1\"],\"removed\":0,\"gone\":[]}\n\
+             {\"frame\":3,\"rec\":\"tex\",\"live\":3,\"added\":[\"256x256/A8R8G8B8/9\"],\"removed\":0,\"gone\":[]}\n\
+             {\"frame\":4,\"rec\":\"tex\",\"live\":1,\"added\":[],\"removed\":2,\"gone\":[\"64x64/A8R8G8B8/7\",\"32x32/DXT1/1\"]}\n"
         );
     }
 

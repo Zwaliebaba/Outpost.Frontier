@@ -766,10 +766,14 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             oracle::memory::MemoryProbe::new(
                 oracle::memory::EVERY,
                 Box::new(|| {
+                    let heap = neuron_client::platform::process::heap_counters();
+                    let (heap_used, heap_committed) = heap.unwrap_or_default();
                     neuron_client::platform::process::memory_counters().map(
                         |(working_set, private_bytes)| oracle::memory::MemSample {
                             working_set,
                             private_bytes,
+                            heap_used,
+                            heap_committed,
                         },
                     )
                 }),
