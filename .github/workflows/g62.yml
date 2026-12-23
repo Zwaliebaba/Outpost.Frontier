@@ -3,7 +3,9 @@ name: Real clients
 # Gate G6.2: two OutpostFrontier.exe on one OutpostServer.exe, driven by oracle scripts
 # (apps/outpost-frontier/tests/g6_real_clients.rs).
 on:
-  # Every night on main; a pull request runs it only when it changes the session itself.
+  # Every night on main, when it changed; a pull request runs it only when it changes the
+  # session itself. By hand on any branch that has this file: "Run workflow" on the Actions
+  # page, or `gh workflow run g62.yml --ref <branch>`.
   schedule:
     - cron: "41 2 * * *"
   pull_request:
@@ -21,8 +23,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changed:
+    name: Changed since the last green run
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.last.outputs.run }}
+    steps:
+      - id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/g62.yml/runs
+        run: |
+          green=none
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            green=$(gh api "$RUNS?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // "none"')
+          fi
+          echo "the last green run: $green, now: $GITHUB_SHA"
+          if [ "$green" = "$GITHUB_SHA" ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
+
   session:
     name: Two clients and the server
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
