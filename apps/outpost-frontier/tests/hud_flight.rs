@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
-use game_app::frame::{FrameState, enter_next_state, update_client_frame};
+use game_app::frame::{FrameState, enter_next_state, tick_client_frame, update_client_frame};
 use game_app::hud_events::{EVENT_CANCEL, Handler};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
