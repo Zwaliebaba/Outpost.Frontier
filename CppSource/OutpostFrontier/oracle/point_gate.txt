@@ -1,0 +1,45 @@
+# Oracle script (PT126): the jump through a gate out of a fight of the story, with shots in the
+# air. Mission 5's save point key_fr01_05_spe in fr01, from PointSave's save
+# (.github/workflows/client-oracle.yml, step "Run the oracle scripts"). THE PLACE IS NOT THE
+# MISSION'S: the player is moved from -32304,0,5510 to 2 km before the gate fr01_to_ve03, as the
+# way there would take 1100 frames more. No save is committed: it is made from the game data
+# (AGENTS.md, decision O15).
+# The mission's scene at the start gives the ship back in frame 565 and ends an autopilot
+# before that, so the dock command comes after it. In the port's client the server lets the ship go in
+# frame 1482, when the tunnel makes its draws, and it is in ve03 from frame 1738 on.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_gate.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+# The mission's draws from the same number in both clients.
+waitframe 200
+srand 1
+wait 100
+dump space
+
+waitframe 711
+select fr01_to_ve03
+wait 5
+command USER_MANEUVER_DOCK
+waitframe 1442
+fire
+wait 20
+fire
+# The tunnel's draws.
+waitframe 1482
+srand 1
+waitframe 1584
+shot tunnel
+waitframe 1924
+dump arrival
+
+quit

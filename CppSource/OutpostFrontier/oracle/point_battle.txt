@@ -1,0 +1,40 @@
+# Oracle script: the battle of the fleets in Mission 7, from its save point
+# spe_key_save_at_fleet_battle at the mission's own place in fr09, without a jump. From PointSave's
+# save (.github/workflows/client-oracle.yml, step "Run the oracle scripts"). No save is
+# committed: it is made from the game data (AGENTS.md, decision O15).
+# The player's ship stays where it is and fires three times; a shot of each, three frames later.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_battle.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+# The battle's draws from the same number in both clients.
+waitframe 200
+srand 1
+wait 100
+dump space
+
+waitframe 800
+fire
+wait 3
+shot battle-1
+waitframe 1200
+fire
+wait 3
+shot battle-2
+waitframe 1700
+fire
+wait 3
+shot battle-3
+wait 60
+dump battle-end
+
+quit

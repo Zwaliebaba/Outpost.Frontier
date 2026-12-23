@@ -1,0 +1,39 @@
+# Oracle script (PT127): another ship lands at a docking ring, in the story. Mission 3's save
+# point spe_cap_battle (the battle before Willard), from PointSave's save
+# (.github/workflows/client-oracle.yml, step "Run the oracle scripts"), at the mission's own place
+# and heading in he02. The ring is 588 m behind the player, so the shots are taken in the rear
+# view. (Turned round in the save, the player gets other traffic, and no ship lands.) No save is
+# committed: it is made from the game data (AGENTS.md, decision O15).
+# In the port's client the server lands the first of three ships in frame 623; the ship then flies
+# into the ring for 3 s. The shots lie at the start, the middle and the end of that flight.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_landing.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+# The battle's draws from the same number in both clients.
+waitframe 200
+srand 1
+wait 100
+dump space
+
+waitframe 600
+command USER_REARVIEW_CAMERA_MODE down
+waitframe 626
+shot landing-start
+waitframe 665
+shot landing-middle
+waitframe 705
+shot landing-end
+wait 60
+dump landed
+
+quit

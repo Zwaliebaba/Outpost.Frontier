@@ -72,3 +72,9 @@ port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
 port-dr1   mine_rock.txt          dr1   beam-in  space,mined,beam-1,beam-2,beam-in  iclient,fade
 # D1425 (stream B, 2026-12-22): port-jg1 to the end of jump_gate.txt, the jump from he01 to he03.
 port-jg1   jump_gate.txt          jg1   jump-arrival  space,jump-gate,jump-tunnel,jump-tunnel-later,jump-tunnel-in,jump-arrival  iclient,fade
+# The story's save points (stream D, 2026-12-23), each to its script's end, with the mission's
+# records; sp5 and sp13 start 2 km before their gate or hole, not at the mission's place.
+port-sp3   point_landing.txt      sp3   landed      space,landed  iclient,fade,mission
+port-sp5   point_gate.txt         sp5   arrival     space,arrival  iclient,fade,mission
+port-sp7   point_battle.txt       sp7   battle-end  space,battle-end  iclient,fade,mission
+port-sp13  point_hole.txt         sp13  arrival     space,arrival  iclient,fade,mission
