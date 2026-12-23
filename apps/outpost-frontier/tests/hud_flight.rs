@@ -4598,6 +4598,16 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
         return;
     }
     assert_eq!(saved(&out.autosave, "system"), Some("he03"));
+    // The system the jump reached is a visited one (PT185), which its star
+    // on the universe map waits for: the autosave has it before any base.
+    let he03 = neuron_core::id::create_id(b"he03");
+    let visits: Vec<(u32, u32)> = out
+        .autosave
+        .lines()
+        .filter_map(|l| l.strip_prefix("visit")?.split_once('=')?.1.split_once(','))
+        .filter_map(|(id, flags)| Some((id.trim().parse().ok()?, flags.trim().parse().ok()?)))
+        .collect();
+    assert!(visits.contains(&(he03, 1)), "{visits:?}");
     // `he03_to_he01_hole` is at (-26292, 0, 72476).
     let ([x, y, z], _) = out.last.expect("the player's ship");
     let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);

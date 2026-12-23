@@ -393,6 +393,7 @@ where
     if let Some(r) = link.receiver.login.selected.as_mut() {
         r.system_id = system;
     }
+    crate::login::mark_system_visited(link, world, system);
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
