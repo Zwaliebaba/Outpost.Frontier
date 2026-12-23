@@ -101,6 +101,9 @@ pub struct RenderScene<'a> {
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
     /// `IsHudRadiationZoneWarningOn` ([`hazard::HazardWarning::radiation`]).
     pub radiation_warning: bool,
+    /// The connection's ping in milliseconds
+    /// ([`crate::remote::ClientEnd::ping_delay`]); `None` in single player.
+    pub ping: Option<u32>,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)

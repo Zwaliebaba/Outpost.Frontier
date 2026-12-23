@@ -7728,6 +7728,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         objects: &mut link.receiver.objects,
                         visited: Some(&link.receiver.player.visited),
                         radiation_warning: core.hud_hazard.radiation,
+                        ping: link.transport.ping_delay(),
                     }),
                     _ => None,
                 };
