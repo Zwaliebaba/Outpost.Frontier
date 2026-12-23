@@ -397,11 +397,12 @@ impl MenuNav {
 
     /// State 9's poll: the intro base left for the character's load, then
     /// the page's result with the character chosen.
-    fn poll_characters(&mut self, ui: &mut Ui, page: NodeId) {
+    fn poll_characters(&mut self, ui: &mut Ui, host: &mut dyn MenuHost, page: NodeId) {
         let Some(p) = ui.widget_mut::<PageCharacterSelect>(page) else {
             return;
         };
         if p.load_requested {
+            host.leave_intro_base();
             p.intro_base_left = true;
         }
         // The result is not cleared: the next entry's `Create` does it.
@@ -532,7 +533,7 @@ impl MenuNav {
             9 => {
                 if let Some(page) = self.active_page {
                     host.serve_characters(ui, page);
-                    self.poll_characters(ui, page);
+                    self.poll_characters(ui, host, page);
                 }
             }
             // Poll index 6: the creation page's result, not cleared.

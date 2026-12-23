@@ -402,6 +402,10 @@ pub trait Widget: Any {
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         ui.draw_children(id, host);
     }
+    /// What the window named by [`Ui::draw_first`] draws before every
+    /// window: no slot of the reference's, whose space scene makes these
+    /// draws itself (D1284).
+    fn draw_behind(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {}
     /// Slot 14.
     fn mouse_over(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) {}
     /// Slot 15.
@@ -716,6 +720,9 @@ pub struct Ui {
     pub mesh_loader: Option<Box<dyn super::control::MeshLoader>>,
     /// The mesh draws recorded since the last draw pass, in order.
     pub queued_meshes: Vec<QueuedMesh>,
+    /// The window whose [`Widget::draw_behind`] runs before the windows'
+    /// draws, its batches flushed before the first of them.
+    pub draw_first: Option<NodeId>,
     /// The big images of deleted rich-text windows
     /// (`~BaseRichTextWin`'s `Image->Release()`), destroyed at the start of
     /// the next [`Ui::draw_all`], whose host has the texture pipeline that
@@ -825,6 +832,7 @@ impl Ui {
             tooltip_requests: Vec::new(),
             mesh_loader: None,
             queued_meshes: Vec::new(),
+            draw_first: None,
             retired_images: Vec::new(),
             factory: Factory::with_toolkit(),
             ini_loaded: None,
@@ -2085,6 +2093,16 @@ impl Ui {
             let mut mesh = q.mesh.borrow_mut();
             mesh.set_transform(q.transform);
             host.submit_mesh(&**mesh, q.pass);
+        }
+        // The space scene's own interface draws: its state flushes the
+        // lines, the tiles and the text (`Win3DImmedBatchFlushAll`,
+        // `ButtonMontageFlushBatch`, `UiOverlayPrepPipeline`,
+        // `space_state.cpp:1127`) before `Win3DDrawAll`.
+        if let Some(id) = self.draw_first
+            && self.contains(id)
+        {
+            self.with_widget(id, (), |w, ui| w.draw_behind(ui, id, host));
+            host.flush_before_overlay();
         }
         let mut sorted = Vec::new();
         let mut i = 0;

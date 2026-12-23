@@ -4394,14 +4394,17 @@ pub fn register(factory: &mut Factory) {
 
 /// `WinFactoryCreate("NeuroNetNavMap", "NeuroNetNavMap", parent, 0)` with
 /// what the window reads of the client (`input`) and the file statics it
-/// starts from (`statics`): the bar makes it under the panel's button.
+/// starts from (`statics`): the bar makes it under the panel's button. Its
+/// stars draw from `rand`, the client thread's CRT state.
 pub fn make(
     ui: &mut Ui,
     parent: NodeId,
     input: NavMapInput,
     statics: NavMapStatics,
+    rand: &neuron_core::rng::SharedCrtState,
 ) -> Option<NodeId> {
-    let window = NeuroNetNavMap::new(input, statics);
+    let mut window = NeuroNetNavMap::new(input, statics);
+    window.map.link_rand(rand);
     let id = ui.create(
         Box::new(window),
         Some(CLASS_NAME),
