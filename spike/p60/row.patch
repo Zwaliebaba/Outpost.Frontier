@@ -1,0 +1,28 @@
+diff --git a/CppSource/OutpostFrontier/Client/oracle_mode.cpp b/CppSource/OutpostFrontier/Client/oracle_mode.cpp
+index 035c8cf35..83297b8f5 100644
+--- a/CppSource/OutpostFrontier/Client/oracle_mode.cpp
++++ b/CppSource/OutpostFrontier/Client/oracle_mode.cpp
+@@ -143,6 +143,7 @@
+ #include "menu_universe_base.h"   // IsClientLocationInTransition (the command note)
+ #include "nn_modal.h"             // G_bNnScreenUp (the command note)
+ #include "list_box.h"              // ListBox (the row command)
++#include "ui_fast_table.h"         // UiFastTable (the row command, P6.0's spike)
+ #include "menu_keymap_config.h"    // FKeyCmd, FKeyMapGroup, the oracle views
+ #include "nn_preferences.h"        // NnPreferences, FKeyRow, FPrefOption
+ #include "nn_text_control.h"       // NnTextControl
+@@ -1139,6 +1140,15 @@ namespace
+         Win3D* const Target = ResolveTarget(Spec, Note);
+         if (Target == nullptr)
+             return false;
++        // P6.0's spike: a UIFastTable's row (the server page's and the character page's),
++        // selected as a press on it does. The table's hovered row needs a mouse move, which a
++        // script cannot make; SelectRow tells the parent (0x300d) as the press does.
++        if (UiFastTable* const Table = dynamic_cast<UiFastTable*>(Target))
++        {
++            bool const bSelected = Table->SelectRow(Index);
++            *Note = bSelected ? "selected" : "not selectable";
++            return bSelected;
++        }
+         ListBox* const List = dynamic_cast<ListBox*>(Target);
+         if (List == nullptr)
+         {

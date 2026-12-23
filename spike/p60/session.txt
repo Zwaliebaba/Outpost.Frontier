@@ -29,67 +29,8 @@ cursor 20 20
 wait 30
 dump servers-later
 
-# The row under the cursor is what a press takes: the table swept from top to bottom.
-cursor 512 214
-wait 10
-click ServerTable
-cursor 512 229
-wait 10
-click ServerTable
-cursor 512 244
-wait 10
-click ServerTable
-cursor 512 259
-wait 10
-click ServerTable
-cursor 512 274
-wait 10
-click ServerTable
-cursor 512 289
-wait 10
-click ServerTable
-cursor 512 304
-wait 10
-click ServerTable
-cursor 512 319
-wait 10
-click ServerTable
-cursor 512 334
-wait 10
-click ServerTable
-cursor 512 349
-wait 10
-click ServerTable
-cursor 512 364
-wait 10
-click ServerTable
-cursor 512 379
-wait 10
-click ServerTable
-cursor 512 394
-wait 10
-click ServerTable
-cursor 512 409
-wait 10
-click ServerTable
-cursor 512 424
-wait 10
-click ServerTable
-cursor 512 439
-wait 10
-click ServerTable
-cursor 512 454
-wait 10
-click ServerTable
-cursor 512 469
-wait 10
-click ServerTable
-cursor 512 484
-wait 10
-click ServerTable
-cursor 512 499
-wait 10
-click ServerTable
+# The first server's row (row 0 holds the captions).
+row ServerTable 1
 wait 30
 dump server-picked
 log connect
@@ -114,87 +55,7 @@ click SelectShip
 waitscreen menu 9 3600
 wait 300
 dump characters-made
-cursor 642 200
-wait 10
-click CharacterTable
-cursor 642 214
-wait 10
-click CharacterTable
-cursor 642 228
-wait 10
-click CharacterTable
-cursor 642 242
-wait 10
-click CharacterTable
-cursor 642 256
-wait 10
-click CharacterTable
-cursor 642 270
-wait 10
-click CharacterTable
-cursor 642 284
-wait 10
-click CharacterTable
-cursor 642 298
-wait 10
-click CharacterTable
-cursor 642 312
-wait 10
-click CharacterTable
-cursor 642 326
-wait 10
-click CharacterTable
-cursor 642 340
-wait 10
-click CharacterTable
-cursor 642 354
-wait 10
-click CharacterTable
-cursor 642 368
-wait 10
-click CharacterTable
-cursor 642 382
-wait 10
-click CharacterTable
-cursor 642 396
-wait 10
-click CharacterTable
-cursor 642 410
-wait 10
-click CharacterTable
-cursor 642 424
-wait 10
-click CharacterTable
-cursor 642 438
-wait 10
-click CharacterTable
-cursor 642 452
-wait 10
-click CharacterTable
-cursor 642 466
-wait 10
-click CharacterTable
-cursor 642 480
-wait 10
-click CharacterTable
-cursor 642 494
-wait 10
-click CharacterTable
-cursor 642 508
-wait 10
-click CharacterTable
-cursor 642 522
-wait 10
-click CharacterTable
-cursor 642 536
-wait 10
-click CharacterTable
-cursor 642 550
-wait 10
-click CharacterTable
-cursor 642 564
-wait 10
-click CharacterTable
+row CharacterTable 1
 wait 30
 dump character-picked
 log load
