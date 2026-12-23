@@ -82,9 +82,19 @@ jobs:
           Write-Host "Refused senders: $($others -join ', ')"
           New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv4)' -Direction Inbound -Action Block -Program $exe -RemoteAddress $others | Out-Null
           New-NetFirewallRule -DisplayName 'P6.0 server, no other machine (IPv6)' -Direction Inbound -Action Block -Program $exe -RemoteAddress '2000::/3', 'fc00::/7', 'fe80::/10' | Out-Null
-          $rules = @(Get-NetFirewallRule -DisplayName 'P6.0 server*' | Where-Object Enabled -eq 'True')
-          Write-Host "Block rules in force: $($rules.Count)"
-          if ($rules.Count -ne 2) { throw 'the firewall rules are missing' }
+          # The firewall's default refuses what no rule allows: the two programs may hear this
+          # machine itself. What it refuses for their port is logged.
+          $self = @(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress) + '127.0.0.0/8'
+          foreach ($program in 'OutpostServer.exe', 'OutpostFrontier.exe') {
+            New-NetFirewallRule -DisplayName "P6.0 $program, this machine" -Direction Inbound -Action Allow -Program "$env:RUNNER_TEMP\run\$program" -RemoteAddress $self | Out-Null
+          }
+          Set-NetFirewallProfile -All -LogBlocked True -LogAllowed True -LogMaxSizeKilobytes 8192 -LogFileName '%systemroot%\system32\LogFiles\Firewall\pfirewall.log'
+          $rules = @(Get-NetFirewallRule -DisplayName 'P6.0 *' | Where-Object Enabled -eq 'True')
+          foreach ($rule in $rules) {
+            $senders = ($rule | Get-NetFirewallAddressFilter).RemoteAddress -join ', '
+            Write-Host "In force: $($rule.Action) $($rule.Direction) for $(($rule | Get-NetFirewallApplicationFilter).Program), senders $senders"
+          }
+          if ($rules.Count -ne 4) { throw 'the firewall rules are missing' }
 
       - name: Run the session
         timeout-minutes: 20

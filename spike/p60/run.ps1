@@ -101,6 +101,15 @@ function Finish($server, $client, $code) {
   if (Test-Path $spew) { Copy-Item $spew "$out\FLSpew.txt"; Write-Host '--- FLSpew.txt, the end'; Get-Content $spew -Tail 40 | Write-Host }
   if (Test-Path "$out\server.log") { Write-Host '--- server.log'; Get-Content "$out\server.log" -Tail 60 | Write-Host }
   if (Test-Path 'C:\OutpostServerErrors.log') { Write-Host '--- OutpostServerErrors.log'; Get-Content 'C:\OutpostServerErrors.log' -Tail 40 | Write-Host }
+  if (Test-Path $spew) { Write-Host '--- FLSpew.txt, the connection'; Select-String -Path $spew -Pattern 'MP Connect|Connect|LoginMgr|DirectPlay|NeuronRuntime' | Select-Object -Last 30 | ForEach-Object { Write-Host "  $($_.Line)" } }
+  # What the firewall saw on the server's and the client's UDP ports, by kind and count.
+  $fw = "$env:SystemRoot\system32\LogFiles\Firewall\pfirewall.log"
+  if (Test-Path $fw) {
+    Write-Host '--- the firewall on DirectPlay''s ports'
+    Get-Content $fw | Where-Object { $_ -match ' UDP ' -and $_ -match ' (2302|6073|23\d\d) ' } |
+      ForEach-Object { ($_ -split ' ')[2, 4, 5, 6, 7] -join ' ' } | Group-Object | Sort-Object Count -Descending | Select-Object -First 25 |
+      ForEach-Object { Write-Host "  $($_.Count) x $($_.Name)" }
+  }
   Write-Host '--- the server''s files'
   Get-ChildItem "$user\Accts" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Length) $($_.Extension)" }
   exit $code
@@ -164,6 +173,9 @@ for ($t = 1; $t -le 600; $t++) {
     if ($main) { $fronted = $true; Write-Host "client t=$t s: foreground $([Win]::Front($main))" }
   }
   if ($t % 60 -eq 0) { Capture "client_$t" }
+  if ($t -eq 40) {
+    Write-Host "client's UDP ports: $((Get-NetUDPEndpoint -OwningProcess $client.Id -ErrorAction SilentlyContinue | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ' ')"
+  }
 }
 if ($code -eq 'timeout') { Capture 'client_end' }
 Write-Host "client: exit $code after $t s"
@@ -175,6 +187,7 @@ $screens | ForEach-Object { Write-Host "  $_" }
 Write-Host '--- the script''s lines that did not succeed, and the last ones'
 Get-Content $session | Select-String '"timeout"|"ok":\s*false' | ForEach-Object { Write-Host "  $($_.Line)" }
 Get-Content $session -Tail 12 | ForEach-Object { Write-Host "  $_" }
+Get-Content $session | Select-String '"text":\s*"(click Connect|click SelectServer|clickat |click text)' | ForEach-Object { Write-Host "  $($_.Line)" }
 $joined = [bool]($screens -match '"kind":\s*"menu",\s*"id":\s*9\b')
 # The room of frame 0 is the menu's own intro base.
 $base = [bool](($screens | Where-Object { $_ -notmatch '"frame":\s*0,' }) -match '"kind":\s*"room"')
@@ -186,6 +199,7 @@ if (Test-Path $tree) {
     if ($line -match '"rec":\s*"dump"') {
       $wanted = $line -match '"label":\s*"(notice|lan-or-internet|servers-later|server-picked|characters|create|characters-made|character-picked|base|base-later)"'
       if ($wanted) { Write-Host "--- screen $($Matches[1])" }
+    } elseif ($wanted -and $line -match '"name":\s*"(Connect|NewCharacter|LoadCharacter)".*?"flags":\s*(\d+)') { Write-Host "    button $($Matches[1]), flags $($Matches[2])"
     } elseif ($wanted -and $line -match '"text":\s*"([^"]+)"') { Write-Host "    $($Matches[1])" }
   }
 }

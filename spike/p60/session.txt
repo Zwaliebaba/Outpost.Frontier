@@ -23,6 +23,8 @@ wait 300
 dump servers
 wait 600
 dump servers-later
+click Refresh
+wait 450
 
 # The row under the cursor is what a press takes: the table swept from top to bottom.
 cursor 512 214
