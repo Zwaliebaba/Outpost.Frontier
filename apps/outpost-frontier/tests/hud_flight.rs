@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
-use game_app::frame::{FrameState, tick_client_frame};
+use game_app::frame::{FrameState, enter_next_state, tick_client_frame, update_client_frame};
 use game_app::hud_events::{EVENT_CANCEL, Handler};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
@@ -2185,7 +2185,7 @@ fn run_client_script(
             behavior.push((cx.core.frame + 1, state));
         }
         let fade_before = cx.core.cinema.fade.level;
-        tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         let star = &cx.core.story_star;
         if star.history_generation != story_generation {
             story_generation = star.history_generation;
@@ -2292,6 +2292,7 @@ fn run_client_script(
             &mut Viewer,
         );
         states.after_draw_current(&mut cx);
+        enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
             frame: cx.core.frame,
@@ -2820,7 +2821,7 @@ fn fly_probe_with(
         if let Some(seconds) = wall.map(|w| w(cx.core.frame + 1)) {
             std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
         }
-        tick_client_frame(&mut frame, &mut states, &mut cx, dt);
+        update_client_frame(&mut frame, &mut states, &mut cx, dt);
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
         let input = FrameInput {
             ui_updated: true,
@@ -2872,6 +2873,7 @@ fn fly_probe_with(
             let _ = cx.interface.frame(input, &mut Viewer);
         }
         states.after_draw_current(&mut cx);
+        enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
         SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
