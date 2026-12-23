@@ -37,6 +37,7 @@ on:
       - ".github/workflows/client-oracle.yml"
       - ".github/actions/download-runs/**"
       - ".github/scripts/artifact_files.py"
+      - ".github/scripts/port_window.ps1"
       # All of the reference: the C++ runs are cached on CppSource's hash, so a change
       # anywhere in it is re-run and judged (owner, 2026-12-01).
       - "CppSource/**"
@@ -72,13 +73,14 @@ env:
   # the exclusion zone's shell, D1724); port-rg1 and port-rg2, as short, a planet's ring from above and its dust (D1730);
   # port-dr1, as short, the drifting asteroids shot for ore (PT94); port-neb4, as short, an asteroid
   # field's billboards in a nebula's fog (D1724); port-jg1, a short run too, the jump tunnel
-  # (Gate G5.4); port-sp3, as short, another ship's landing (PT127). Main and a manual run take every
+  # (Gate G5.4); port-sp3, as short, another ship's landing (PT127); port-wr1, as short, walk
+  # mode's held keys (P6.3). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -1090,10 +1092,12 @@ jobs:
           # The pointer parked in the screen corner, as for the C++ runs (section 8): the software
           # cursor starts at the system pointer, clamped to the surface, so at its top-left pixel.
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          # The port's window in front, as the C++ steps bring theirs.
+          . "$PWD\.github\scripts\port_window.ps1"
           [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
           $start = Get-Date
           $p = Start-Process -FilePath "$run\OutpostFrontierPort.exe" -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\port-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\port-stderr.txt"
-          if (-not $p.WaitForExit(900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
+          if (-not (Wait-PortRun $p 'port' 900000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout' } else { $code = $p.ExitCode }
           Write-Host "The port's client: exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
           Get-Content "$env:RUNNER_TEMP\port-stdout.txt", "$env:RUNNER_TEMP\port-stderr.txt" -ErrorAction SilentlyContinue | Write-Host
 
@@ -1490,6 +1494,8 @@ jobs:
           # A panic's backtrace in the run's stderr, which the step prints.
           $env:RUST_BACKTRACE = '1'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          # The port's window in front, as the C++ steps bring theirs.
+          . "$PWD\.github\scripts\port_window.ps1"
           $list = @(Get-Content crates\game-app\tests\fixtures\port_runs.txt | Where-Object { $_.Trim() -ne '' -and -not $_.TrimStart().StartsWith('#') })
           # This shard's lines, balanced by each run's time (owner, 2026-12-02: rebalance the
           # three jobs rather than add a fourth; 2026-12-08: a fourth, O68): longest first, each line to the shard with the
@@ -1565,7 +1571,7 @@ jobs:
             # port-o1c (from w_tutorialsave to 600 frames past the ambush, about 3400 frames) gets 25.
             # port-o1d (from w_tutorialsave past the ambush to the mission's end, about 9200 frames) gets 50.
             $limitMs = if ($name -eq 'port-o1') { 4500000 } elseif ($name -eq 'port-o1b') { 2700000 } elseif ($name -eq 'port-o1c') { 1500000 } elseif ($name -eq 'port-o1d') { 3000000 } elseif ($name -eq 'port-soak') { 1500000 } else { 720000 }
-            if (-not $p.WaitForExit($limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
+            if (-not (Wait-PortRun $p $name $limitMs)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "${name}: timed out after $($limitMs / 60000) minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "${name} ($($f[1]) against $cpp): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\$name-stdout.txt", "$env:RUNNER_TEMP\$name-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
             if (Test-Path "$out\session.jsonl") { Get-Content "$out\session.jsonl" | Where-Object { $_ -match '"rec":"(screen|waitscreen|quit)"' } | Write-Host }
@@ -1653,6 +1659,8 @@ jobs:
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           $env:RUST_BACKTRACE = '1'
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          # The port's window in front, as the C++ steps bring theirs.
+          . "$PWD\.github\scripts\port_window.ps1"
           $from = "$env:RUNNER_TEMP\oracle-out\n1\user-start"
           if (-not (Test-Path $exe) -or -not (Test-Path $from)) { Write-Host 'soak: no port executable or no n1 user folder'; exit 1 }
           Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
@@ -1663,7 +1671,7 @@ jobs:
           $script = "$PWD\CppSource\OutpostFrontier\oracle\soak_long.txt"
           $start = Get-Date
           $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\soak-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\soak-stderr.txt"
-          if (-not $p.WaitForExit(17400000)) { taskkill /T /F /PID $p.Id | Out-Null; Write-Host 'soak: timed out, killed' } else { Write-Host "soak: exit $($p.ExitCode)" }
+          if (-not (Wait-PortRun $p 'soak' 17400000)) { taskkill /T /F /PID $p.Id | Out-Null; Write-Host 'soak: timed out, killed' } else { Write-Host "soak: exit $($p.ExitCode)" }
           Write-Host "soak: $([int]((Get-Date) - $start).TotalMinutes) minutes"
           Get-Content "$env:RUNNER_TEMP\soak-stdout.txt", "$env:RUNNER_TEMP\soak-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 40 | Write-Host
           Copy-Item "$user\FLSpew.txt" "$out\FLSpew.txt" -ErrorAction SilentlyContinue
@@ -1903,6 +1911,8 @@ jobs:
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          # The port's window in front, as the C++ steps bring theirs.
+          . "$PWD\.github\scripts\port_window.ps1"
           $run = "$env:RUNNER_TEMP\stage\run"
           $exe = "$run\OutpostFrontierPort.exe"
           if (-not (Test-Path $exe)) { Write-Host 'no port executable: nothing to run'; exit 0 }
@@ -1924,7 +1934,7 @@ jobs:
             [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
             $start = Get-Date
             $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$cut`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\y-$cpp-stdout.txt" -RedirectStandardError "$env:RUNNER_TEMP\y-$cpp-stderr.txt"
-            if (-not $p.WaitForExit(720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "y-${cpp}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
+            if (-not (Wait-PortRun $p "y-$cpp" 720000)) { taskkill /T /F /PID $p.Id | Out-Null; $code = 'timeout'; Write-Host "y-${cpp}: timed out after 12 minutes, killed" } else { $code = $p.ExitCode }
             Write-Host "y-$cpp ($point): exit $code after $([int]((Get-Date) - $start).TotalSeconds) s"
             Get-Content "$env:RUNNER_TEMP\y-$cpp-stdout.txt", "$env:RUNNER_TEMP\y-$cpp-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -Last 20 | Write-Host
           }
