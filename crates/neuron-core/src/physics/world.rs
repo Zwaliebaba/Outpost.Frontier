@@ -207,6 +207,9 @@ enum GolemKind {
 struct Body {
     core: Index,
     user_key: u64,
+    /// Its place in the order the bodies were made (a slot of the arena is
+    /// used again, so the slots do not tell it); a detached body keeps it.
+    made: u64,
     geometry: Geometry,
     q_core_f_object: Option<IvpQuat>,
     shift_core_f_object: [f32; 3],
@@ -787,6 +790,7 @@ impl PhysicsWorld {
         let handle = BodyHandle(self.bodies.insert(Body {
             core: core_index,
             user_key: desc.user_key,
+            made: order,
             geometry,
             q_core_f_object: None,
             shift_core_f_object: neg(center),
@@ -1552,6 +1556,7 @@ impl PhysicsWorld {
         let rot_speed = slot.core.rot_speed;
         let geometry = body.geometry.clone();
         let user_key = body.user_key;
+        let made = body.made;
         let collisions_enabled = body.collisions_enabled;
         let contacts_stopped = body.contacts_stopped;
         let name = if parms.name.is_empty() {
@@ -1586,6 +1591,7 @@ impl PhysicsWorld {
         // The arena reuses the freed slot, so the handle stays the same
         // slot with a new generation; callers take the returned handle.
         if let Some(body) = self.bodies.get_mut(new.0) {
+            body.made = made;
             body.detached_parts = detached;
             body.contacts_stopped = contacts_stopped;
         }
