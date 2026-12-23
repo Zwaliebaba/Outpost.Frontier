@@ -48,6 +48,22 @@ jobs:
           "close: $($p.CloseMainWindow())"
           $p.WaitForExit(10000)
           "exit $($p.ExitCode)"
+          if (-not $p.HasExited) { $p.Kill() }
+          exit 0
+      - name: The window of the Windows Terminal closed
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = 'target\x86_64-pc-windows-msvc\release\OutpostServer.exe'
+          $log = "$env:RUNNER_TEMP\t.log"
+          "[paths]`ninstall_dir = '$PWD\outdir'`nuser_data = '$env:RUNNER_TEMP\t'`n[log]`nfile = '$log'`n" | Set-Content "$env:RUNNER_TEMP\t.toml"
+          Get-Process WindowsTerminal, OutpostServer -ErrorAction SilentlyContinue | Format-Table Id, Name, StartTime
+          $old = (Get-Process WindowsTerminal -ErrorAction SilentlyContinue).Id
+          $p = Start-Process $exe -ArgumentList '--config', "$env:RUNNER_TEMP\t.toml" -PassThru
+          Start-Sleep 20
+          foreach ($t in Get-Process WindowsTerminal -ErrorAction SilentlyContinue) { "terminal $($t.Id) new: $($t.Id -notin $old) window: $($t.MainWindowTitle) close: $($t.CloseMainWindow())" }
+          "TERMINAL ended: $($p.WaitForExit(20000)) exit $($p.ExitCode)"
+          Get-Content $log -Tail 3
           exit 0
       - name: 128 pilots aboard
         if: always()

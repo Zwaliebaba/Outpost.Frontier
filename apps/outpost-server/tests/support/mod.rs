@@ -181,7 +181,13 @@ pub fn start_server_with_console(dir: &Path, options: &str) -> Server {
     #[cfg(windows)]
     {
         const CREATE_NEW_CONSOLE: u32 = 0x10;
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NEW_CONSOLE);
+        use std::os::windows::process::CommandExt;
+        // Hidden: Windows then gives the console a window of its own and not
+        // to the default terminal, whose stand-in for it ignores a close.
+        const SW_HIDE: u16 = 0;
+        command
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .show_window(SW_HIDE);
     }
     start(dir, options, command)
 }
