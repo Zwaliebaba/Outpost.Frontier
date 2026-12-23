@@ -361,6 +361,17 @@ pub fn enter_system(
     if let Some(file) = &file {
         // `CliAsteroidCreateAndLoad` and `FNebulaEffect::Load`'s clouds.
         fields.load_system(world, system, file, &mut objects.rand);
+        // In single player the fields made here are the ones the server walks
+        // (`SrvAsteroid_MapSystem` maps the `CmnAsteroid` registry's, which
+        // `CliAsteroidCreateAndLoad` filled), so the first cubes about the
+        // ships are made with the client's fill distance and empty-cube
+        // frequency (PT122). The server's own load finds them loaded.
+        if world.config().single_player {
+            world.load_asteroid_fields(system);
+            for (zone, fill, empty) in fields.common_fills() {
+                world.set_asteroid_field_fill(system, zone, fill, empty);
+            }
+        }
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
         // Each solar's `ring` lines, by its nickname's id.
@@ -756,10 +767,6 @@ file = n2\nzone = z3\n";
         assert_eq!(m.override_track, 0);
     }
 
-    /// bp1's first `SendServerSetMusic` (frame 118): override 2661086280,
-    /// flag clear, fade 3. The C++ client's next update plays it as
-    /// `SetClientBackgroundMusic(2661086280, 1, 3.0)` (bp1's audio.jsonl,
-    /// frame 119).
     /// PT129: a jump silences the music, in the new system too. Run jg1's
     /// frames (run 51236108699) with the shipped 10 seconds of cross fade:
     /// the jump begins under the danger music, whose scan at f919 sees no
@@ -799,6 +806,10 @@ file = n2\nzone = z3\n";
         assert_eq!(m.update(&jump(false), || false).map(|c| c.track), Some(7));
     }
 
+    /// bp1's first `SendServerSetMusic` (frame 118): override 2661086280,
+    /// flag clear, fade 3. The C++ client's next update plays it as
+    /// `SetClientBackgroundMusic(2661086280, 1, 3.0)` (bp1's audio.jsonl,
+    /// frame 119).
     #[test]
     fn the_servers_music_override_plays_with_its_fade() {
         let mut m = SystemMusicState::enter(SystemMusic {

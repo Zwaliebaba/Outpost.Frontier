@@ -43,6 +43,23 @@ pub struct TunnelLighting {
     pub light: Option<([f32; 3], [u8; 3])>,
 }
 
+/// `FGateTunnel::EnterState1`'s light with the flicker's colour and
+/// direction, switched on, at the ship (`FClientShipGameobj::Slot184` moves
+/// it there): a game light like any other, so while the ship is in the
+/// tunnel it is in the light grid too and lights the asteroid bands baked
+/// then (PT125).
+#[must_use]
+pub fn tunnel_light(direction: [f32; 3], colour: [u8; 3], pos: [f32; 3]) -> EngineLight {
+    let mut light = EngineLight::new(-1);
+    light.set_type(neuron_client::engine::light::LIGHT_DIRECTIONAL, false);
+    light.set_color_bytes(colour);
+    light.d3d.range = TUNNEL_LIGHT_RANGE;
+    light.set_direction(direction);
+    light.enable();
+    light.set_position(pos);
+    light
+}
+
 /// The most lights an object is lit by (`CollectNearbyLights`' four slots).
 const MAX_OBJECT_LIGHTS: usize = 4;
 
@@ -443,16 +460,9 @@ impl SceneLights {
                 unlit: false,
             };
         };
-        // `FGateTunnel::EnterState1`'s light with the flicker's colour and
-        // direction; the tunnel's draw, which comes before the ship's, has
-        // switched it on.
-        let mut light = EngineLight::new(-1);
-        light.set_type(neuron_client::engine::light::LIGHT_DIRECTIONAL, false);
-        light.set_color_bytes(colour);
-        light.d3d.range = TUNNEL_LIGHT_RANGE;
-        light.set_direction(direction);
-        light.enable();
-        light.set_position(pos);
+        // The tunnel's draw, which comes before the ship's, has switched it
+        // on.
+        let mut light = tunnel_light(direction, colour, pos);
         let mut ambient = ambient_fractions(packed);
         let near = light.apply_nearby(pos, &mut ambient, now);
         ModelLighting {

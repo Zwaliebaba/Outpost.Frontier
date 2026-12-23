@@ -175,6 +175,11 @@ pub struct DamageList {
     pub cause: u32,
     /// `InflictorId`.
     pub inflictor_id: u32,
+    /// `InflictorOwner`, the inflictor's player. It never travels: the wire
+    /// has no field for it and [`DamageList::get`] leaves 0, but in single
+    /// player the client gets the server's list itself, with the owner in
+    /// it, as from rpclocal (`MarshalDamageObject` assigns the whole list).
+    pub inflictor_owner: u32,
     /// The entries, at most 65 535.
     pub entries: Vec<DamageEntry>,
 }
@@ -220,6 +225,7 @@ impl DamageList {
             destroyed,
             cause,
             inflictor_id,
+            inflictor_owner: 0,
             entries,
         })
     }

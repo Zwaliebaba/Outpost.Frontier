@@ -1397,9 +1397,63 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
     }
 }
 
-/// A field's band in the space draw (D1724, PT42): `CliAsteroidUpdate`'s
-/// `BandUpdate` (with `ASTEROIDS`, `[EFFECTS]`, the common field and
-/// `ASTEROID_EXT` in (0, 3)), its `band` record (`[EFFECTS]` and
+/// The bands' part of `CliAsteroidUpdate` (D1724, PT42) for every field:
+/// `BandUpdate` of its own band and its exclusion bands, with `ASTEROIDS`,
+/// `[EFFECTS]`, the common field and `ASTEROID_EXT` in (0, 3).
+///
+/// The second update bakes the band's light, once for the whole stay in the
+/// system. The fields' update runs in every frame, in the jump tunnel too
+/// (PT125): after a jump the new system's bands are baked there and keep the
+/// tunnel's light. The reference enters the new system at the end of the
+/// frame (`ProcessPendingSystemSwitch`), the port before the rest of its
+/// update, so the frame of the switch is left out
+/// ([`SpaceApp::system_switched`]). Runs after [`update_scene`], which files
+/// the frame's lights.
+pub fn update_bands(
+    app: &mut SpaceApp,
+    fields: &mut crate::environment::entry::EntryFields,
+    now: f32,
+) {
+    if std::mem::take(&mut app.system_switched) {
+        return;
+    }
+    let options = app.asteroid_options;
+    let ext = options.asteroid_ext;
+    if !options.asteroids || !options.effects || ext <= 0 || ext >= 3 {
+        return;
+    }
+    let Some(cam_pos) = app
+        .cameras
+        .active_camera()
+        .map(|c| c.camera.world_pos.to_words())
+    else {
+        return;
+    };
+    let ambient = app.scene.base_ambient();
+    let scene = &app.scene;
+    let lights_at = |zone_pos: [f32; 3]| move || scene.lights.band_lights(zone_pos, ambient, now);
+    for field in fields.fields.iter_mut().filter(|f| f.file.opened) {
+        if let Some(ring) = field.band.as_mut() {
+            ring.update(cam_pos, &lights_at(ring.zone_pos));
+        }
+        // The exclusion bands: `near_field_fraction(camera, 1000)` of the
+        // common field once, each band's cap set to it, then its update.
+        if !field.exclusion_bands.is_empty() {
+            let camera = neuron_core::math::Vector::new(cam_pos[0], cam_pos[1], cam_pos[2]);
+            let fraction = game_sim::object::field::FieldRuntime::new(
+                game_sim::data::asteroid_field::AsteroidField::default(),
+            )
+            .near_field_fraction(field.band_zone.as_ref(), camera, 1000.0);
+            for ring in &mut field.exclusion_bands {
+                ring.max_alpha = fraction;
+                ring.update(cam_pos, &lights_at(ring.zone_pos));
+            }
+        }
+    }
+}
+
+/// A field's band in the space draw (D1724, PT42), after its update
+/// ([`update_bands`]): its `band` record (`[EFFECTS]` and
 /// `ASTEROID_EXT` not 0), then
 /// `CliAsteroidDrawFarPiece` for each of its pieces the camera's sphere
 /// test keeps (`ASTEROID_EXT` in (0, 3) and `[EFFECTS]`), queued among the
@@ -1434,24 +1488,6 @@ fn band_frame(
     let ambient = app.scene.base_ambient();
     let scene = &app.scene;
     let lights_at = |zone_pos: [f32; 3]| move || scene.lights.band_lights(zone_pos, ambient, now);
-    if options.asteroids && options.effects && field.file.opened && ext > 0 && ext < 3 {
-        if let Some(ring) = field.band.as_mut() {
-            ring.update(cam_pos, &lights_at(ring.zone_pos));
-        }
-        // The exclusion bands: `near_field_fraction(camera, 1000)` of the
-        // common field once, each band's cap set to it, then its update.
-        if !field.exclusion_bands.is_empty() {
-            let camera = neuron_core::math::Vector::new(cam_pos[0], cam_pos[1], cam_pos[2]);
-            let fraction = game_sim::object::field::FieldRuntime::new(
-                game_sim::data::asteroid_field::AsteroidField::default(),
-            )
-            .near_field_fraction(field.band_zone.as_ref(), camera, 1000.0);
-            for ring in &mut field.exclusion_bands {
-                ring.max_alpha = fraction;
-                ring.update(cam_pos, &lights_at(ring.zone_pos));
-            }
-        }
-    }
     // `DrawScene` walks the far helpers only outside a field's core
     // (`G_FieldEnclosure != 2`): inside one the band is neither recorded
     // nor drawn (neb1, from f220).
@@ -1945,6 +1981,19 @@ pub fn update_scene<T>(
         app.effects.place_equip_game_lights(world);
     }
     app.scene.lights.game = app.effects.game_lights.enabled_lights();
+    // The jump tunnel's light, on the same list while it is on.
+    let player_id = link.receiver.player.character_id;
+    if let Some((direction, colour)) = link.receiver.jumps.player_tunnel_lighting(player_id).light {
+        let ship = link
+            .receiver
+            .objects
+            .find(player_id, 1)
+            .and_then(|(_, o)| o.handle)
+            .and_then(|h| world.get(h))
+            .map_or([0.0; 3], |o| o.engine.position.to_words());
+        let light = crate::scene_lights::tunnel_light(direction, colour, ship);
+        app.scene.lights.game.push(light);
+    }
     let objects = &link.receiver.objects;
     let pieces: Vec<_> = app
         .destruction
@@ -2367,6 +2416,8 @@ pub struct SpaceApp {
     pub entry_exteriors: Vec<EntryExterior>,
     /// The nebula shape files the engine has loaded.
     pub nebula_shape_files: std::collections::BTreeSet<Vec<u8>>,
+    /// The frame's update entered another system ([`update_bands`]).
+    pub system_switched: bool,
     /// The space dust around the camera (`space_dust.cpp`), its system
     /// dust read at the first frame.
     pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
@@ -2577,6 +2628,7 @@ impl SpaceApp {
             nebulae: None,
             entry_exteriors: Vec::new(),
             nebula_shape_files: std::collections::BTreeSet::new(),
+            system_switched: false,
             dust: crate::environment::dust::SpaceDust::default(),
             dust_loaded: false,
             dust_detail: 1.0,
@@ -3290,6 +3342,7 @@ where
         if let Some(system) = process_pending_system_switch(link, world, fields) {
             star_sys_leave(app, &mut weapons);
             app.system = system;
+            app.system_switched = true;
             app.entry_exteriors = entry_exteriors(fields);
         }
     }

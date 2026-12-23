@@ -14,6 +14,7 @@
 //!   run's from its first billboard draw to its first light draw
 //!   (`CliEquipLightInit`), and nothing else between them. A run without
 //!   any fails.
+//! - `the_first_cubes_take_the_clients_empty_cube_frequency` (PT122).
 //!
 //! The run's details are the oracle job's: its `PerfOptions.ini` applies
 //! the `Asteroids` and `Nebula` options at 0, so each field keeps a quarter
@@ -814,4 +815,172 @@ fn or03s_ring_dust_draws_as_the_oracle_draws() {
     );
     println!("or03: runs in the C++ run {cpp:?}");
     assert_eq!(port, cpp, "the draws at system entry");
+}
+
+/// PT122: in single player the fields the server walks are the client's
+/// (`SrvAsteroid_MapSystem`), so the cubes made about the ships in the first
+/// step already leave some empty at the client's float frequency. In `fc06`
+/// a ship near the place of run neb4's ship 12 looks along the cube at
+/// (-12200, -200, 11800), which is empty at the Reppu field's 0.3: its rock,
+/// which the server's truncated 0 would place, is not there.
+#[test]
+fn the_first_cubes_take_the_clients_empty_cube_frequency() {
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+
+    const EMPTY_CUBES_ROCK: u32 = 0x9060_214d;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let data = Arc::new(data);
+    let system = create_id(b"fc06");
+    // Whether that rock is there, and how many rocks are.
+    let rocks = |client: bool| {
+        let wc = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world =
+            World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")));
+        if client {
+            let mut objects = ClientObjects::default();
+            let mut fields = EntryFields::default();
+            let _ =
+                game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
+        }
+        // The server's load after it keeps the client's fields.
+        world.load_asteroid_fields(system);
+        let spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(-12380.0, -86.0, 12328.0),
+            Matrix::IDENTITY,
+        );
+        world.spawn_ship(system, &spawn).expect("the ship");
+        world.step(system, 1.0 / 30.0);
+        let field_rocks: usize = world
+            .asteroid_fields(system)
+            .iter()
+            .flat_map(|f| f.cubes.values())
+            .map(|c| c.rocks.len())
+            .sum();
+        (
+            world.find_field_rock(EMPTY_CUBES_ROCK).is_some(),
+            field_rocks,
+        )
+    };
+    let (server, client) = (rocks(false), rocks(true));
+    println!("the server's own load: {server:?}, the client's fields: {client:?}");
+    assert!(server.0, "the cube holds rocks at frequency 0");
+    assert!(!client.0, "the cube is empty at the client's");
+    assert!(client.1 > 0 && client.1 < server.1);
+}
+
+/// PT125: after a jump the new system's asteroid bands are baked in the
+/// jump tunnel, with the tunnel's light. The C++ client's run jg1 (run
+/// 51236108699) jumps from he01 to he03; its `band` records at the arrival
+/// name one light more than the system's, first in each bake: direction
+/// (0.0539636, -0.696142, 0.715873), colour (167, 167, 209). The four
+/// fields' bands of he03 baked with that light have the C++'s two sides.
+///
+/// The frame that enters the system is not an update of the bands, the next
+/// one counts, and the one after bakes; the bake stays when the light goes.
+#[test]
+fn he03s_bands_keep_the_jump_tunnels_light() {
+    use game_app::space_state::{SpaceApp, update_bands};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut fields = EntryFields::default();
+    let system = create_id(b"he03");
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut ClientObjects::default(),
+        &mut fields,
+        system,
+    );
+    let path = game_app::star_system::system_file_path(&world, system).expect("he03's path");
+    let file = game_app::star_system::StarSystemFile::load(&source, &path).expect("he03's file");
+    let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+    let _ = app.cameras.switch_mode(b"third_person");
+    let igraph = std::fs::read(root.join("data/igraph.ini")).expect("igraph.ini");
+    assert!(app.scene.graphs.load(b"igraph.ini", igraph) > 0);
+    app.scene.set_system(Some(&file), &path);
+    app.scene.lights.game = vec![game_app::scene_lights::tunnel_light(
+        [0.053_963_6, -0.696_142, 0.715_873],
+        [167, 167, 209],
+        [6266.9, -193.5, 85650.0],
+    )];
+    app.scene.lights.rebuild_grid();
+
+    app.system_switched = true;
+    let baked = |fields: &EntryFields| -> Vec<bool> {
+        fields
+            .fields
+            .iter()
+            .filter_map(|f| f.band.as_ref().map(|b| b.baked))
+            .collect()
+    };
+    for _ in 0..2 {
+        update_bands(&mut app, &mut fields, 0.0);
+        assert_eq!(baked(&fields), [false; 4]);
+    }
+    update_bands(&mut app, &mut fields, 0.0);
+    assert_eq!(baked(&fields), [true; 4]);
+    // Out of the tunnel the light is gone; the bands keep it.
+    app.scene.lights.game.clear();
+    app.scene.lights.rebuild_grid();
+    update_bands(&mut app, &mut fields, 0.0);
+
+    let cpp: [(u32, [f32; 3], [f32; 3]); 4] = [
+        (
+            0xafc1_a547,
+            [0.204_537, 0.215_302, 0.419_839],
+            [1.0, 1.0, 0.964_108],
+        ),
+        (
+            0x9937_e8c7,
+            [0.493_879, 0.4043, 0.470_626],
+            [1.0, 0.893_095, 0.840_08],
+        ),
+        (
+            0xb0e5_73c7,
+            [0.874_559, 0.645_262, 0.478_556],
+            [0.934_125, 0.873_362, 0.966_309],
+        ),
+        (
+            0x9128_b144,
+            [0.659_401, 0.507_193, 0.445_873],
+            [1.0, 0.954_449, 0.999_101],
+        ),
+    ];
+    for (zone, a, b) in cpp {
+        let field = fields.fields.iter().find(|f| f.zone == zone).expect("zone");
+        let point = field.band.as_ref().expect("its band").points[0];
+        println!("{zone:x}: {:?} {:?}", point.side_a, point.side_b);
+        for (got, want) in point
+            .side_a
+            .iter()
+            .chain(&point.side_b)
+            .zip(a.iter().chain(&b))
+        {
+            assert!((got - want).abs() < 2e-5, "{zone:x}: {got} for {want}");
+        }
+    }
 }
