@@ -1164,6 +1164,15 @@ thread_local! {
     static SEND_GROUPS_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// The server frames until that draw, 0 for none.
     static MARK_FRAME_IN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The server frames with the player's ship in space after which
+    /// [`KillingSession`] lands an NPC's ship ([`land_a_ship`]), and
+    /// whether at the docking ring or without a dock.
+    static LAND_SHIP_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
+    /// The server frames after that landing until the player's ship lands
+    /// too, and whether at the ring; `None` leaves it in space.
+    static LAND_PLAYER_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
+    /// The id of the ship [`land_a_ship`] landed, 0 before.
+    static LANDED_SHIP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The local server, which destroys the player's ship as damage does
@@ -1180,6 +1189,7 @@ impl Session for KillingSession {
     fn update(&mut self) {
         self.0.update();
         send_groups(&mut self.0);
+        land_a_ship(&mut self.0);
         let Some(left) = KILL_PLAYER_AFTER.get() else {
             return;
         };
@@ -1225,6 +1235,75 @@ impl Session for KillingSession {
     fn take_affect_trace(&mut self) -> Vec<game_app::oracle::trace::Trace> {
         self.0.take_affect_trace()
     }
+    fn oracle_destroy_label(&mut self, label: &str) -> i32 {
+        self.0.oracle_destroy_label(label)
+    }
+}
+
+/// [`LAND_SHIP_AFTER`]'s step, in the server's pump: the NPC's ship nearest
+/// to Manhattan's docking ring, put 300 m before it at rest, joins the
+/// system's dock queue as one that lands there.
+fn land_a_ship(session: &mut outpost_frontier::local_server::LocalSession) {
+    let (landed, player) = (LANDED_SHIP.get() != 0, LAND_PLAYER_AFTER.get());
+    let own_turn = player.filter(|_| landed);
+    let Some((left, at_ring)) = own_turn.or(LAND_SHIP_AFTER.get()) else {
+        return;
+    };
+    let mut cx = session.host().cx();
+    let own = cx.logic.players.get(1).map_or(0, |p| p.ship_object_id);
+    let ring = cx
+        .world
+        .find(neuron_core::id::create_id(b"Dock_Ring_he01_01"));
+    let (Some(own_ship), Some(ring)) = ((own != 0).then(|| cx.world.find(own)).flatten(), ring)
+    else {
+        return;
+    };
+    let he01 = neuron_core::id::create_id(b"he01");
+    let base = cx.world.get(ring).and_then(|o| o.as_equipped());
+    let base = base.expect("the ring's equipment").docking_point_base;
+    let cell = if landed {
+        &LAND_PLAYER_AFTER
+    } else {
+        &LAND_SHIP_AFTER
+    };
+    cell.set(left.checked_sub(1).map(|left| (left, at_ring)));
+    if left > 0 {
+        return;
+    }
+    let dock = at_ring.then_some(ring);
+    if landed {
+        game_logic::world::queue_dock(&mut cx, he01, Some(own_ship), dock, base, true);
+        return;
+    }
+    let to = cx.world.get(ring).expect("the ring").engine.position;
+    let far = |p: neuron_core::math::Vector| (p.x - to.x).hypot(p.y - to.y).hypot(p.z - to.z);
+    let ship = cx
+        .world
+        .objects_in(he01)
+        .into_iter()
+        .filter_map(|h| {
+            let o = cx.world.get(h)?;
+            let npc = o.as_ship().is_some() && !o.dead && o.simple.owner_player == 0;
+            npc.then_some((h, far(o.engine.position), o.simple.id))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let (ship, _, id) = ship.expect("an NPC's ship in he01");
+    let (_, port, facing) = cx.world.launch_pos(ring, 0);
+    let m = facing.m;
+    let before = neuron_core::math::Vector::new(
+        port.x - 300.0 * m[0][2],
+        port.y - 300.0 * m[1][2],
+        port.z - 300.0 * m[2][2],
+    );
+    cx.world
+        .beam_object(ship, before, neuron_core::math::Matrix::IDENTITY);
+    // The player has it as the target.
+    if let Some(own) = cx.world.find(own) {
+        let sub = game_app::player_target::SUBOBJ_ID_NONE;
+        let _ = game_app::player_target::set_target(cx.world, own, Some(ship), sub);
+    }
+    game_logic::world::queue_dock(&mut cx, he01, Some(ship), dock, base, true);
+    LANDED_SHIP.set(id);
 }
 
 /// [`SEND_GROUPS_AFTER`]'s step, in the server's pump.
@@ -2543,6 +2622,15 @@ struct ProbeOut {
     holds: Vec<Hold>,
     /// What the marks' run saw ([`follow_a_mark`]).
     marks: Marks,
+    /// The landed NPC's ship on the client in each frame from its landing
+    /// on ([`land_a_ship`]): its place, `None` once its record is gone.
+    landing: Vec<Option<neuron_core::math::Vector>>,
+    /// The frames of that landing in which the player's ship had a target
+    /// that is still there, had the landing ship among its contacts, or
+    /// something could hit it.
+    landing_seen: u32,
+    /// The last base the player was in before the script's quit, 0 for none.
+    base: u32,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2659,6 +2747,9 @@ fn fly_probe_with(
             bullets: BulletCount::default(),
             beams: Vec::new(),
             holds: Vec::new(),
+            landing: Vec::new(),
+            landing_seen: 0,
+            base: 0,
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2675,6 +2766,9 @@ fn fly_probe_with(
     let mut bullets = BulletCount::default();
     let mut beams = Vec::new();
     let mut holds = Vec::new();
+    let mut landing = Vec::new();
+    let mut landing_seen = 0;
+    let mut base = 0;
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
@@ -2689,7 +2783,7 @@ fn fly_probe_with(
         };
         let (session, client) =
             start_local_server(&info, clock).expect("the server starts on outdir");
-        Some((Box::new(session), client))
+        Some((Box::new(KillingSession(session)), client))
     };
     let mut t = 0.0;
     let mut oracle = OracleRun {
@@ -2996,6 +3090,40 @@ fn fly_probe_with(
         if name.starts_with(HELD_RUN) {
             hold_a_ship(&mut cx, name);
         }
+        if let docked @ 1.. = cx.core.location.current_base {
+            base = docked;
+        }
+        if let id @ 1.. = LANDED_SHIP.get()
+            && let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref())
+        {
+            let record = link.receiver.objects.find(id, 1);
+            let world = session.world_ref();
+            let me = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1);
+            let target = me
+                .and_then(|(_, o)| world.inspect(o.handle?)?.ship?.target)
+                .is_some_and(|t| world.get(t).is_some());
+            let solid = record
+                .and_then(|(_, o)| world.body(o.handle?))
+                .and_then(|(system, body)| Some(world.physics(system)?.collision_state(body)));
+            let solid = solid == Some(true);
+            // The contacts are the player's scanner's list.
+            let scans = me.and_then(|(_, o)| o.handle).map(|h| world.scan_list(h));
+            let scanned = scans.unwrap_or_default().into_iter().any(|h| {
+                let ship = world.get(h);
+                ship.is_some_and(|o| o.simple.id == id)
+            });
+            // The first frame is the server's landing itself.
+            if !landing.is_empty() && (target || solid || scanned) {
+                landing_seen += 1;
+            }
+            landing.push(record.map(|(_, o)| {
+                let ship = o.handle.and_then(|h| session.world_ref().get(h));
+                ship.map_or(neuron_core::math::Vector::ZERO, |o| o.engine.position)
+            }));
+        }
         if name == MARKS_RUN {
             follow_a_mark(&mut cx, &mut marks);
         }
@@ -3261,6 +3389,9 @@ fn fly_probe_with(
         bullets,
         beams,
         holds,
+        landing,
+        landing_seen,
+        base,
         marks,
         autosave,
         listener,
@@ -5167,6 +5298,97 @@ fn a_marked_ship_stays_the_target_beyond_ten_kilometres() {
     assert_eq!(marks.near, (40, 0), "{marks:?}");
     assert_eq!(marks.far, (39, 0), "{marks:?}");
     assert!(marks.unmarked.is_some_and(|f| f <= 2), "{marks:?}");
+}
+
+/// The landing's run: Mission 2's save before Manhattan, where an NPC's ship
+/// lands at the docking ring (or without a dock); its places on the client.
+fn land_before_manhattan(name: &str, at_ring: bool, player: Option<(u32, bool)>) -> ProbeOut {
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-32600, 0, -28810],
+        rotate: [0, 0, 0],
+    };
+    LANDED_SHIP.set(0);
+    LAND_SHIP_AFTER.set(Some((300, at_ring)));
+    LAND_PLAYER_AFTER.set(player);
+    let run = fly_scene(
+        name,
+        (7, 2),
+        &start,
+        &["key_save_first_save_game"],
+        &|s| s.to_owned(),
+        if player.is_some() {
+            "wait 1400\n"
+        } else {
+            "wait 600\n"
+        },
+        u32::MAX,
+    );
+    LANDED_SHIP.set(0);
+    LAND_SHIP_AFTER.set(None);
+    LAND_PLAYER_AFTER.set(None);
+    run.expect("the game's data")
+}
+
+/// PT127: an NPC's ship that lands at a docking ring flies into it for 3 s on
+/// the client (`Action_Land`), the server having let go of it at once, and
+/// goes with its record after that.
+#[test]
+fn a_landing_ship_flies_into_the_ring() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let out = land_before_manhattan("m01-land-ring", true, None);
+    let landing = &out.landing;
+    assert_eq!(
+        out.landing_seen, 0,
+        "a target, a contact or solid as it lands"
+    );
+    let seen: Vec<_> = landing.iter().map_while(|p| *p).collect();
+    assert!((85..=100).contains(&seen.len()), "{} frames", seen.len());
+    let (a, b) = (seen[2], seen[seen.len() - 1]);
+    let run = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);
+    // 50 m/s more each second from the ship's own speed on, 100 at most.
+    assert!((200.0..=300.0).contains(&run), "flew {run} m: {a:?} {b:?}");
+    assert!(landing[seen.len()..].iter().all(Option::is_none));
+}
+
+/// The player's ship lands a second after the NPC's, at the ring and
+/// without a dock, which has the client leave space during the NPC's run:
+/// the player is in the base, and nothing is left of the ship.
+#[test]
+fn the_player_docks_while_another_ship_lands() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    for (name, at_ring, frames) in [
+        ("m01-land-both", true, 85..=100),
+        ("m01-land-leave", false, 30..=60),
+    ] {
+        let out = land_before_manhattan(name, true, Some((30, at_ring)));
+        assert_eq!(out.lands.len(), 2, "{:?}", out.lands);
+        assert_eq!(out.base, neuron_core::id::create_id(b"he01_01_base"));
+        let seen = out.landing.iter().take_while(|p| p.is_some()).count();
+        assert!(frames.contains(&seen), "{name}: {seen} frames");
+        assert!(out.landing[seen..].iter().all(Option::is_none));
+    }
+}
+
+/// The same without a dock (Mission 7's Quintaine): the ship goes at once,
+/// its record too.
+#[test]
+fn a_ship_that_lands_without_a_dock_goes_at_once() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let landing = land_before_manhattan("m01-land-none", false, None).landing;
+    assert!(landing.len() > 100, "{}", landing.len());
+    let seen = landing.iter().take_while(|p| p.is_some()).count();
+    assert!(seen <= 2, "{seen} frames");
+    assert!(landing[seen..].iter().all(Option::is_none));
 }
 
 /// `Act_DockRequest` (Mission 12): near the lair in ep02 the mission asks

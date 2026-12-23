@@ -619,6 +619,13 @@ impl Jumps {
         jump.tunnel.and_then(|i| self.tunnels.get(i))
     }
 
+    /// Whether `ship`'s jump state (`+0x158`) is set: from the gate's
+    /// jump-out to a second after the arrival.
+    #[must_use]
+    pub fn jumping(&self, ship: u32) -> bool {
+        self.ships.get(&ship).is_some_and(|jump| jump.state != 0)
+    }
+
     /// `SpaceObjDrawPass`'s jump arm: whether `player`'s jump is in the
     /// tunnel (states 2 and 3), and its `JumpShipEffectColor` (the clear
     /// colour) when it has one.
@@ -879,7 +886,9 @@ mod tests {
         };
         let ship = ObjHandle::from_key(5);
         let mut rand = neuron_core::rng::CrtRand::default();
+        assert!(!jumps.jumping(7));
         jumps.begin_out(&mut rand, 7, true, 0, 0x40, 99, None);
+        assert!(jumps.jumping(7) && !jumps.jumping(8), "from its start");
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut steps = Vec::new();
         for _ in 0..30 {
@@ -901,6 +910,7 @@ mod tests {
             jumps.ships[&7].state, 3,
             "state 3 waits for the jump-in order"
         );
+        assert!(jumps.jumping(7));
         let exit = (Vector::new(1.0, 2.0, 3.0), Matrix::IDENTITY);
         assert!(jumps.begin_in(7, true, exit));
         let mut steps = Vec::new();
@@ -925,6 +935,7 @@ mod tests {
             ]
         );
         assert!(jumps.ships.is_empty(), "the jump ended");
+        assert!(!jumps.jumping(7));
     }
 
     #[test]
