@@ -430,6 +430,18 @@ pub struct PlayerState {
     pub collision_pause: Option<f64>,
 }
 
+impl PlayerState {
+    /// The lists `TeardownConnectLists` and `PreConnectReset` both clear:
+    /// the equipment (its generation stays), the missions' objectives and
+    /// the visit flags. The collision groups are the selected record's,
+    /// which the next selection replaces.
+    pub fn clear_connect_lists(&mut self) {
+        self.equipment.clear();
+        self.best_paths.paths.clear();
+        self.visited.clear();
+    }
+}
+
 /// A munition the server made (`CreateDroppedProjectile` and
 /// `SendServerCreateGuided`), for the space frame: its object when the
 /// shared world has it (`find`), and the launcher that let it go

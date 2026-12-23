@@ -840,10 +840,15 @@ impl Game<'_, '_> {
 
     /// The first character of the page loaded into its base.
     fn load_the_first(&mut self) {
+        self.load_row(1);
+    }
+
+    /// The character in the page's table row loaded into its base.
+    fn load_row(&mut self, row: u32) {
         let table = self.find::<UiFastTable>().unwrap();
         self.ui().with_widget(table, (), |w, ui| {
             let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
-            t.select_row(ui, table, 1);
+            t.select_row(ui, table, row);
         });
         self.click(char_select::CMD_LOAD);
         // The page's request leaves the menu's scene before the character is
@@ -1437,6 +1442,99 @@ fn the_pause_menu_leaves_a_server() {
         neuronet::confirm::click(game.ui(), question, true);
         game.until("logout", |g| g.players() == 0);
         game.until("server page", Game::on_server_page);
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// PT188: another character through the address book starts with its own
+/// map, and what it discovers reaches the server and its own file.
+#[test]
+fn another_character_does_not_keep_the_firsts_map() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-visits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("visits", Remote::real(server.clone()), |game, _| {
+        // The client's flags and the server's know the system.
+        fn known(game: &Game, system: u32) -> (bool, bool) {
+            let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+            let remote = game.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let players = &logic.logic.players;
+            let slot = players.get(players.active_ids().next().unwrap()).unwrap();
+            let pending = slot.pending_visits.iter().any(|(id, _)| *id == system);
+            (
+                player.visited.contains_key(&system),
+                pending || slot.visits.contains_key(&system),
+            )
+        }
+        fn discover(game: &mut Game, system: u32) {
+            assert_eq!(known(game, system), (false, false));
+            let core = &mut game.cx.core;
+            let world = core.session.as_mut().unwrap().world();
+            let link = core.link.as_mut().unwrap();
+            game_app::login::mark_system_visited(link, world, system);
+            game.until("the visit at the server", |g| known(g, system).1);
+            assert_eq!(known(game, system), (true, true));
+        }
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        // A system the game's data does not mark, which nobody was in.
+        let world = game.cx.core.session.as_mut().unwrap().world();
+        let systems = &world.data().universe.systems;
+        let open: Vec<u32> = systems
+            .iter()
+            .filter(|(_, s)| s.visit & 0x81 == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        let new = open
+            .into_iter()
+            .find(|&id| known(game, id) == (false, false));
+        let system = new.expect("a system to discover");
+        let marked = format!("visit = {system}, ");
+        discover(game, system);
+        let waypoints = &mut game
+            .cx
+            .core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .waypoints;
+        assert!(waypoints.add(neuron_core::math::Vector::default(), system, 0));
+
+        game.pause_menu(1);
+        game.character_page();
+        let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+        assert!(player.visited.is_empty(), "{:?}", player.visited);
+        assert!(player.equipment.is_empty() && player.best_paths.paths.is_empty());
+        assert_eq!((player.ship_arch, player.waypoints.count()), (0, 0));
+
+        game.create_character("Trent", &["Juni", "Trent"]);
+        game.load_row(2);
+        discover(game, system);
+        // Its own server's file, once it has left.
+        game.pause_menu(1);
+        game.character_page();
+        game.leave_character_page();
+        game.until("logout", |g| g.players() == 0);
+        let mut files = 0;
+        let accounts = server.join("Accts").join("MultiPlayer");
+        for account in fs::read_dir(&accounts).unwrap().flatten() {
+            for file in fs::read_dir(account.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|e| e == "fl") {
+                    let text = fs::read(file.path()).unwrap();
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    assert_eq!(text.matches(&marked).count(), 1, "{text}");
+                    files += 1;
+                }
+            }
+        }
+        assert_eq!(files, 2, "both characters' files");
     });
     let _ = fs::remove_dir_all(server);
 }

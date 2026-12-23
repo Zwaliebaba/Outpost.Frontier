@@ -1576,12 +1576,36 @@ impl<C: Clock> ClientCore<'_, C> {
         lines
     }
 
+    /// `PreConnectReset` where the link stays, as the character page is
+    /// entered: nothing of the last character is left for the next one.
+    /// Another server has a new receiver.
+    fn pre_connect_reset(&mut self, ui: &mut Ui) {
+        if let Some(link) = self.link.as_mut() {
+            let player = &mut link.receiver.player;
+            player.ship_arch = 0;
+            let _ = player.waypoints.reset();
+            player.clear_connect_lists();
+        }
+        let mut host = ClientStoryHost {
+            ui: Some(ui),
+            world: None,
+            single: !self.multiplayer,
+            sends: Vec::new(),
+        };
+        self.story_star.reset(&mut host);
+        self.story_star.set_rank_up(0);
+    }
+
     /// `ShutdownServerConnection`: unless an intro mode is requested, the
     /// server shut down (its `Shutdown` calls the client's) and dropped.
     /// The login manager's `Logout` asks the server to drop the connection,
     /// which the dropped session does.
     pub fn shutdown_server_connection(&mut self) {
         if self.intro_mode_request != 0 {
+            // `TeardownConnectLists`: the link stays, the lists do not.
+            if let Some(link) = self.link.as_mut() {
+                link.receiver.player.clear_connect_lists();
+            }
             return;
         }
         // `ChatResetForDisconnect`.
@@ -3900,6 +3924,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.remote_answer.take()
     }
     fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.pre_connect_reset(ui);
         self.hide_chat_window();
         let info = self.current_server.as_ref()?.1.info.clone();
         let page = *self
