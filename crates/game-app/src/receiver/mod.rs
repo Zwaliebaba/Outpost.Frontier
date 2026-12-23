@@ -633,7 +633,12 @@ impl ClientReceiver {
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
                     let own = |w: &mut World, system| own_objects::create_ship(w, system, &m);
-                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked, own);
+                    let mut world = world;
+                    let kind = ClientObjectKind::Ship;
+                    self.create(world.as_deref_mut(), c, &m.object, kind, marked, own);
+                    if let Some(world) = world.filter(|_| !self.single_player) {
+                        self.name_pilot(world, m.object.vibe_group_id.cast_signed());
+                    }
                 }
                 ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
@@ -1202,14 +1207,6 @@ impl ClientReceiver {
         };
         #[allow(clippy::cast_possible_wrap)]
         let key = info.target as i32;
-        let names = self
-            .fmt_names
-            .get_or_insert_with(|| {
-                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
-                    world.data(),
-                ))
-            })
-            .clone();
         let (vibes, rep) = world.vibes();
         if !self.single_player {
             vibes.ensure_exists(key);
@@ -1222,17 +1219,9 @@ impl ClientReceiver {
         let display = if name2.mad_lib_id == 0 {
             info.display_name.clone()
         } else {
-            let catalogs = self.catalogs.as_deref();
-            let names = |tag, id| names.name_ids(tag, id);
-            let store = std::cell::RefCell::new(&mut *vibes);
-            crate::neuronet::news::fmt_sprintf_in(
-                catalogs,
-                &names,
-                &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
-                &name2,
-                0x18,
-            )
+            self.printed_name(world, &name2)
         };
+        let (vibes, rep) = world.vibes();
         let rank = vibes.rank(key).1;
         let count = info.relations.len() % 0x100;
         let relations: Vec<(u32, f32)> = info.relations[..count]
@@ -1249,6 +1238,42 @@ impl ClientReceiver {
             &display,
             rep,
         );
+    }
+
+    /// `FmtStrSprintf(name, buffer, 0x18)`: a pilot's name printed for the
+    /// display name.
+    fn printed_name(&mut self, world: &mut World, name: &FmtStr) -> Vec<u16> {
+        let names = self.fmt_names.get_or_insert_with(|| {
+            std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                world.data(),
+            ))
+        });
+        let names = std::rc::Rc::clone(names);
+        let names = |tag, id| names.name_ids(tag, id);
+        let catalogs = self.catalogs.as_deref();
+        let store = std::cell::RefCell::new(world.vibes().0);
+        crate::neuronet::news::fmt_sprintf_in(
+            catalogs,
+            &names,
+            &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
+            name,
+            0x18,
+        )
+    }
+
+    /// The end of `SendServerCreateShip` outside single player
+    /// (`client_iclient_space.cpp:676-693`): a pilot whose second name is a
+    /// text of the game's gets it printed as the display name, which the
+    /// server sends for players only.
+    fn name_pilot(&mut self, world: &mut World, vibe: i32) {
+        let Some((name1, name2, _)) = world.vibes().0.name(vibe) else {
+            return;
+        };
+        if name2.mad_lib_id != 0 {
+            let printed = self.printed_name(world, &name2);
+            let vibes = world.vibes().0;
+            vibes.set_name(vibe, &name1, &name2, Some(&printed));
+        }
     }
 
     /// `IClientImpl::SendServerMiscObjUpdateAffiliation` (slot 116,
