@@ -887,8 +887,8 @@ fn the_first_cubes_take_the_clients_empty_cube_frequency() {
 /// (0.0539636, -0.696142, 0.715873), colour (167, 167, 209). The four
 /// fields' bands of he03 baked with that light have the C++'s two sides.
 ///
-/// The frame that enters the system is not an update of the bands, the next
-/// one counts, and the one after bakes; the bake stays when the light goes.
+/// The first update counts, the second bakes; the bake stays when the light
+/// goes.
 #[test]
 fn he03s_bands_keep_the_jump_tunnels_light() {
     use game_app::space_state::{SpaceApp, update_bands};
@@ -929,7 +929,6 @@ fn he03s_bands_keep_the_jump_tunnels_light() {
     )];
     app.scene.lights.rebuild_grid();
 
-    app.system_switched = true;
     let baked = |fields: &EntryFields| -> Vec<bool> {
         fields
             .fields
@@ -937,10 +936,8 @@ fn he03s_bands_keep_the_jump_tunnels_light() {
             .filter_map(|f| f.band.as_ref().map(|b| b.baked))
             .collect()
     };
-    for _ in 0..2 {
-        update_bands(&mut app, &mut fields, 0.0);
-        assert_eq!(baked(&fields), [false; 4]);
-    }
+    update_bands(&mut app, &mut fields, 0.0);
+    assert_eq!(baked(&fields), [false; 4]);
     update_bands(&mut app, &mut fields, 0.0);
     assert_eq!(baked(&fields), [true; 4]);
     // Out of the tunnel the light is gone; the bands keep it.

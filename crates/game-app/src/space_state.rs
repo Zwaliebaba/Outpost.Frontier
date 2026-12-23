@@ -1490,19 +1490,13 @@ fn resolve_exterior_shapes(app: &mut SpaceApp, models: &mut dyn crate::space_sce
 /// The second update bakes the band's light, once for the whole stay in the
 /// system. The fields' update runs in every frame, in the jump tunnel too
 /// (PT125): after a jump the new system's bands are baked there and keep the
-/// tunnel's light. The reference enters the new system at the end of the
-/// frame (`ProcessPendingSystemSwitch`), the port before the rest of its
-/// update, so the frame of the switch is left out
-/// ([`SpaceApp::system_switched`]). Runs after [`update_scene`], which files
-/// the frame's lights.
+/// tunnel's light. Runs after [`update_scene`], which files the frame's
+/// lights.
 pub fn update_bands(
     app: &mut SpaceApp,
     fields: &mut crate::environment::entry::EntryFields,
     now: f32,
 ) {
-    if std::mem::take(&mut app.system_switched) {
-        return;
-    }
     let options = app.asteroid_options;
     let ext = options.asteroid_ext;
     if !options.asteroids || !options.effects || ext <= 0 || ext >= 3 {
@@ -2508,8 +2502,6 @@ pub struct SpaceApp {
     pub entry_exteriors: Vec<EntryExterior>,
     /// The nebula shape files the engine has loaded.
     pub nebula_shape_files: std::collections::BTreeSet<Vec<u8>>,
-    /// The frame's update entered another system ([`update_bands`]).
-    pub system_switched: bool,
     /// The space dust around the camera (`space_dust.cpp`), its system
     /// dust read at the first frame.
     pub dust: crate::environment::dust::SpaceDust<neuron_client::render::effects::set::EffectId>,
@@ -2722,7 +2714,6 @@ impl SpaceApp {
             nebulae: None,
             entry_exteriors: Vec::new(),
             nebula_shape_files: std::collections::BTreeSet::new(),
-            system_switched: false,
             dust: crate::environment::dust::SpaceDust::default(),
             dust_loaded: false,
             dust_detail: 1.0,
@@ -3449,18 +3440,6 @@ where
         for m in app.own_updates.update(&link.receiver.objects, world, dt) {
             link.send(m);
         }
-        // `StarSysLeave`'s `CliAsteroidDestroyAll`: the old system's small
-        // rocks go, their effects left where they were.
-        if link.receiver.player.pending_jump_system != 0 {
-            fields.release_rocks(world);
-            rock_effects(app, link, world, fields, &mut weapons);
-        }
-        if let Some(system) = process_pending_system_switch(link, world, fields) {
-            star_sys_leave(app, &mut weapons);
-            app.system = system;
-            app.system_switched = true;
-            app.entry_exteriors = entry_exteriors(fields);
-        }
     }
     let ship = link
         .receiver
@@ -3585,8 +3564,8 @@ where
     };
     app.flight
         .update_mouse_flight(&mut player_ship, flight_frame);
-    // `ProcessPendingSystemSwitch`'s landing (the pending system switch
-    // before it is not ported).
+    // `ProcessPendingSystemSwitch`'s landing; its system switch waits for
+    // the frame's draw ([`switch_system`]).
     process_pending_land(link, Some(&*world));
     // A finished camera (slot 0x60, no object watched): without a player
     // ship the ship-lost message once (`NnExitPostShipLostMessage`, which
@@ -4409,6 +4388,41 @@ pub fn reap<T>(
         world.reap();
         let _ = world.take_events();
     }
+}
+
+/// `ProcessPendingSystemSwitch`'s system switch at the end of
+/// `UpdateSpaceState`, after `ClientObjDb_Reap`: the frame a jump or the
+/// server asks for the switch in is updated and drawn in the old system.
+/// The old system's small rocks go (`CliAsteroidDestroyAll`, their effects
+/// left where they were), then the ship, the client's records and the
+/// fields change over ([`process_pending_system_switch`]), and the old
+/// system's environment goes with the effects of the objects that went
+/// ([`sweep_weapons`]). Whether there was a switch.
+pub fn switch_system<T, S>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    session: &mut S,
+    mut weapons: WeaponsFrame<'_>,
+    fields: &mut crate::environment::entry::EntryFields,
+) -> bool
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+    S: Session + ?Sized,
+{
+    if link.receiver.player.pending_jump_system == 0 {
+        return false;
+    }
+    let world = session.world();
+    fields.release_rocks(world);
+    rock_effects(app, link, world, fields, &mut weapons);
+    let Some(system) = process_pending_system_switch(link, world, fields) else {
+        return false;
+    };
+    star_sys_leave(app, &mut weapons);
+    app.system = system;
+    app.entry_exteriors = entry_exteriors(fields);
+    sweep_weapons(app, link, session, weapons, 0.0);
+    true
 }
 
 /// The shots of other sources the delivery queued
