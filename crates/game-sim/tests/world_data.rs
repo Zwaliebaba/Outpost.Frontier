@@ -819,6 +819,49 @@ fn lose_the_generator(single_player: bool, player: bool, shot: bool) -> bool {
     true
 }
 
+/// PT118, `CAttachedEquip::Disconnect` on the client: an item destroyed
+/// without coming off or staying on (`FATE` 3 to 5) is the owner's
+/// `notify(6)`, with the item's instances as they stood; one that stays
+/// (`FATE_STAY`) or comes off as debris is not.
+#[test]
+fn an_item_gone_in_place_names_its_parts() {
+    use game_sim::equip::Fate;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no equipment");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(0.0, 0.0, 0.0));
+    let guns = world.unguided_guns(ship);
+    assert!(guns.len() >= 3);
+    for (gun, fate) in guns
+        .into_iter()
+        .zip([Fate::HealthProxy, Fate::Destroyed, Fate::Separated])
+    {
+        let root = world
+            .get(ship)
+            .and_then(|o| o.as_equipped())
+            .and_then(|eq| eq.equipment.by_id(gun))
+            .and_then(|e| e.attached.as_ref()?.attachment?.root_instance())
+            .expect("the gun's root");
+        let mut list = game_sim::object::damage::DamageList::default();
+        list.add_damage_entry(gun, 0.0, fate);
+        let (separations, in_place) = world.client_destroy_equipment(ship, &list);
+        assert_eq!(separations.len(), usize::from(fate == Fate::Separated));
+        if fate == Fate::HealthProxy {
+            assert_eq!(in_place.len(), 1, "{fate:?}");
+            assert_eq!(in_place[0].owner, ship);
+            assert_eq!(in_place[0].instances[0].0, root);
+        } else {
+            assert!(in_place.is_empty(), "{fate:?}");
+        }
+    }
+}
+
 #[test]
 fn scanner_lists_and_tractor_pulls() {
     use game_sim::equip::misc::TractorFailure;

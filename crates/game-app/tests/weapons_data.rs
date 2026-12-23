@@ -12,6 +12,7 @@
 //!   the guns' muzzle flashes start. The space frame flies the bolts; once
 //!   their lifetime ends the world drops them and the sweep lets go of
 //!   their client objects and effects.
+//! - `a_refused_shot_is_heard_and_a_shot_at_a_hostile_calls_for_battle_music`.
 //! - `a_disabled_launcher_sparks_until_it_works_again`.
 //!
 //! Without the data each prints a notice.
@@ -29,7 +30,7 @@ use game_app::weapons_fx::{FireCx, WeaponsFx};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::equip::EquipKind;
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
-use game_sim::object::{ObjHandle, World};
+use game_sim::object::{Command, ObjHandle, World};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -779,6 +780,202 @@ fn a_missiles_trail_sits_on_its_exhaust() {
     assert!(at.x.abs() < 1e-6, "{at:?}");
     assert!((at.y + 0.0062).abs() < 1e-4, "{at:?}");
     assert!((at.z - 0.504).abs() < 1e-3, "{at:?}");
+}
+
+/// Makes `from` feel `value` about `to` (`Vibe::AdjustAttitude`); a ship
+/// without a vibe gets one first.
+fn set_attitude(world: &mut World, from: ObjHandle, to: ObjHandle, value: f32) {
+    let mut vibe_of = |h: ObjHandle| {
+        let o = world.get(h).expect("the ship");
+        let (id, vibe) = (o.simple.id.cast_signed(), o.as_equipped().unwrap().vibe);
+        if vibe != -1 {
+            return vibe;
+        }
+        assert_eq!(world.vibes().0.alloc(id), 0);
+        world
+            .get_mut(h)
+            .and_then(|o| o.equipped.as_deref_mut())
+            .unwrap()
+            .vibe = id;
+        id
+    };
+    let (a, b) = (vibe_of(from), vibe_of(to));
+    let (vibes, reputation) = world.vibes();
+    assert_eq!(vibes.adjust_attitude(a, b, value, reputation), 0);
+}
+
+/// PT118, on the player's ship. In cruise its guns refuse to fire
+/// (`FireCruise`): the ship answers with `FIRE_FAILED_SOUND`, once for all
+/// of them and not again within `FIRE_FAILED_DELAY` (slot 0x1d0); then the
+/// sound that still plays starts over, one that ended starts again. A shot
+/// that goes calls for the battle music when the ship's target is hostile
+/// to it (`StarSysNoteTargetChange`), and only then.
+#[test]
+fn a_refused_shot_is_heard_and_a_shot_at_a_hostile_calls_for_battle_music() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db,
+        cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing was fired");
+        return;
+    };
+    let he01 = create_id(b"he01");
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(15000.0, 3000.0, -26000.0),
+        Matrix::IDENTITY,
+    );
+    let other = world.spawn_ship(he01, &spawn).expect("the other ship");
+    let general = &world.data().constants.general;
+    let (sound, delay) = (general.fire_failed_sound.0, general.fire_failed_delay);
+    let mut fx = game_app::fx_host::Hosts {
+        particles: neuron_client::render::effects::host::NoParticles,
+        sounds: game_app::fx_host::RecordingSounds {
+            known: vec![sound],
+            ..Default::default()
+        },
+    };
+    type Fx = game_app::fx_host::Hosts<
+        neuron_client::render::effects::host::NoParticles,
+        game_app::fx_host::RecordingSounds,
+    >;
+    let mut objects = ClientObjects::default();
+    for h in [ship, other] {
+        objects.register(
+            ClientObject {
+                id: world.get(h).expect("ship").simple.id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"he_fighter"),
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    let registered = objects.clone();
+    let mut effects = SpaceEffects {
+        beam_texture: Some(0),
+        ..SpaceEffects::default()
+    };
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let simulate = |world: &mut World, frames: u32| {
+        for _ in 0..frames {
+            space_frame::simulate(
+                world,
+                &registered,
+                he01,
+                PLAYER,
+                1.0 / 30.0,
+                &mut Default::default(),
+            );
+        }
+    };
+    let mut state = game_app::receiver::PlayerState::default();
+    let mut weapons = WeaponsFx::default();
+    let mut shoot = |world: &mut World,
+                     weapons: &mut WeaponsFx,
+                     state: &mut game_app::receiver::PlayerState,
+                     fx: &mut Fx| {
+        let at = world.get(ship).expect("ship").engine.position;
+        let aim = Vector::new(at.x, at.y, at.z - 1000.0);
+        let mut cx = FireCx {
+            world,
+            objects: &mut objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            fx,
+            options,
+            player: Some(ship),
+            player_id: 1,
+            first_person: false,
+            single_player: true,
+            player_state: Some(state),
+        };
+        let fired = weapons.fire_weapons(&mut cx, ship, &[], Some(aim), 1);
+        fired.first().map_or(0, |m| m.hardpoints.len())
+    };
+    // What the failed sound's source was told.
+    let heard = |fx: &mut Fx| -> Vec<String> {
+        std::mem::take(&mut fx.sounds.calls)
+            .into_iter()
+            .filter(|c| c.starts_with("rewind") || c.contains(&format!("{sound:#x}")))
+            .collect()
+    };
+    let cruise = |world: &mut World, engage: bool| {
+        let instant = true;
+        let _ = world.command(ship, Command::EngageCruise { engage, instant });
+    };
+    simulate(&mut world, 30);
+    cruise(&mut world, true);
+    assert_eq!(shoot(&mut world, &mut weapons, &mut state, &mut fx), 0);
+    let calls = heard(&mut fx);
+    let starts = calls.iter().filter(|c| c.starts_with("start ")).count();
+    assert_eq!(starts, 1, "once for every gun: {calls:?}");
+    assert!(!state.battle_noted);
+    // A refusal starts the guns' refire clocks too, so they reload first.
+    let wait = |weapons: &mut WeaponsFx, fx: &mut Fx, world: &World, dt: f32| {
+        weapons.sweep(
+            world,
+            &mut ClientObjects::default(),
+            &mut SpaceEffects::default(),
+            &db,
+            &cli,
+            options,
+            fx,
+            dt,
+        );
+    };
+    wait(&mut weapons, &mut fx, &world, delay * 0.5);
+    let _ = heard(&mut fx);
+    simulate(&mut world, 30);
+    shoot(&mut world, &mut weapons, &mut state, &mut fx);
+    assert!(heard(&mut fx).is_empty(), "within the delay");
+    wait(&mut weapons, &mut fx, &world, delay * 0.5);
+    let _ = heard(&mut fx);
+    simulate(&mut world, 30);
+    shoot(&mut world, &mut weapons, &mut state, &mut fx);
+    let calls = heard(&mut fx);
+    assert!(
+        calls.len() == 1 && calls[0].starts_with("rewind "),
+        "{calls:?}"
+    );
+    wait(&mut weapons, &mut fx, &world, delay);
+    for source in &mut fx.sounds.sources {
+        source.2 = false;
+    }
+    let _ = heard(&mut fx);
+    simulate(&mut world, 30);
+    shoot(&mut world, &mut weapons, &mut state, &mut fx);
+    let calls = heard(&mut fx);
+    assert!(
+        calls.len() == 1 && calls[0].starts_with("start "),
+        "{calls:?}"
+    );
+
+    // Out of cruise the guns fire.
+    cruise(&mut world, false);
+    simulate(&mut world, 300);
+    let _ = heard(&mut fx);
+    set_attitude(&mut world, other, ship, 0.0);
+    assert!(shoot(&mut world, &mut weapons, &mut state, &mut fx) > 0);
+    assert!(!state.battle_noted, "without a target");
+    let _ = world.command(ship, Command::SetTarget(Some(other), 0));
+    simulate(&mut world, 30);
+    assert!(shoot(&mut world, &mut weapons, &mut state, &mut fx) > 0);
+    assert!(!state.battle_noted, "at a neutral ship");
+    set_attitude(&mut world, other, ship, -1.0);
+    simulate(&mut world, 30);
+    assert!(shoot(&mut world, &mut weapons, &mut state, &mut fx) > 0);
+    assert!(state.battle_noted, "at a hostile ship");
+    assert!(heard(&mut fx).is_empty(), "nothing was refused");
 }
 
 /// `FCliLauncherFx::Update` outside single player: a launcher of a ship

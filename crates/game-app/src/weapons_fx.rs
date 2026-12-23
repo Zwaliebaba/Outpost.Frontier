@@ -13,16 +13,13 @@
 //! client object and its effects once the world has.
 //!
 //! The sounds: the dry-fire sound of the player's own launcher from the
-//! cockpit, and one fire sound per one-shot sound for the launchers that
-//! fired together (`FCliLauncherFx::PlayFireSound`).
+//! cockpit, one fire sound per one-shot sound for the launchers that
+//! fired together (`FCliLauncherFx::PlayFireSound`), and the player's
+//! ship's answer to a shot refused in cruise, in a trade lane or cloaked
+//! ([`FireFailed`]).
 //!
-//! Not here yet:
-//! - the gun's turret motion sound (`FCliGunFx`'s turret voice, D1406);
-//! - the muzzle's cockpit light (D1406);
-//! - the launcher's fire animation (`EvalPlayback`);
-//! - the player's ammunition baseline (`RemovePlayerEquipbaseline`), the
-//!   target-change note (`StarSysNoteTargetChange`) and the ship's answer
-//!   to a cruise, trade-lane or cloaked refusal (slot 0x1d0) (D1409).
+//! Left out: the muzzle's fire animation, which moves nothing in the
+//! reference (D1409).
 
 use std::collections::BTreeMap;
 
@@ -177,6 +174,105 @@ pub struct WeaponsFx {
     pub bolts: Vec<ClientBolt>,
     /// The bolts made, when the oracle keeps them.
     pub records: Option<Vec<BoltRecord>>,
+    /// The player's ship's refused shots.
+    pub fire_failed: FireFailed,
+}
+
+/// `FClientShipGameobj`'s answer to a refused shot (slot 0x1d0,
+/// `client_gameobj.cpp:3603`), a part of the player's ship's client object.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FireFailed {
+    /// The ship it belongs to.
+    ship: Option<ObjHandle>,
+    /// +0x148 the sound's archetype, taken with the first answer.
+    acquired: Option<u32>,
+    /// +0x14c the sound's source, kept from its first play on.
+    source: Option<SourceKey>,
+    /// +0x150 the time until the next answer.
+    delay: f32,
+}
+
+impl FireFailed {
+    /// Slot 0x1d0: silent until the delay has run down; then
+    /// `FIRE_FAILED_SOUND` plays for the first time (`PlayClientSoundArch`:
+    /// a flat source with a random pitch, kept when it started), starts
+    /// over while it is heard, or starts again as it is; and the delay is
+    /// `FIRE_FAILED_DELAY`.
+    fn answer(&mut self, cx: &mut FireCx<'_>, ship: ObjHandle) {
+        self.follow(Some(ship), cx.fx);
+        if self.delay > 0.0 || self.delay.is_nan() {
+            return;
+        }
+        let general = &cx.world.data().constants.general;
+        let sound = general.fire_failed_sound.0;
+        self.delay = general.fire_failed_delay;
+        if let Some(source) = self.source {
+            if cx.fx.is_active(source) {
+                cx.fx.set_start_offset(source, 0);
+            } else {
+                let _ = cx.fx.start(source, sound, 0);
+            }
+            return;
+        }
+        if self.acquired.is_none() && cx.fx.preload(sound) {
+            self.acquired = Some(sound);
+        }
+        if self.acquired.is_none() {
+            return;
+        }
+        let Some(source) = cx.fx.create_source_2d() else {
+            return;
+        };
+        let pitch = cx.fx.random_pitch(sound);
+        cx.fx.set_pitch(source, pitch);
+        if cx.fx.start(source, sound, 0) {
+            self.source = Some(source);
+        } else {
+            let _ = cx.fx.release(source);
+        }
+    }
+
+    /// The ship's update: the delay runs down by `dt` while above 0.
+    fn update(&mut self, dt: f32) {
+        if self.delay > 0.0 {
+            self.delay = (f64::from(self.delay) - f64::from(dt)) as f32;
+        }
+    }
+
+    /// Another ship, or none, is the player's: the old one's object lets go
+    /// of its sound (`~FClientShipGameobj`), a new one starts afresh.
+    fn follow(&mut self, ship: Option<ObjHandle>, fx: &mut dyn crate::fx_host::FxHost) {
+        if self.ship == ship {
+            return;
+        }
+        if let Some(sound) = self.acquired {
+            fx.release_arch(sound);
+        }
+        if let Some(source) = self.source {
+            fx.stop(source);
+            let _ = fx.release(source);
+        }
+        *self = Self {
+            ship,
+            ..Self::default()
+        };
+    }
+}
+
+/// `StarSysNoteTargetChange(ship)` (`star_sys.cpp:1226`), after a shot: the
+/// battle music is called for when the shooter is the player's ship and its
+/// target is hostile to it.
+fn note_target_change(cx: &mut FireCx<'_>, h: ObjHandle) {
+    if cx.player != Some(h) {
+        return;
+    }
+    let target = cx.world.get(h).and_then(|o| o.as_ship()?.target);
+    if let Some(target) = target
+        && crate::hud::contact_list::source::attitude_class(cx.world, target, Some(h)) == -1
+        && let Some(player) = cx.player_state.as_deref_mut()
+    {
+        player.battle_noted = true;
+    }
 }
 
 /// The parts of a launcher a fire reads.
@@ -625,8 +721,13 @@ impl WeaponsFx {
             return false;
         }
         if result != FireResult::Ok {
-            // The ship's answer to a cruise, trade-lane or cloaked refusal
-            // (D1409) is not here.
+            if matches!(
+                result,
+                FireResult::Cruise | FireResult::Tradelane | FireResult::OwnerBlocked
+            ) && cx.player == Some(h)
+            {
+                self.fire_failed.answer(cx, h);
+            }
             return false;
         }
         self.play_muzzle(cx, h, id);
@@ -653,6 +754,7 @@ impl WeaponsFx {
                 .unwrap_or(0);
             let _ = state.remove_equipment(item, per_fire);
         }
+        note_target_change(cx, h);
         if launcher_info(cx.world, h, id)
             .is_some_and(|l| l.gun && l.projectile.is_some_and(|(_, _, seeker)| seeker == 0))
         {
@@ -844,6 +946,7 @@ impl WeaponsFx {
         if !cx.single_player {
             cx.world.launcher_consume_fire_resources(h, id);
         }
+        note_target_change(cx, h);
         if !info.gun {
             return;
         }
@@ -1114,6 +1217,7 @@ impl WeaponsFx {
     ) -> Vec<ObjHandle> {
         self.sync_launchers(world, objects, effects, cli, fx);
         self.update_launchers(world, fx);
+        self.fire_failed.update(dt);
         let mut spent = Vec::new();
         let mut live = Vec::with_capacity(self.bolts.len());
         for mut bolt in std::mem::take(&mut self.bolts) {

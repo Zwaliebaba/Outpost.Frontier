@@ -1444,3 +1444,89 @@ fn the_ships_name_their_pilot_mesh() {
         "generic_pilot is a [Simple]"
     );
 }
+
+/// PT118, `CliEngineSetCruiseState(1)`: a disrupted cruise starts the
+/// engine's `cruise_disrupt_effect` once on each of its nozzles
+/// (`ge_lf_engine_01`, King's in Mission 1), and nothing more while the
+/// disruption lasts.
+#[test]
+fn a_disrupted_cruise_sparks_at_every_nozzle() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    let fighter = ship(&mut world, b"he_fighter", b"MSN01a_King", 0.0);
+    let o = world.get(fighter).expect("ship");
+    let id = o.simple.id;
+    let nozzles = o
+        .as_equipped()
+        .and_then(|eq| eq.equipment.first(game_sim::equip::types::ENGINE))
+        .and_then(|e| match &e.kind {
+            EquipKind::Engine(e) => Some(e.nozzles.iter().filter(|n| n.sub_obj_id != 0).count()),
+            _ => None,
+        })
+        .expect("the engine");
+    assert!(nozzles > 0);
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(fighter),
+            remote_physics: false,
+        },
+        &world,
+    );
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut equip = EquipFx::default();
+    let mut voices = Vec::new();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let mut run = |world: &World| {
+        let mut cx = EquipFxCx {
+            world,
+            objects: &objects,
+            effects: &mut effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx: &mut fx,
+            dt: 1.0 / 30.0,
+            player_id: 0,
+            voices: &mut voices,
+            audio: 0,
+        };
+        equip.sync(&mut cx);
+        equip.update(&mut cx);
+        effects.particles.iter().count()
+    };
+    let cruise = |world: &mut World, engage: bool| {
+        let instant = true;
+        let _ = world.command(fighter, Command::EngageCruise { engage, instant });
+    };
+    let idle = run(&world);
+    cruise(&mut world, true);
+    assert_eq!(run(&world), idle, "cruising makes no new effect");
+    cruise(&mut world, false);
+    assert_eq!(run(&world), idle + nozzles, "one on each nozzle");
+    assert_eq!(run(&world), idle + nozzles, "once");
+}

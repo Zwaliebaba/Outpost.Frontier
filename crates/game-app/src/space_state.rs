@@ -2240,6 +2240,7 @@ fn star_sys_music(
     world: &World,
     ship: Option<game_sim::object::ObjHandle>,
     commands: &[crate::receiver::MusicCommand],
+    battle_noted: bool,
     dt: f32,
 ) {
     use game_sim::ai::world::AiWorld;
@@ -2260,6 +2261,9 @@ fn star_sys_music(
             crate::receiver::MusicCommand::Set(m) => music.set_server_music(m),
             crate::receiver::MusicCommand::Cancel => music.clear_override(),
         }
+    }
+    if battle_noted {
+        music.note_battle();
     }
     let data = world.data();
     let position = ship.and_then(|h| world.get(h)).map(|o| o.engine.position);
@@ -2514,14 +2518,19 @@ pub struct SpaceApp {
     pub script: crate::space_camera_script::ScriptCamera,
     /// +0xa9c the docking camera's own fields.
     pub docking: crate::space_camera_docking::DockingCamera,
+    /// The docking camera came since the player's ship was last told to
+    /// hold still ([`docking_attach`]).
+    docking_attached: bool,
     /// +0x60c the death camera's own fields (PT85).
     pub death: crate::space_camera_death::DeathCamera,
     /// The status panel's views as the client last saw them, for
+    /// [`Self::close_rear_and_turret_views`] and
     /// [`Self::arm_death_camera`].
     pub hud_views: HudViews,
-    /// The views the player's death closed (`SpaceAppArmDeathCamera`'s
-    /// `HudPostCommand`s), for the client's status panel.
-    pub death_views: ClosedViews,
+    /// The views closed since the client last took them (the
+    /// `HudPostCommand`s of `CloseRearAndTurretViewsForDocking` and
+    /// `SpaceAppArmDeathCamera`), for its status panel.
+    pub closed_views: ClosedViews,
     /// The rear-view camera's own fields (`FRearViewCamera`).
     pub rear_view: crate::space_camera_rear::RearViewCamera,
     /// What the cockpit cameras read of the player's cockpit file
@@ -2680,9 +2689,10 @@ impl SpaceApp {
             view_wires: None,
             script: crate::space_camera_script::ScriptCamera::new(),
             docking: crate::space_camera_docking::DockingCamera::default(),
+            docking_attached: false,
             death: crate::space_camera_death::DeathCamera::default(),
             hud_views: HudViews::default(),
-            death_views: ClosedViews::default(),
+            closed_views: ClosedViews::default(),
             rear_view: crate::space_camera_rear::RearViewCamera::default(),
             cockpit: crate::cockpit_load::Cockpit::default(),
             turret: crate::space_camera_turret::SharedTurret::default(),
@@ -2802,19 +2812,22 @@ impl SpaceApp {
     /// unless the docking camera is the active one
     /// (`IsDockingCameraCurrent`), with the dock's `HPDockCamA` frame it
     /// takes that frame and becomes the active camera
-    /// (`SetDockingCameraTransform`, `SwitchSpaceCameraMode("docking")`; the
-    /// rear and turret views' close is the HUD's, D1290); then, always, its
+    /// (`SetDockingCameraTransform`, `SwitchSpaceCameraMode("docking")`)
+    /// once the rear and turret views closed
+    /// ([`Self::close_rear_and_turret_views`]); then, always, its
     /// fade sequence over `seconds` (`BeginDockingCameraSequence`, an error
     /// when it is not the active camera).
     pub fn request_docking_camera(
         &mut self,
-        world: &World,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
         frame: Option<(neuron_core::math::Vector, neuron_core::math::Matrix)>,
         seconds: f32,
     ) {
         if self.cameras.active() != Some(SpaceCameraMode::Docking)
             && let Some((position, orientation)) = frame
         {
+            self.close_rear_and_turret_views(world, ship);
             self.cameras
                 .camera_mut(SpaceCameraMode::Docking)
                 .camera
@@ -2918,6 +2931,7 @@ impl SpaceApp {
                 ]);
             }
             if to == Some(SpaceCameraMode::Docking) {
+                self.docking_attached = true;
                 self.docking.activate(&mut self.script_effects);
             }
             if to == Some(SpaceCameraMode::Script) {
@@ -2991,6 +3005,60 @@ impl SpaceApp {
         }
     }
 
+    /// `SwitchSpaceCameraMode(name)`: `player`, `first_person` and
+    /// `third_person` close the rear and turret views first; then
+    /// [`SpaceCameras::switch_mode`]. The installs are the caller's to
+    /// apply.
+    pub fn switch_mode(
+        &mut self,
+        world: &mut World,
+        name: &[u8],
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        if matches!(name, b"player" | b"first_person" | b"third_person") {
+            self.close_rear_and_turret_views(world, ship);
+        }
+        let _ = self.cameras.switch_mode(name);
+    }
+
+    /// `CloseRearAndTurretViewsForDocking` (`client_gameobj.cpp:4443`): an
+    /// up rear view closes, then an up turret view, by the commands the
+    /// keys post ([`close_views`]).
+    pub fn close_rear_and_turret_views(
+        &mut self,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        self.close_views(world, ship, true);
+    }
+
+    /// [`close_views`] made: the panel's views it closed are kept for the
+    /// client ([`Self::closed_views`]), its cameras switched to with the
+    /// player's ship. The views count as closed at once, so the switch to
+    /// `player` does not close them again.
+    fn close_views(
+        &mut self,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
+        turret: bool,
+    ) {
+        // A mode without the cursor blocks the mouse pick at once
+        // (`SetClientMouseCursorDrawFlag(0)` in the switch).
+        self.hud_views.pick_blocked |= self
+            .cameras
+            .cursor_changes
+            .last()
+            .is_some_and(|c| *c == crate::space_camera::CursorChange::Hidden);
+        let (closed, switches) = close_views(self.hud_views, self.cameras.active(), turret);
+        self.closed_views.rear |= closed.rear;
+        self.closed_views.turret |= closed.turret;
+        self.hud_views.rear &= !closed.rear;
+        self.hud_views.turret &= !closed.turret;
+        for name in switches.into_iter().flatten() {
+            self.switch_attached(world, name, ship);
+        }
+    }
+
     /// `SwitchSpaceCameraMode(name, ship)`: a camera it installs is
     /// attached to the player's ship.
     fn switch_attached(
@@ -2999,7 +3067,7 @@ impl SpaceApp {
         name: &[u8],
         ship: Option<game_sim::object::ObjHandle>,
     ) {
-        let _ = self.cameras.switch_mode(name);
+        self.switch_mode(world, name, ship);
         let installed = !self.cameras.installs.is_empty();
         self.apply_camera_installs(world);
         if installed {
@@ -3033,11 +3101,7 @@ impl SpaceApp {
                 );
                 (x * x + y * y + z * z).sqrt() <= 50.0 + e(s.radius)
             });
-            let (closed, switches) = close_views(self.hud_views, self.cameras.active(), crowded);
-            self.death_views = closed;
-            for name in switches.into_iter().flatten() {
-                self.switch_attached(world, name, ship);
-            }
+            self.close_views(world, ship, crowded);
         }
         if self.cameras.active() == Some(SpaceCameraMode::FirstPerson) {
             self.switch_attached(world, b"third_person", ship);
@@ -3288,7 +3352,13 @@ where
         update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
-            app.request_docking_camera(world, frame, game_sim::object::world::LAND_SECONDS);
+            let ship = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            app.request_docking_camera(world, ship, frame, game_sim::object::world::LAND_SECONDS);
+            docking_attach(app, world, ship);
         }
         // `TradeLaneDetachTick(dt)` after the collision pass, the player
         // ship's own lane slots first.
@@ -3338,6 +3408,7 @@ where
         if !was_ready {
             update_space_docking_approach(app, link, world, ship);
         }
+        docking_attach(app, world, ship);
         track_docking_jump(app, &link.receiver, ship);
         // The active camera's update (slot 0x6c), and for a HUD camera
         // watching an object its fire latch and key steering
@@ -3419,7 +3490,8 @@ where
         // and the asteroids.
         let music = std::mem::take(&mut link.receiver.player.music);
         star_sys_dust(app, world, &mut weapons);
-        star_sys_music(app, world, ship, &music, dt);
+        let battle_noted = std::mem::take(&mut link.receiver.player.battle_noted);
+        star_sys_music(app, world, ship, &music, battle_noted, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         field_rocks(app, link, world, fields);
@@ -3454,7 +3526,7 @@ where
                 }
             }
             Some(h) => {
-                app.cameras.switch_mode(b"player");
+                app.switch_mode(world, b"player", Some(h));
                 app.apply_camera_installs(world);
                 app.attach_camera(world, Some(h));
                 app.script_latch = false;
@@ -3648,7 +3720,7 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
 /// [`update_space_docking_approach`].
 pub fn update_space_docking(
     app: &mut SpaceApp,
-    world: &World,
+    world: &mut World,
     ship: Option<game_sim::object::ObjHandle>,
 ) {
     if !app.space_ready {
@@ -3661,13 +3733,14 @@ pub fn update_space_docking(
     if free {
         app.space_ready = false;
         if !app.script_latch {
-            let _ = app.cameras.switch_mode(b"player");
+            app.switch_mode(world, b"player", ship);
             app.apply_camera_installs(world);
         }
     }
 }
 
-/// What `SpaceAppArmDeathCamera` reads of the status panel.
+/// What `CloseRearAndTurretViewsForDocking` and `SpaceAppArmDeathCamera`
+/// read of the status panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HudViews {
     /// `bTurretView` (+0x5b9).
@@ -3687,18 +3760,19 @@ pub struct ClosedViews {
     pub turret: bool,
 }
 
-/// `SpaceAppArmDeathCamera`'s two `HudPostCommand`s, which run at once: the
+/// The two `HudPostCommand`s of `CloseRearAndTurretViewsForDocking` and
+/// `SpaceAppArmDeathCamera`, which run at once: the
 /// views they close and the cameras they switch to, in order. 0x39 closes an
 /// up rear view and, when its camera is the active one, goes back to the
 /// turret view's camera or `player` (`SpaceAppRestoreViewAfterRear`); 0xbf,
-/// with something close, closes an up turret view and goes to `player`,
+/// with `with_turret` (the death's: something close), closes an up turret view and goes to `player`,
 /// unless the mouse pick is blocked.
 fn close_views(
     views: HudViews,
     active: Option<SpaceCameraMode>,
-    crowded: bool,
+    with_turret: bool,
 ) -> (ClosedViews, [Option<&'static [u8]>; 2]) {
-    let turret = crowded && views.turret && !views.pick_blocked;
+    let turret = with_turret && views.turret && !views.pick_blocked;
     let back: Option<&'static [u8]> = (views.rear && active == Some(SpaceCameraMode::Rearview))
         .then_some(if views.turret { b"turret" } else { b"player" });
     (
@@ -3718,6 +3792,22 @@ const SHIP_LOST_KIND: u32 = 5;
 /// `INVINCIBILITY_REASON_2`, the docking approach's reason.
 pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
 
+/// `DockingCameraAttach` (`space_camera_docking.cpp:61`), part of every
+/// install of the docking camera: the player's ship stops steering
+/// (`ResetPlayerBehaviorDirection`) and its strafe ends
+/// (`SetPlayerStrafeBurst(StrafeNone)`).
+pub fn docking_attach(
+    app: &mut SpaceApp,
+    world: &mut World,
+    ship: Option<game_sim::object::ObjHandle>,
+) {
+    if std::mem::take(&mut app.docking_attached) {
+        let mut player = crate::player_behavior::PlayerShip { world, ship };
+        player.reset_direction();
+        player.strafe_burst(game_sim::ai::world::StrafeDir::None);
+    }
+}
+
 /// `UpdateSpaceDocking`'s second arm (`space_state.cpp:134-195`): with no
 /// docking under way (`bDockingPending`), when the active camera watches
 /// the player's ship (`ship`) and its behaviour manager answers a docking
@@ -3725,10 +3815,12 @@ pub const INVINCIBILITY_REASON_DOCKING: u8 = 2;
 /// server for invincibility with reason 2 (`SPRequestInvincibility`); for
 /// a port whose type has 0x20 or 0x100 the docking camera takes its
 /// `HPDockCam` hardpoint of the port's letter, when it has one
-/// (`GetDockCameraCsys`, `SetDockingCameraTransform`); the bars come in
-/// and the cursor goes, unless the bars show already
+/// (`GetDockCameraCsys`, `SetDockingCameraTransform`); the rear and turret
+/// views close ([`SpaceApp::close_rear_and_turret_views`]), after the
+/// camera: with the docking camera's cursor hidden the turret view stays
+/// up; the bars come in and the cursor goes, unless the bars show already
 /// ([`ScriptEffect::DockingBars`]); and the ship is held under control
-/// exclusion 4. The rear and turret views' close is the HUD's (D1290).
+/// exclusion 4.
 pub fn update_space_docking_approach<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -3777,6 +3869,7 @@ pub fn update_space_docking_approach<T>(
             app.set_docking_camera_transform(world, frame, true);
         }
     }
+    app.close_rear_and_turret_views(world, Some(ship));
     app.script_effects
         .push(crate::space_camera_script::ScriptEffect::DockingBars);
     world.set_control_exclusion(ship, 4);
@@ -3837,16 +3930,22 @@ pub fn track_docking_jump(
 /// camera set up (`SetupSpaceScriptCamera`), or a mode switched to
 /// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`, which
 /// attaches nothing), with the installs each made applied.
-pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &World) {
+pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) {
     use crate::space_camera_script::SpaceCameraRequest;
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
     for request in std::mem::take(&mut link.receiver.player.space_scripts) {
         match request {
             SpaceCameraRequest::Script(request) => app.setup_script_camera(world, &request),
             SpaceCameraRequest::Mode(name) => {
-                let _ = app.cameras.switch_mode(name);
+                app.switch_mode(world, name, ship);
                 app.apply_camera_installs(world);
             }
             SpaceCameraRequest::Docking(position, orientation) => {
+                app.close_rear_and_turret_views(world, ship);
                 app.set_docking_camera_transform(world, (position, orientation), true);
             }
             SpaceCameraRequest::Static(position, orientation) => {
@@ -4994,6 +5093,91 @@ mod tests {
         assert_eq!(voices, expected);
     }
 
+    /// `CloseRearAndTurretViewsForDocking` (D1290): a landing's docking
+    /// camera and a switch to a piloting camera close the rear and turret
+    /// views; on a docking approach the camera comes first, and with its
+    /// cursor hidden the turret view stays up.
+    #[test]
+    fn a_docking_camera_and_a_piloting_camera_close_the_rear_and_turret_views() {
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let at = (
+            neuron_core::math::Vector::ZERO,
+            neuron_core::math::Matrix::IDENTITY,
+        );
+        let both = ClosedViews {
+            rear: true,
+            turret: true,
+        };
+        let in_rear_view = |world: &mut World| {
+            let mut app = SpaceApp::new(surface, 7);
+            app.switch_mode(world, b"player", None);
+            app.switch_mode(world, b"rearview", None);
+            app.cameras.installs.clear();
+            app.cameras.cursor_changes.clear();
+            app.hud_views = HudViews {
+                turret: true,
+                rear: true,
+                pick_blocked: false,
+            };
+            app
+        };
+        let mut app = in_rear_view(&mut world);
+        app.request_docking_camera(&mut world, None, Some(at), 3.0);
+        assert_eq!(app.closed_views, both);
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+        // The same again closes nothing more.
+        app.closed_views = ClosedViews::default();
+        app.close_rear_and_turret_views(&mut world, None);
+        assert_eq!(app.closed_views, ClosedViews::default());
+
+        let mut app = in_rear_view(&mut world);
+        app.switch_mode(&mut world, b"first_person", None);
+        assert_eq!(app.closed_views, both);
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::FirstPerson));
+
+        let mut app = in_rear_view(&mut world);
+        app.set_docking_camera_transform(&world, at, true);
+        app.close_rear_and_turret_views(&mut world, None);
+        assert_eq!(
+            app.closed_views,
+            ClosedViews {
+                rear: true,
+                turret: false
+            }
+        );
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
+    }
+
+    /// The jump's request for the player camera (`SwitchSpaceCameraMode`
+    /// without a target, PT123): the chase camera is attached when the
+    /// switch installs it, from the rear view, whose view closes first
+    /// (D1290); already active, it keeps its state.
+    #[test]
+    fn a_switch_attaches_only_the_camera_it_installs() {
+        let mut world = World::new(
+            std::sync::Arc::new(game_sim::data::config::GameData::default()),
+            game_sim::object::world::WorldConfig::default(),
+        );
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.cameras.switch_mode(b"third_person");
+        app.cameras.switch_mode(b"rearview");
+        app.apply_camera_installs(&world);
+        app.hud_views.rear = true;
+        app.third_person.initialised = false;
+        app.switch_attached(&mut world, b"player", None);
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::ThirdPerson));
+        assert!(app.closed_views.rear, "the rear view closed");
+        assert!(app.third_person.initialised, "attached");
+        app.third_person.initialised = false;
+        app.switch_attached(&mut world, b"player", None);
+        assert!(!app.third_person.initialised, "not attached again");
+    }
+
     /// The views the player's death closes: the rear view goes back to the
     /// turret view's camera when that view is up, and the turret view
     /// itself closes only with something close and the mouse pick free.
@@ -5566,11 +5750,11 @@ mod tests {
             );
             app.script_latch = latched;
             world.set_control_exclusion(h, 7);
-            update_space_docking(&mut app, &world, Some(h));
+            update_space_docking(&mut app, &mut world, Some(h));
             assert!(app.space_ready, "held");
             assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
             world.set_control_exclusion(h, 0);
-            update_space_docking(&mut app, &world, Some(h));
+            update_space_docking(&mut app, &mut world, Some(h));
             assert!(!app.space_ready);
             let expected = if latched {
                 Some(SpaceCameraMode::Docking)
