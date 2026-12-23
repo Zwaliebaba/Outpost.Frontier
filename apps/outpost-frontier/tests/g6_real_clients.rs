@@ -397,14 +397,16 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
 }
 
 /// How far a ship as another client shows it was away from its place, by the
-/// part of the session: each frame's metres, and what a long frame is worth
-/// there, the ship's speed times the longest frame of either client around
-/// it or around the ship's update.
-type Apart = Vec<(String, Vec<(f32, f32)>)>;
+/// part of the session: each frame's metres, what the way of an update is
+/// worth there, and when. An update waits for a frame of each client, and
+/// until it comes a ship that brakes is shown flying on, so that is the
+/// ship's greatest speed in the last second times the longest frame of both
+/// clients around the moment or around the ship's newest update.
+type Apart = Vec<(String, Vec<(f32, f32, f64)>)>;
 
-/// The most metres allowed, by the part of the session, and whether a
-/// long frame's metres come on top: a frame with a screenshot takes a quarter
-/// of a second, in which a ship flies 20 m at 80 m/s and one at rest
+/// The most metres allowed, by the part of the session, and whether an
+/// update's way comes on top: at 80 m/s a frame with a screenshot, which
+/// takes a quarter of a second, is worth 20 m, and a ship at rest gets
 /// nothing. A ship counts from 5 s after it appeared. Until then, and for a
 /// client that comes while the ship is flying until the ship's third or
 /// fourth update, the original shows it up to a kilometre off as well: it
@@ -423,8 +425,10 @@ const BOUNDS: [(&str, f32, bool); 7] = [
 /// The most metres allowed in half of a part's frames.
 const USUAL: f32 = 3.0;
 
-fn within_bounds(watcher: &Client, apart: &Apart) {
+/// The parts of the session where the ship was too far away.
+fn within_bounds(watcher: &Client, apart: &Apart) -> Vec<String> {
     let name = watcher.name;
+    let mut out = Vec::new();
     for (label, bound, timed) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
         let (_, frames) = part.unwrap_or_else(|| panic!("{name}: no {label}"));
@@ -432,19 +436,22 @@ fn within_bounds(watcher: &Client, apart: &Apart) {
         metres.sort_by(f32::total_cmp);
         let half = metres[metres.len() / 2];
         // The frame that comes closest to its bound, or passes it most.
-        let allowed = |f: &(f32, f32)| bound + if timed { f.1 } else { 0.0 };
-        let left = |f: &(f32, f32)| allowed(f) - f.0;
+        let allowed = |f: &(f32, f32, f64)| bound + if timed { f.1 } else { 0.0 };
+        let left = |f: &(f32, f32, f64)| allowed(f) - f.0;
         let worst = frames.iter().min_by(|a, b| left(a).total_cmp(&left(b)));
         let worst = worst.expect("a frame");
         println!(
-            "{name}: {label} half of {} frames within {half:.2} m of {USUAL}, the worst {:.2} m of {:.2}",
+            "{name}: {label} half of {} frames within {half:.2} m of {USUAL}, the worst {:.2} m of {:.2} at {:.2} s",
             metres.len(),
             worst.0,
             allowed(worst),
+            worst.2,
         );
-        assert!(half < USUAL, "{name}: {label} {half} m");
-        assert!(left(worst) > 0.0, "{name}: {label} {worst:?}");
+        if half >= USUAL || left(worst) <= 0.0 {
+            out.push(format!("{name}: {label}, half {half} m, {worst:?}"));
+        }
     }
+    out
 }
 
 /// The longest frame, in seconds, that ended within 0.3 s of `wall`.
@@ -568,13 +575,15 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
         };
         let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
         if s.wall - appeared >= 5000.0 {
-            let around = [&own, &seen]
+            let frames = [&own, &seen]
                 .map(|ships| longest_frame(ships, update).max(longest_frame(ships, s.wall)));
+            let recent = own
+                .iter()
+                .filter(|o| (s.wall - 1000.0..=s.wall).contains(&o.wall));
+            let speed = recent.map(|o| o.speed).fold(o.speed, f32::max);
             #[allow(clippy::cast_possible_truncation)]
-            let frame = (
-                apart,
-                (f64::from(o.speed) * around[0].max(around[1])) as f32,
-            );
+            let way = (f64::from(speed) * (frames[0] + frames[1])) as f32;
+            let frame = (apart, way, at(s.wall));
             match metres.last_mut().filter(|l| l.0 == s.label) {
                 Some((_, frames)) => frames.push(frame),
                 None => metres.push((s.label.clone(), vec![frame])),
@@ -666,8 +675,11 @@ fn two_real_clients_play_on_the_server() {
     }
     they_see_each_other(&ann, &bob);
     they_see_each_other(&bob, &ann);
-    within_bounds(&ann, &apart[0]);
-    within_bounds(&bob, &apart[1]);
+    let far = [
+        within_bounds(&ann, &apart[0]),
+        within_bounds(&bob, &apart[1]),
+    ];
+    assert!(far.iter().all(Vec::is_empty), "{far:#?}");
     assert!(landing.abs() < 0.5, "{landing} s");
     // The base, the launch's three states, space; Ann also the dock and the
     // second launch; then the menu, by the pause menu, and the end.
