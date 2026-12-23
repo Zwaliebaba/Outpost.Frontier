@@ -226,7 +226,8 @@ fn kept_textures(lines: &[String], from: f64, to: f64) -> Vec<(i32, String)> {
 fn split(client: &Client) {
     println!(
         "--- {}: frame, then MiB private, heap, the system's for the heap, held, \
-         buffers, model textures; pipelines, live textures, live buffers, model textures, textures made",
+         buffers, model textures; pipelines, live textures, live buffers, model textures, \
+         textures made, font pages, those in use",
         client.name
     );
     for line in client.records("memory.jsonl").iter().step_by(6) {
@@ -234,7 +235,7 @@ fn split(client: &Client) {
         let mib = |key| of(key).unwrap_or(f64::NAN) / MIB;
         let count = |key| of(key).unwrap_or(f64::NAN);
         println!(
-            "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6}",
+            "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6} {:4} {:4}",
             count("frame"),
             mib("private"),
             mib("heap"),
@@ -247,6 +248,8 @@ fn split(client: &Client) {
             count("live_buffers"),
             count("model_textures"),
             count("textures"),
+            count("font_pages"),
+            count("font_pages_used"),
         );
     }
     let (from, to) = (WARM_UP * 1800.0, f64::INFINITY);

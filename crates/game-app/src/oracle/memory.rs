@@ -59,6 +59,10 @@ pub struct MemExtra {
     pub model_textures: u64,
     /// Their levels' bytes in the model.
     pub model_texture_bytes: u64,
+    /// The text's pages (`font_atlas`), which are model textures too, and
+    /// those of them a string has now; the others wait to be used again.
+    pub font_pages: u64,
+    pub font_pages_used: u64,
 }
 
 /// The source of the samples: the platform's query, `None` when it cannot
@@ -109,11 +113,11 @@ impl MemoryProbe {
 /// "heap_committed":C,"held":H,
 /// "pipelines":S,"textures":T,"texture_bytes":B,"live_textures":LT,
 /// "live_buffers":LB,"live_buffer_bytes":LBB,"model_textures":MT,
-/// "model_texture_bytes":MTB}`.
+/// "model_texture_bytes":MTB,"font_pages":FP,"font_pages_used":FU}`.
 #[must_use]
 pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     format!(
-        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{}}}",
+        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{},\"font_pages\":{},\"font_pages_used\":{}}}",
         sample.working_set,
         sample.private_bytes,
         sample.heap_used,
@@ -126,7 +130,9 @@ pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
         extra.live_buffers,
         extra.live_buffer_bytes,
         extra.model_textures,
-        extra.model_texture_bytes
+        extra.model_texture_bytes,
+        extra.font_pages,
+        extra.font_pages_used
     )
 }
 
@@ -245,6 +251,8 @@ mod tests {
                     live_buffer_bytes: 300,
                     model_textures: 2,
                     model_texture_bytes: 64,
+                    font_pages: 6,
+                    font_pages_used: 1,
                 }
             });
         }
@@ -252,7 +260,7 @@ mod tests {
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
         let extra = |held: u32| {
             format!(
-                ",\"heap\":7,\"heap_committed\":8,\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64}}\n"
+                ",\"heap\":7,\"heap_committed\":8,\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64,\"font_pages\":6,\"font_pages_used\":1}}\n"
             )
         };
         assert_eq!(

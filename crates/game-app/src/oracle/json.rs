@@ -264,6 +264,7 @@ impl OracleJson {
             self.text.push('}');
             self.need_comma.pop();
         }
+        self.text.shrink_to_fit();
         self.text
     }
 }
