@@ -27,6 +27,7 @@
 //! the C++ client never sent) and the account name, the machine-derived
 //! MD5 text of decision T16.
 
+use core::cell::RefCell;
 use core::fmt;
 
 use flate2::{Compress, Compression as Level, Decompress, FlushCompress, FlushDecompress, Status};
@@ -678,14 +679,21 @@ fn frame_bytes(kind: FrameKind, body: &[u8]) -> Vec<u8> {
     out
 }
 
+thread_local! {
+    /// The thread's compressor: its tables, some hundred kilobytes, are
+    /// made once and reset for each frame.
+    static COMPRESS: RefCell<Compress> =
+        RefCell::new(Compress::new(Level::new(DEFLATE_LEVEL), true));
+}
+
 fn deflate(raw: &[u8]) -> Option<Vec<u8>> {
-    let mut compress = Compress::new(Level::new(DEFLATE_LEVEL), true);
     // A zlib stream is never more than the input plus a small overhead.
     let mut out = Vec::with_capacity(raw.len() + raw.len() / 1000 + 64);
-    match compress.compress_vec(raw, &mut out, FlushCompress::Finish) {
-        Ok(Status::StreamEnd) => Some(out),
-        _ => None,
-    }
+    let status = COMPRESS.with_borrow_mut(|compress| {
+        compress.reset();
+        compress.compress_vec(raw, &mut out, FlushCompress::Finish)
+    });
+    matches!(status, Ok(Status::StreamEnd)).then_some(out)
 }
 
 /// Inflates a complete zlib stream that must yield exactly `raw_length`
@@ -704,6 +712,27 @@ fn inflate(compressed: &[u8], raw_length: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kept_compressor_writes_what_a_new_one_does() {
+        let mut state = 7_u32;
+        for length in (0..3000).step_by(37) {
+            let raw: Vec<u8> = (0..length)
+                .map(|i| {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    if i % 3 == 0 { (state >> 28) as u8 } else { 7 }
+                })
+                .collect();
+            let mut anew = Vec::with_capacity(raw.len() + raw.len() / 1000 + 64);
+            let status = Compress::new(Level::new(DEFLATE_LEVEL), true).compress_vec(
+                &raw,
+                &mut anew,
+                FlushCompress::Finish,
+            );
+            assert_eq!(status.ok(), Some(Status::StreamEnd));
+            assert_eq!(deflate(&raw), Some(anew), "{length} bytes");
+        }
+    }
 
     fn message(channel: u8, opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![opcode, channel];
