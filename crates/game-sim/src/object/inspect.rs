@@ -400,6 +400,9 @@ impl World {
                 s.activate(status, now, events);
             }
         }
+        if was_active != active {
+            self.notify_client_light(h, id, active);
+        }
         if cloak_switched {
             self.cloak_switches = switch;
         }

@@ -7,9 +7,12 @@
 //! - **The companions** ([`LightArchDb`]): the `[Light]` sections of the
 //!   `[Data] equipment` files, `inherit` copying a loaded record.
 //! - **The effect** ([`EquipLight`]): made when an active light of a newly
-//!   created ship or solar activates (`FCliLightEquipFx::Activate`), on
-//!   the instance its hardpoint was found on, at the hardpoint's frame;
-//!   `CliEquipLightInit` draws the blink period's jitter and its phase.
+//!   created ship or solar activates (`FCliLightEquipFx::Activate`), and
+//!   when a light is switched on later, as a docking light is (`notify`,
+//!   [`game_sim::object::World::take_light_switches`]); on the instance its
+//!   hardpoint was found on, at the hardpoint's frame. `CliEquipLightInit`
+//!   draws the blink period's jitter and its phase. A light switched off
+//!   goes.
 //!   Each frame its owner's effect list is swept (the owner is drawn) it
 //!   ticks its blink (`TickDraw`) and, with the `FLASHLIGHTS` option at 1,
 //!   draws its flare (`CliEquipLightDrawFlare`): a bulb and a glow quad
@@ -26,6 +29,8 @@ use neuron_core::id::create_id;
 use neuron_core::math::{Transform, Vector, transform_xform};
 
 use crate::objects::GameobjKey;
+
+pub use game_sim::object::world::LightSeed;
 
 fn e(v: f32) -> f64 {
     f64::from(v)
@@ -183,35 +188,14 @@ impl LightArchDb {
     }
 }
 
-/// What `CliEquipLightInit` draws from the client's `rand()` for a light,
-/// in order: the blink period's jitter, then the phase.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LightSeed {
-    /// The light item's id.
-    pub equip: u16,
-    /// The light's archetype.
-    pub arch: u32,
-    /// The instance its hardpoint was found on (`GetParentConnector`).
-    pub instance: Option<u32>,
-    /// The hardpoint's frame in that instance's space (`GetHardPointInfo`).
-    pub local: Transform,
-    /// The first draw.
-    pub period_rand: i32,
-    /// The second draw.
-    pub phase_rand: i32,
-}
-
 /// One running light (`CliEquipLight`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EquipLight {
     /// The owner (the effect's watch).
     pub owner: GameobjKey,
-    /// The light item.
-    pub equip: u16,
-    /// The part instance it is attached to (`EffectAttach`).
-    pub instance: Option<u32>,
-    /// The hardpoint's frame in that instance's space.
-    pub local: Transform,
+    /// What it was made from: the light item, the part instance it is
+    /// attached to at the hardpoint's frame (`EffectAttach`), and the draws.
+    pub seed: LightSeed,
     /// Its companion.
     pub arch: LightArch,
     /// `+0x70` the blinks per second, 0 without a period.
@@ -238,9 +222,7 @@ impl EquipLight {
     pub fn new(owner: GameobjKey, seed: LightSeed, arch: LightArch) -> Self {
         let mut light = Self {
             owner,
-            equip: seed.equip,
-            instance: seed.instance,
-            local: seed.local,
+            seed,
             arch,
             blink_rate: 0.0,
             blink_duty: 1.0,

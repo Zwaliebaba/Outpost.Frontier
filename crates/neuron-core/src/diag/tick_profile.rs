@@ -261,6 +261,11 @@ impl<C: Clock> TickProfile<C> {
         self.active.get()
     }
 
+    /// Whether a frame has ever started: before it there is nothing to show.
+    pub fn is_started(&self) -> bool {
+        self.last_start.get().is_some()
+    }
+
     /// The counts of `section` in the running frame.
     pub fn ticks(&self, section: ClientTickSection) -> i64 {
         self.ticks[section.index()].get()
@@ -556,6 +561,17 @@ mod tests {
             PhysicsTickSection::SyncObjects.client_section(),
             ClientTickSection::PhysicsSync
         );
+    }
+
+    #[test]
+    fn a_profile_is_started_by_its_first_frame() {
+        let clock = ManualClock::new(Some(1000));
+        let profile = TickProfile::new(&clock);
+        assert!(!profile.is_started());
+        let frame = profile.frame();
+        assert_eq!(profile.is_started(), ENABLED);
+        drop(frame);
+        assert_eq!(profile.is_started(), ENABLED);
     }
 
     #[test]

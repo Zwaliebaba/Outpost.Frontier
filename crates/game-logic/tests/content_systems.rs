@@ -709,3 +709,50 @@ fn player_stats_list_every_faction() {
     let _ = cx.dispatch(controller::ControllerId::BROADCAST, &mut request);
     assert_eq!(sink.blocks(true).len(), 1);
 }
+
+/// A dedicated server reads the solars' models as it starts
+/// ([`World::read_solar_models`]): every system then loads as on a server
+/// that reads them on the first visit, with the same objects, bodies,
+/// random numbers, reports and records.
+#[test]
+fn systems_load_the_same_with_their_models_read_before() {
+    let mut runs = Vec::new();
+    for before in [false, true] {
+        let Some(mut world) = world() else {
+            println!("notice: outdir/ is missing; skipped");
+            return;
+        };
+        let mut logic = Logic::new(Box::new(RecordingSink::default()), 16, true);
+        if before {
+            assert!(world.read_solar_models() > 300);
+        }
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        cx.world.rng().seed(77);
+        start(&mut cx);
+        load_every_system(&mut cx);
+        runs.push((world, logic));
+    }
+    let [(first, first_logic), (second, second_logic)] = &mut runs[..] else {
+        panic!("two runs");
+    };
+    assert_eq!(first.rng(), second.rng());
+    assert_eq!(first_logic.reports, second_logic.reports);
+    assert_eq!(first_logic.content.state, second_logic.content.state);
+    let systems: Vec<u32> = first.data().universe.systems.keys().copied().collect();
+    let mut objects = 0;
+    for system in systems {
+        let list = first.objects_in(system);
+        assert_eq!(list, second.objects_in(system));
+        for h in list {
+            objects += 1;
+            assert_eq!(first.get(h), second.get(h));
+            assert_eq!(first.mass(h).to_bits(), second.mass(h).to_bits());
+            assert_eq!(first.body(h), second.body(h));
+        }
+    }
+    println!("{objects} objects");
+    assert!(objects > 3000);
+}
