@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::audio::listener::Listener;
-use crate::audio::mixer::{Emitter, Spatial, VoiceId};
+use crate::audio::mixer::{Emitter, EmitterCone, Spatial, VoiceId};
 
 /// A device that keeps what the mixer last set on each voice.
 #[derive(Default)]
@@ -11,6 +11,8 @@ struct Device {
     voices: BTreeMap<VoiceId, (i32, i32, bool)>,
     samples: BTreeMap<ArchetypeId, usize>,
     streams: Option<Streams>,
+    /// The emitters last given to 3D voices.
+    emitters: BTreeMap<VoiceId, Emitter>,
     /// The manager's device did not start.
     failed: bool,
 }
@@ -41,7 +43,9 @@ impl VoiceBackend for Device {
     fn stop(&mut self, voice: VoiceId) {
         self.voices.get_mut(&voice).unwrap().2 = false;
     }
-    fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
+    fn set_emitter(&mut self, voice: VoiceId, _: &Listener, emitter: &Emitter) {
+        self.emitters.insert(voice, *emitter);
+    }
 }
 
 impl SoundDevice for Device {
@@ -248,6 +252,72 @@ fn streamed_archetypes_and_ducking() {
         &NoAttachments,
     );
     assert_eq!(sound.ducking_db(), 0.0);
+}
+
+/// A 3D source's cone reaches the device with its direction in the world:
+/// the source's own, or turned by the instance it is attached to
+/// (`FSpatialSource::GetConeOrientation`).
+#[test]
+fn a_cone_points_as_its_instance_does() {
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 4;
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let hum = sound.sound(b"hum").unwrap();
+    let key = sound.create_source(true);
+    sound.source_mut(key).unwrap().set_looping(true);
+    assert!(sound.start(&mut env(&mut mixer, &mut device, 0), key, hum, 0));
+    #[allow(clippy::cast_precision_loss)]
+    let scale = mixer.listener.coord_scale as f32;
+    let mut cone = |sound: &mut ClientSound, now| {
+        let e = &mut env(&mut mixer, &mut device, now);
+        sound.tick(e, None, 0.1, &NoAttachments);
+        assert_eq!(device.emitters.len(), 1);
+        device.emitters.values().next().unwrap().cone
+    };
+    // No angles set: heard alike all round.
+    assert_eq!(cone(&mut sound, 0), None);
+    let source = sound.source_mut(key).unwrap();
+    source.set_cone(60.9, 180.0);
+    source.set_cone_outside_volume(-3.0);
+    let expected = EmitterCone {
+        inside: 60,
+        outside: 180,
+        direction: [0.0, 0.0, scale],
+        outside_volume: -300,
+    };
+    assert_eq!(cone(&mut sound, 100), Some(expected));
+    // Attached, the constructor's +z turns with the instance.
+    sound.source_mut(key).unwrap().set_pose(7, [0.0; 3]);
+    #[rustfmt::skip]
+    let turned = [
+        0.0, 0.0, 1.0,
+        0.0, 1.0, 0.0,
+        -1.0, 0.0, 0.0,
+        5.0, 0.0, 0.0,
+    ];
+    let frame = InstanceFrame {
+        transform: turned,
+        velocity: [0.0; 3],
+    };
+    sound.set_instance_frame(7, Some(frame));
+    let along_x = EmitterCone {
+        direction: [1.0, 0.0, 0.0],
+        ..expected
+    };
+    assert_eq!(cone(&mut sound, 200), Some(along_x));
+    // A direction of the source's own (`CliThrusterSound`).
+    let source = sound.source_mut(key).unwrap();
+    source.set_pose(-1, [0.0; 3]);
+    source.set_cone_direction([0.0, 1.0, 0.0]);
+    source.set_cone_outside_volume(-200.0);
+    let up = EmitterCone {
+        direction: [0.0, 1.0, 0.0],
+        outside_volume: -10000,
+        ..expected
+    };
+    assert_eq!(cone(&mut sound, 300), Some(up));
 }
 
 /// A streamer that keeps its streams' state.

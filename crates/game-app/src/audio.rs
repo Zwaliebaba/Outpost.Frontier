@@ -235,6 +235,12 @@ pub trait SoundSources {
     fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
         let _ = (source, inner, outer, outside);
     }
+    /// The cone's direction, in the attached instance's frame when attached:
+    /// the answer of a source class with its own `GetConeOrientation`.
+    /// Nothing by default.
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        let _ = (source, direction);
+    }
 }
 
 /// The client's sound archetypes the game asks about and plays without a
@@ -402,6 +408,11 @@ impl SoundSources for SoundLayer<'_, '_> {
         if let Some(s) = self.sound.source_mut(source) {
             s.set_cone(inner, outer);
             s.set_cone_outside_volume(outside);
+        }
+    }
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_cone_direction(direction);
         }
     }
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
@@ -1057,6 +1068,9 @@ mod tests {
         }
         fn to_local(&self, _: i32, w: [f32; 3]) -> [f32; 3] {
             [w[0] - 10.0, w[1], w[2]]
+        }
+        fn direction_to_world(&self, _: i32, l: [f32; 3]) -> [f32; 3] {
+            l
         }
         fn velocity(&self, _: i32) -> [f32; 3] {
             [0.0; 3]

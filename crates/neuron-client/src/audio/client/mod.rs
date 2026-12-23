@@ -141,6 +141,9 @@ pub trait Attachments {
     fn to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3];
     /// A world point in `instance`'s frame.
     fn to_local(&self, instance: i32, world: [f32; 3]) -> [f32; 3];
+    /// A direction of `instance`'s frame in the world
+    /// (`GetInstanceOrientation`, `TransformMatrix`).
+    fn direction_to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3];
     /// The velocity of `instance`'s object (zero without one).
     fn velocity(&self, instance: i32) -> [f32; 3];
 }
@@ -194,6 +197,16 @@ impl Attachments for Framed<'_> {
             None => self.fallback.to_local(instance, world),
         }
     }
+    fn direction_to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3] {
+        match self.frames.get(&instance) {
+            Some(f) => neuron_core::math::transform_matrix(
+                &f.transform().rotation,
+                neuron_core::math::Vector::from_words(local),
+            )
+            .to_words(),
+            None => self.fallback.direction_to_world(instance, local),
+        }
+    }
     fn velocity(&self, instance: i32) -> [f32; 3] {
         self.frames
             .get(&instance)
@@ -211,6 +224,9 @@ impl Attachments for NoAttachments {
     }
     fn to_local(&self, _: i32, world: [f32; 3]) -> [f32; 3] {
         world
+    }
+    fn direction_to_world(&self, _: i32, local: [f32; 3]) -> [f32; 3] {
+        local
     }
     fn velocity(&self, _: i32) -> [f32; 3] {
         [0.0; 3]
@@ -685,9 +701,11 @@ impl ClientSound {
         }
         if let Some(s) = source.spatial {
             let local = [s.block[0], s.block[1], s.block[2]];
+            let direction = [s.block[3], s.block[4], s.block[5]];
             if s.attach == -1 {
                 view.position = local;
                 view.velocity = [s.block[6], s.block[7], s.block[8]];
+                view.cone_direction = direction;
             } else {
                 let frames = Framed {
                     frames: &self.instance_frames,
@@ -695,6 +713,7 @@ impl ClientSound {
                 };
                 view.position = frames.to_world(s.attach, local);
                 view.velocity = frames.velocity(s.attach);
+                view.cone_direction = frames.direction_to_world(s.attach, direction);
             }
         }
         self.slot(key).view = view;

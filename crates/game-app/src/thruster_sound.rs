@@ -269,15 +269,18 @@ impl ThrusterSounds {
         }
     }
 
-    /// The ships' velocities, which the mixer asks the source for in its
-    /// own tick (`GetVelocity`), after the frame's physics.
+    /// The ships' velocities and the direction of the sound's cone, straight
+    /// behind the ship (the third column of its orientation), which the
+    /// mixer asks the source for in its own tick (`GetVelocity`,
+    /// `GetConeOrientation`), after the frame's physics.
     pub fn follow(&self, world: &World, fx: &mut dyn FxHost) {
         for sound in self.ships.values() {
             if let (Some(s), Some(h)) = (sound.outside, sound.handle)
                 && fx.is_active(s)
-                && world.get(h).is_some()
+                && let Some(o) = world.get(h)
             {
                 fx.set_velocity(s, world.velocity(h).to_words());
+                fx.set_cone_direction(s, o.engine.orientation.m.map(|row| row[2]));
             }
         }
     }
