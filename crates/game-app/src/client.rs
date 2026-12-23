@@ -5744,13 +5744,25 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         };
         let interface = &mut self.interface;
         session::run_local_server(core.session.as_deref_mut(), skip, dt, |s| {
-            if let Some(app) = space {
+            if let Some(app) = space.as_deref_mut() {
                 interface.with_fx(&mut |fx| {
                     let weapons = space_state::WeaponsFrame { options, fx };
                     space_state::server_pumped(app, link, s.world(), weapons);
                 });
             }
         });
+        // The doors the server's frame moved, in single player the solars'.
+        // Without a space state no one hears them.
+        if let Some(s) = core.session.as_deref_mut() {
+            if let Some(app) = space {
+                interface.with_fx(&mut |fx| {
+                    let weapons = space_state::WeaponsFrame { options, fx };
+                    space_state::hear_doors(app, link, s.world(), weapons);
+                });
+            } else {
+                let _ = s.world().take_door_notices();
+            }
+        }
         // `mission.jsonl`: the server's live mission trace at the frame
         // whose local-server tick made it.
         if let (Some(run), Some(session)) = (core.oracle.as_mut(), core.session.as_deref_mut()) {

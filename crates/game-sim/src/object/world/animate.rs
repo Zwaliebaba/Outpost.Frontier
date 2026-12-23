@@ -30,7 +30,7 @@ use crate::equip::types;
 use crate::object::anim::{self, Playback};
 use crate::object::{KindData, ObjHandle, ObjectKind};
 
-use super::{World, WorldEvent};
+use super::{DoorNotice, World, WorldEvent};
 
 /// A playback registered with `AnimDB::Add(PlaybackId)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +303,7 @@ impl World {
                     index,
                     open,
                 });
+                self.door_notices.push((h, DoorNotice::Dock { open }));
             }
             if let Some((reverse, start, add)) = step.play {
                 playback.eval(reverse, start);
@@ -394,6 +395,8 @@ impl World {
                 ship: id,
                 open: opened,
             });
+            self.door_notices
+                .push((h, DoorNotice::Bay { open: opened }));
             if let Some(eq) = self
                 .objects
                 .get_mut(h)
@@ -478,6 +481,7 @@ impl World {
         }
         if let Some(code) = step.notify {
             self.events.push(WorldEvent::Gate { solar: id, code });
+            self.door_notices.push((h, DoorNotice::Gate { code }));
         }
     }
 }
