@@ -2487,6 +2487,62 @@ fn a_servers_ship_is_pushed_by_the_wing_it_loses() {
     assert!(left.iter().all(|h| before.contains(h) || *h == bullet));
 }
 
+/// The client takes over a piece it splits off (`RetreiveDestroyedObj`), in
+/// single player and on a remote server's client: the wing flies on when
+/// its ship explodes and is freed, as no group holds it any more. The
+/// explosion itself splits no group off.
+#[test]
+fn a_clients_wing_outlives_its_ship() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    for single_player in [true, false] {
+        let Some(mut world) = support::world::world(WorldConfig {
+            single_player,
+            server_physics: false,
+            ..WorldConfig::default()
+        }) else {
+            println!("outdir/ is missing: no ship");
+            return;
+        };
+        let system = create_id(b"he01");
+        world.load_system(system);
+        let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+        let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+        let wing = groups
+            .iter()
+            .find(|g| g.separable && g.root_instance.is_some())
+            .expect("a wing")
+            .id;
+        let list = DamageList {
+            entries: vec![DamageEntry {
+                sub_obj_id: wing,
+                hit_pts: 0.0,
+                fate: Fate::Separated,
+            }],
+            ..DamageList::default()
+        };
+        let (separations, _) = world.client_destroy_groups(ship, &list);
+        let [separation] = separations.as_slice() else {
+            panic!("one wing: {separations:?}");
+        };
+        let piece = separation.piece;
+        let held = |world: &game_sim::object::World| {
+            let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+            groups.iter().filter_map(|g| g.destroyed_obj).count()
+        };
+        assert_eq!(held(&world), 0, "the client has the wing");
+
+        let _ = world.client_explode_equipped(ship);
+        assert_eq!(held(&world), 0, "the explosion splits no group off");
+        world.destroy(ship, 0);
+        world.reap();
+        assert!(world.get(ship).is_none(), "the ship is freed");
+        let o = world.get(piece).expect("the wing flies on");
+        assert!(o.physical.body.is_some(), "with its body");
+        assert!(world.objects_in(system).contains(&piece));
+    }
+}
+
 /// `CEqObj::create_behavior_interface(Owner, GraphId)` (the local player's
 /// ship of `SpawnPlayerShip`'s slot 92): the first call constructs the
 /// manager, with its draws, and gives it the graph; `GetBehaviorManager`
