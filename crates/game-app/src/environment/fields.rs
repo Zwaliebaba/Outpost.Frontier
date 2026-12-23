@@ -38,6 +38,8 @@ fn r(v: f64) -> f32 {
 pub struct SpaceNebula {
     /// The zone it fills.
     pub zone: Zone,
+    /// Its file, relative to the data.
+    pub file: Vec<u8>,
     /// `+0x298`: the fog's `distance`.
     pub fog_distance: f32,
     /// `+0x29c`: the fog's `near`.
@@ -309,6 +311,7 @@ impl SpaceNebula {
     pub fn new(zone: Zone, fog_distance: f32, fog_near: f32) -> Self {
         SpaceNebula {
             zone,
+            file: Vec::new(),
             fog_distance,
             fog_near,
             fog_far: 0.0,
@@ -486,6 +489,7 @@ pub fn system_nebulae(
         let nebula = NebulaFile::load(source, &n.file);
         let (exclusions, shells) = exclusion_zones(universe, zone, &nebula, reports);
         let mut made = SpaceNebula::new(zone.clone(), nebula.fog.distance, nebula.fog.near);
+        made.file.clone_from(&n.file);
         made.exclusions = exclusions;
         made.shells = shells;
         made.fog_color = nebula.fog.color;

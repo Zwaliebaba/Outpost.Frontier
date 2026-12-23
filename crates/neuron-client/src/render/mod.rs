@@ -6,7 +6,8 @@
 //! kinds ([`mesh`]); `FLAppearance`'s override materials, backdrop,
 //! starsphere and blob shadows ([`appearance`]); particle effects
 //! ([`particles`]); programmable passes for the volumetric nebula
-//! ([`pass`]); the space effects' vertex batch and beams ([`effects`]).
+//! ([`pass`]) and the nebula itself, behind the feature
+//! `volumetric-nebula` (`volume`); the space effects' vertex batch and beams ([`effects`]).
 
 pub mod appearance;
 pub mod compare;
@@ -20,6 +21,8 @@ pub mod pass;
 pub mod shader;
 pub mod stack;
 pub mod texture;
+#[cfg(feature = "volumetric-nebula")]
+pub mod volume;
 
 /// The trace reader and model replay, behind the feature `render-trace`
 /// (on by default; the game executable turns it off).
