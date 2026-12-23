@@ -1568,7 +1568,8 @@ impl World {
         &mut self,
         h: ObjHandle,
         list: &DamageList,
-    ) -> Vec<EquipSeparation> {
+    ) -> (Vec<EquipSeparation>, Vec<InPlaceDetach>) {
+        self.in_place_sink = Some(Vec::new());
         let mut out = Vec::new();
         for entry in &list.entries {
             if entry.fate == Fate::None
@@ -1609,7 +1610,7 @@ impl World {
                 out.push(separation);
             }
         }
-        out
+        (out, self.in_place_sink.take().unwrap_or_default())
     }
 
     /// The world's part of the client's explosion of an equipped object
@@ -1711,6 +1712,13 @@ impl World {
         fate: Fate,
     ) -> Option<EquipSeparation> {
         if fate != Fate::Separated {
+            // `notify(6)` before the attachment lets go, unless the item
+            // stays on its owner (`FATE_STAY`).
+            if fate != Fate::Destroyed
+                && let Some(root) = attachment.root_instance()
+            {
+                self.note_in_place(h, root);
+            }
             self.disconnect_destroyed(h, attachment, fate);
             return None;
         }
@@ -2060,19 +2068,7 @@ impl World {
             }
             Fate::HealthProxy | Fate::Loot | Fate::LootSilent => {
                 // `notify(8)` before `DetachInstanceInPlace`.
-                if self.in_place_sink.is_some() {
-                    let instances = self
-                        .instance_tree(Some(root))
-                        .into_iter()
-                        .map(|i| (i, self.scene.instance_transform(Some(i))))
-                        .collect();
-                    if let Some(sink) = self.in_place_sink.as_mut() {
-                        sink.push(InPlaceDetach {
-                            owner: h,
-                            instances,
-                        });
-                    }
-                }
+                self.note_in_place(h, root);
                 self.detach_instance_in_place(h, root);
                 None
             }
@@ -2451,6 +2447,25 @@ impl World {
                     self.detach_instance_in_place(h, instance);
                 }
             }
+        }
+    }
+
+    /// The owner's `notify(6)` or `notify(8)` in a client's pass: the tree
+    /// of `root` as it stands, for the effects on it ([`InPlaceDetach`]).
+    fn note_in_place(&mut self, h: ObjHandle, root: InstanceId) {
+        if self.in_place_sink.is_none() {
+            return;
+        }
+        let instances = self
+            .instance_tree(Some(root))
+            .into_iter()
+            .map(|i| (i, self.scene.instance_transform(Some(i))))
+            .collect();
+        if let Some(sink) = self.in_place_sink.as_mut() {
+            sink.push(InPlaceDetach {
+                owner: h,
+                instances,
+            });
         }
     }
 
