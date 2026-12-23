@@ -1150,7 +1150,7 @@ impl MapState {
                 self.draw_items(host, view_mode, transition, drawn_once, target_id);
             }
             if view_mode != 0 {
-                self.draw_group(ui, host, transition);
+                self.draw_group(host, transition);
             }
         } else if let Some(mesh) = self.zoomed.as_deref_mut() {
             let saved = mesh.transform();

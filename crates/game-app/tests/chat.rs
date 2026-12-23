@@ -10,15 +10,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use game_app::boot_interface;
+use game_app::cameras::StillCamera;
 use game_app::chat::control::ChatControl;
 use game_app::chat::state::{Chat, ChatHandle, GROUP, SYSTEM};
 use game_app::chat::{group, group_control, text_input, window};
 use game_app::hud_events::{HudEvents, USER_CHAT, dispatch};
 use game_app::neuronet::main_button::BarGates;
+use game_app::neuronet::navmap::{GroupMember, NavMapInput, NavMapSystem};
 use game_app::neuronet::{self, PanelInputs, SharedPanelMaker, main_button};
 use game_sim::protocol::CommonMessage;
 use game_sim::protocol::rdl::{RdlRecord, read_records, write_records};
-use neuron_client::engine::Engine;
+use neuron_client::engine::{Engine, FrameInput};
 use neuron_client::render::ff::device::RecordingBackend;
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::controls::fast_table::UiScrollTable;
@@ -44,6 +46,8 @@ fn text_of(list: &RenderDisplayList) -> String {
 const USER_CHAT_WINDOW: u32 = 0x68;
 /// The bar's group command.
 const USER_GROUP_WINDOW: u32 = 0x69;
+/// The bar's navigation map command.
+const USER_NAV_MAP: u32 = 0x63;
 /// More frames than the bar's slide and scale take.
 const PANEL_FRAMES: u32 = 120;
 
@@ -53,6 +57,8 @@ struct Client {
     engine: Engine<RecordingBackend>,
     events: Rc<RefCell<HudEvents>>,
     chat: ChatHandle,
+    /// What the bar's panels are made with.
+    panels: Rc<RefCell<PanelInputs>>,
 }
 
 fn units(text: &str) -> Vec<u16> {
@@ -75,6 +81,7 @@ impl Client {
         neuronet::register(&mut ui.factory);
         boot_interface::create(ui);
         group_control::bind(ui, &chat);
+        let panels = Rc::new(RefCell::new(PanelInputs::default()));
         let mut bar = None;
         main_button::system_init(ui, &mut bar, true, false);
         ui.cursor_drawn = true;
@@ -89,15 +96,13 @@ impl Client {
         main_button::set_panel_maker(
             ui,
             bar,
-            Box::new(SharedPanelMaker(
-                Rc::new(RefCell::new(PanelInputs::default())),
-                Rc::clone(&chat),
-            )),
+            Box::new(SharedPanelMaker(Rc::clone(&panels), Rc::clone(&chat))),
         );
         Some(Self {
             engine,
             events,
             chat,
+            panels,
         })
     }
 
@@ -381,4 +386,79 @@ fn an_invitation_lights_the_bar_and_is_answered_in_the_group_window() {
         client.chat.borrow_mut().outbox.pop(),
         Some(group::message(group::command::LEAVE, 2))
     );
+}
+
+impl Client {
+    /// Frames of the engine itself, whose draw holds the renderer.
+    fn engine_frames(&mut self, count: u32) {
+        let mut camera = StillCamera::new((1024, 768));
+        for _ in 0..count {
+            let chat = Rc::clone(&self.chat);
+            window::sync(self.ui(), &chat);
+            self.engine.frame(FrameInput::idle(1.0 / 30.0), &mut camera);
+        }
+    }
+}
+
+/// PT138: the marker of a group's member is loaded before the map draws it,
+/// as no model may be while the renderer draws.
+#[test]
+fn the_map_shows_a_member_of_the_group() {
+    let Some(mut client) = Client::new() else {
+        return;
+    };
+    let here = 1;
+    client.panels.borrow_mut().navmap = NavMapInput {
+        player_system: here,
+        player_system_nav_map_scale: Some(1.0),
+        system: Some(Rc::new(NavMapSystem {
+            system: here,
+            nav_map_scale: 1.0,
+            objects: Vec::new(),
+        })),
+        multiplayer: true,
+        group: vec![GroupMember {
+            position: [-33366.0, 3.0, -28720.0],
+            system: here,
+            ..GroupMember::default()
+        }],
+        ..NavMapInput::default()
+    };
+    client.engine_frames(2);
+    let events = Rc::clone(&client.events);
+    events.borrow_mut().record.down = true;
+    assert!(dispatch(client.ui(), &events, USER_NAV_MAP, 1));
+    client.engine_frames(PANEL_FRAMES);
+    assert!(client.shown(b"NeuroNetNavMap"));
+    assert_eq!(client.engine.late_models(), 0);
+}
+
+/// PT138: no panel of the multiplayer bar asks for a model inside the draw,
+/// opened from the closed bar, from each other panel and closed again.
+#[test]
+fn no_panel_of_the_bar_loads_a_model_in_its_draw() {
+    let Some(mut client) = Client::new() else {
+        return;
+    };
+    const PANELS: [u32; 7] = [0x63, 0x66, 0x67, 0x65, 0x6a, 0x68, 0x69];
+    let events = Rc::clone(&client.events);
+    client.engine_frames(2);
+    let press = |client: &mut Client, panel: u32| {
+        events.borrow_mut().record.down = true;
+        assert!(dispatch(client.ui(), &events, panel, 1));
+        client.engine_frames(PANEL_FRAMES);
+        assert_eq!(client.engine.late_models(), 0, "panel {panel:#x}");
+    };
+    for panel in PANELS {
+        // Open and close.
+        press(&mut client, panel);
+        press(&mut client, panel);
+    }
+    for from in PANELS {
+        for to in PANELS.into_iter().filter(|&to| to != from) {
+            press(&mut client, from);
+            press(&mut client, to);
+            press(&mut client, to);
+        }
+    }
 }
