@@ -16,11 +16,11 @@ use real_clients::{
     Client, DOCK, LAUNCH, LEAVE, Server, double, field, floats, install_dir, opening, typed, wall,
 };
 
-/// How long Ann fires at Bob, in shots of both guns as fast as they load:
-/// his shield, which fills again meanwhile, goes down after about 87, and
-/// his hull takes the rest, which must not destroy it: a shot takes 0.03 of
-/// it.
-const SHOTS: usize = 105;
+/// How long Ann fires at Bob, in thirtieths of a second, both guns as fast
+/// as they load: his shield, which fills again meanwhile, goes down after
+/// about 16 s, and his hull takes the rest, about a tenth of it a second,
+/// which must not destroy it.
+const FIRE: u32 = 590;
 
 /// Both players' sessions after the launch: Ann watches Bob fly, flies to
 /// him, shoots his shield down and damages his hull, writes to the system
@@ -29,13 +29,18 @@ const SHOTS: usize = 105;
 /// not keep her from launching. The scripts meet between the steps, because
 /// their frames do not keep to one clock.
 fn sessions() -> [String; 2] {
-    // At Bob's ship, her target: ahead of hers the shots reach his shield's
-    // bubble but may pass beside his hull.
-    let shots = "fire target\nwait 4\n".repeat(SHOTS);
     let (hello, secret) = (typed("hello"), typed("secret"));
+    // Ann stops before Bob looks at her ship: that sends updates, after which
+    // he has it where it is. He came while she was flying (see BOUNDS).
+    // Her shots go to Bob's ship, her target: straight ahead of hers they
+    // reach his shield but may pass beside his hull.
     let ann = format!(
         "players launch 400
-wait 410
+wait 210
+command USER_DEC_THROTTLE down
+wait 60
+command USER_DEC_THROTTLE up
+wait 140
 meet space 1800
 players rest 90
 wait 100
@@ -55,10 +60,11 @@ command USER_MANEUVER_GOTO
 wait 910
 dump beside
 meet fight 1200
-players fight 1800
-{shots}wait 60
+players fight 1950
+fire target {FIRE}
+wait 650
 dump fought
-wait 1210
+wait 1300
 dump recovered
 meet chat 1200
 command USER_CHAT
@@ -120,10 +126,10 @@ players flown 60
 wait 70
 players goto 900
 meet fight 2400
-players fight 1800
-wait 580
+players fight 1950
+wait 650
 dump fought
-wait 1210
+wait 1300
 dump recovered
 meet chat 1200
 wait 200
@@ -309,6 +315,9 @@ fn compare_health(watcher: &Client, flown: &Client, save: &str) {
     let (seen, own) = (health(watcher, &id), health(flown, &id));
     let start = own.first().map_or(0.0, |o| o.0);
     let status = save.lines().find_map(|l| l.strip_prefix("hull_status = "));
+    let effects = watcher.records("effects.jsonl");
+    let bolts = effects.iter().filter(|l| field(l, "rec") == Some("bolt"));
+    println!("--- {}'s bolts: {}", watcher.name, bolts.count());
     println!("--- the server's save: hull {status:?}");
     // The save leaves a whole hull out.
     let saved: f32 = status.map_or(1.0, |s| s.trim().parse().expect("a number"));
@@ -387,35 +396,50 @@ fn ships_of(lines: &[String], id: &str) -> Vec<Seen> {
         .collect()
 }
 
-/// The most a ship as another client shows it was away from its place, in
+/// How far a ship as another client shows it was away from its place, in
 /// metres, by the part of the session.
-type Apart = Vec<(String, usize, f32)>;
+type Apart = Vec<(String, Vec<f32>)>;
 
-/// The most metres allowed, by the part of the session. The parts start 5 s after the launch, and for a client that comes to a
-/// flight already under way after its third update of the ship: until then
-/// the original shows a ship up to a kilometre off as well, because it
+/// The most metres allowed, by the part of the session: at 80 m/s a frame
+/// that took a quarter of a second, as one with a screenshot does, is worth
+/// 20 m. A ship counts from 5 s after it appeared. Until then, and for a
+/// client that comes while the ship is flying until the ship's third or
+/// fourth update, the original shows it up to a kilometre off as well: it
 /// takes the place the server made the ship at for a sample of its owner's
 /// motion (design/reference-build.md, section 8, Gate G6.2).
-const BOUNDS: [(&str, f32); 5] = [
-    ("rest", 5.0),
+const BOUNDS: [(&str, f32); 7] = [
+    ("rest", 20.0),
     ("fly", 15.0),
     ("flown", 5.0),
     ("goto", 50.0),
     ("fight", 0.5),
+    ("dock", 20.0),
+    ("again", 20.0),
 ];
+
+/// The most metres allowed in half of a part's frames.
+const USUAL: f32 = 3.0;
 
 fn within_bounds(watcher: &Client, apart: &Apart) {
     for (label, bound) in BOUNDS {
         let part = apart.iter().find(|a| a.0 == label);
-        let (_, _, most) = part.unwrap_or_else(|| panic!("{}: no {label}", watcher.name));
-        println!("{}: {label} {most:.2} m of {bound}", watcher.name);
-        assert!(*most < bound, "{}: {label} {most} m", watcher.name);
+        let part = part.unwrap_or_else(|| panic!("{}: no {label}", watcher.name));
+        let mut metres = part.1.clone();
+        metres.sort_by(f32::total_cmp);
+        let (half, most) = (metres[metres.len() / 2], metres[metres.len() - 1]);
+        println!(
+            "{}: {label} half of {} frames within {half:.2} m of {USUAL}, the most {most:.2} m of {bound}",
+            watcher.name,
+            metres.len(),
+        );
+        assert!(half < USUAL, "{}: {label} {half} m", watcher.name);
+        assert!(most < bound, "{}: {label} {most} m", watcher.name);
     }
 }
 
-/// How long a client keeps the ship of a player who docked, in seconds: from
-/// the moment the player's client left space to the ship's last frame. The
-/// ship flies into the ring for 3 s (PT127).
+/// How long after a player who docked left space another client still has
+/// the ship, in seconds. Both clients fly it into the ring for the same 3 s
+/// (PT127), so it goes from both at once.
 fn landing_seconds(watcher: &Client, landed: &Client) -> f64 {
     let id = own_ship(landed);
     // The frames up to the ship's first absence: it comes back with the
@@ -494,14 +518,18 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
         has = now;
     }
     let mut had = None;
+    let mut appeared = 0.0;
     let mut sent: Option<&Seen> = None;
     let mut last = (String::new(), 0.0);
-    let mut largest: Apart = Vec::new();
+    let mut metres: Apart = Vec::new();
     for s in &seen {
         let Some((count, time, place)) = &s.sample else {
             continue;
         };
         if had != Some(*count) {
+            if had.is_none_or(|h| *count < h) {
+                appeared = s.wall;
+            }
             had = Some(*count);
             sent = own
                 .iter()
@@ -518,12 +546,11 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
             continue;
         };
         let apart = length(s.pos.iter().zip(&pos).map(|(a, b)| a - b));
-        match largest.last_mut().filter(|l| l.0 == s.label) {
-            Some((_, frames, most)) => {
-                *frames += 1;
-                *most = most.max(apart);
+        if s.wall - appeared >= 5000.0 {
+            match metres.last_mut().filter(|l| l.0 == s.label) {
+                Some((_, metres)) => metres.push(apart),
+                None => metres.push((s.label.clone(), vec![apart])),
             }
-            None => largest.push((s.label.clone(), 1, apart)),
         }
         // The launch five times a second, the rest once.
         let every = if s.label == "launch" { 200.0 } else { 1000.0 };
@@ -544,7 +571,6 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
             if o.launching { ", launching" } else { "" },
         );
     }
-    println!("  the most apart (label, frames, m): {largest:?}");
     // The frame rate of each part, which the runner gives.
     for (name, lines) in [(watcher.name, &watched), (flown.name, &flew)] {
         let mut rates: Vec<(&str, usize, f64, f64)> = Vec::new();
@@ -570,7 +596,7 @@ fn compare_ships(watcher: &Client, flown: &Client) -> Apart {
             .collect();
         println!("  {name}'s frames a second: {}", shown.join(", "));
     }
-    largest
+    metres
 }
 
 #[test]
@@ -614,7 +640,7 @@ fn two_real_clients_play_on_the_server() {
     they_see_each_other(&bob, &ann);
     within_bounds(&ann, &apart[0]);
     within_bounds(&bob, &apart[1]);
-    assert!((2.5..=4.0).contains(&landing), "{landing} s");
+    assert!(landing.abs() < 0.5, "{landing} s");
     // The base, the launch's three states, space; Ann also the dock and the
     // second launch; then the menu, by the pause menu, and the end.
     assert_eq!(

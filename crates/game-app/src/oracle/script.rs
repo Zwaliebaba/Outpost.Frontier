@@ -395,6 +395,8 @@ pub struct OracleScript {
     /// After `realtime`: the part of a thirtieth `time` has not counted.
     realtime: Option<f64>,
     wait_until: u32,
+    /// Until when `fire target` holds the fire.
+    fire_until: u32,
     wait_screen: Option<(String, u32, u32, usize)>,
     /// `waitflash`'s last frame and its line.
     wait_flash: Option<(u32, usize)>,
@@ -695,6 +697,7 @@ impl OracleScript {
             time: 0,
             realtime: None,
             wait_until: 0,
+            fire_until: 0,
             wait_screen: None,
             wait_flash: None,
             wait_meet: None,
@@ -1429,7 +1432,17 @@ impl OracleScript {
             "clickchar" => return host.click_char(rest),
             "charpos" => return host.char_pos(),
             "row" => return host.row(rest),
-            "fire" => return host.fire(rest),
+            "fire" => {
+                // The port's only (Gate G6.2): held for a time, so that the
+                // guns fire as fast as they load at any frame rate.
+                if let Some(held) = rest.strip_prefix("target ") {
+                    const USAGE: &str = "usage: fire target [frames]";
+                    let frames = parse_unsigned(trim(held)).ok_or(USAGE)?;
+                    self.fire_until = self.time.saturating_add(frames);
+                    return host.fire("target");
+                }
+                return host.fire(rest);
+            }
             "rock" => return host.rock(rest),
             "select" => {
                 if rest.is_empty() {
@@ -1702,6 +1715,9 @@ impl OracleScript {
             self.auto_dump = None;
             self.dump(host, &label, true, true, "screen");
         }
+        if self.time < self.fire_until {
+            let _ = host.fire("target");
+        }
         self.run(host);
     }
 }
@@ -1887,6 +1903,45 @@ mod tests {
         assert_eq!(at("\"log b\""), "{\"frame\":8");
         assert!(!s.shot_within(1), "57 thirtieths are left");
         assert!(s.shot_within(4), "four slow frames may pass them");
+    }
+
+    #[test]
+    fn fire_target_is_held_for_its_frames() {
+        struct Gun(Vec<String>);
+        impl OracleHost for Gun {
+            fn fire(&mut self, arg: &str) -> Result<String, String> {
+                self.0.push(arg.to_owned());
+                Ok(String::new())
+            }
+            fn take_shot(&mut self, _: &str) -> bool {
+                false
+            }
+            fn tree(&mut self, _: u32) -> TreeDump {
+                TreeDump::default()
+            }
+            fn command(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn key(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn click(&mut self, _: &str) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn set_pending_state(&mut self, _: u32) {}
+        }
+        let shots = |text: &str| {
+            let mut s = OracleScript::start(&format!("{text}\nwait 9"), "s", "o");
+            let mut host = Gun(Vec::new());
+            for _ in 0..8 {
+                s.frame_tick(&mut host);
+            }
+            host.0
+        };
+        assert_eq!(shots("fire target 3"), ["target"; 3]);
+        assert_eq!(shots("fire target"), ["target"]);
+        assert_eq!(shots("fire 80"), ["80"]);
+        assert!(shots("fire target far").is_empty());
     }
 
     #[test]
