@@ -735,6 +735,7 @@ pub struct Engine<B: Backend + 'static> {
     /// The client clock of the frames run, for the cursor's animation.
     elapsed: f64,
     ui_meshes: Rc<std::cell::Cell<usize>>,
+    late_models: ui_meshes::SharedLateModels,
     frames: u64,
     torn_down: bool,
 }
@@ -1143,6 +1144,7 @@ impl<B: Backend + 'static> Engine<B> {
         log(Stage::ImageRoot);
         apply_extents(&scene, &links);
         let ui_meshes = Rc::new(std::cell::Cell::new(0));
+        let late_models = ui_meshes::SharedLateModels::default();
         let material_cache = instances::SharedMaterialCache::default();
         // The control meshes through the scene engine (`ClientMeshLoadFromPath`).
         ui.mesh_loader = Some(Box::new(ui_meshes::EngineMeshLoader {
@@ -1153,6 +1155,7 @@ impl<B: Backend + 'static> Engine<B> {
             links: Rc::clone(&links),
             material_cache: Rc::clone(&material_cache),
             made: Rc::clone(&ui_meshes),
+            late: Rc::clone(&late_models),
             user_floats: render.borrow().stack.user_floats.clone(),
             cache: Vec::new(),
             animation: Rc::clone(&animation),
@@ -1232,6 +1235,7 @@ impl<B: Backend + 'static> Engine<B> {
             tick_overlay: None,
             elapsed: 0.0,
             ui_meshes,
+            late_models,
             frames: 0,
             torn_down: false,
         };
@@ -1373,6 +1377,13 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn ui_meshes_made(&self) -> usize {
         self.ui_meshes.get()
+    }
+
+    /// How many of the interface's models were first asked for inside its
+    /// draw, where none can load: each is there one frame late.
+    #[must_use]
+    pub fn late_models(&self) -> usize {
+        self.late_models.borrow().asked
     }
 
     /// The `mouse.ini` cursors, to choose the one in use

@@ -98,6 +98,9 @@
 //                                      (default 1) begins: its engine instance's position, the
 //                                      object's position, orientation and velocity, and its
 //                                      body's damping
+//   srand <seed>                       (D1425) srand(seed) now, before anything of the frame draws:
+//                                      what the frame draws first (a jump's gate tunnel) is then
+//                                      the same in both clients after a fight has parted them
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -1679,6 +1682,18 @@ namespace
                 return false;
             }
             G_PendingClientStateId = static_cast<int>(Id);
+            return true;
+        }
+        // Oracle instrumentation (D1425, srand)
+        if (Command == "srand")
+        {
+            unsigned Seed = 0;
+            if (!ParseUnsigned(Rest, &Seed))
+            {
+                *Note = "usage: srand <seed>";
+                return false;
+            }
+            srand(Seed);
             return true;
         }
         if (Command == "log")

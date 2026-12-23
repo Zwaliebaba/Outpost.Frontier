@@ -12,11 +12,19 @@ on:
     paths:
       - ".github/workflows/g62.yml"
       - "apps/outpost-frontier/tests/g6_real_clients.rs"
+      - "apps/outpost-frontier/tests/g6_real_clients_together.rs"
       - "apps/outpost-frontier/tests/support/real_clients.rs"
   workflow_dispatch:
+  # Until the pull request is open.
+  push:
+    branches: [claude/p6-stream-a-real-clients-2]
 
 permissions:
   contents: read
+
+env:
+  # A crash names the lines it came through.
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
 
 concurrency:
   group: real-clients-${{ github.ref }}
@@ -64,7 +72,7 @@ jobs:
         run: |
           cargo build --locked --release -p outpost-frontier -p outpost-server --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p outpost-frontier --test g6_real_clients --no-run
+          cargo test --locked --release -p outpost-frontier --test g6_real_clients --test g6_real_clients_together --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface's texts, beside the client (decision T21).
           cargo xtask catalog --out target\x86_64-pc-windows-msvc\release
@@ -81,7 +89,7 @@ jobs:
           OUTPOST_G62_OUT: ${{ runner.temp }}\g62
           # Each client prints where its frames' time went.
           OUTPOST_ORACLE_TIMING: "1"
-        run: cargo test --locked --release -p outpost-frontier --test g6_real_clients -- --nocapture
+        run: cargo test --locked --release -p outpost-frontier --test g6_real_clients_together -- --nocapture
       - name: Upload the records and pictures
         # The clients' and the server's records, their scripts and the screenshots; the copied
         # INI files are left out.
