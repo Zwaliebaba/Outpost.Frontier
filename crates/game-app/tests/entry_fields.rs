@@ -294,6 +294,7 @@ fn neb1s_badlands_cubes_are_the_cpp_clients() {
         }
         let params = &field.file.field;
         let walk_field = WalkField {
+            extended: None,
             common: &field.common,
             zone: field.field_zone.as_ref().expect("its zone"),
             exclusion: field.exclusion.as_ref(),

@@ -9,6 +9,7 @@ Plan for migrating the C++ code base in `CppSource/` to the Rust workspace.
 | [library-ledger.md](library-ledger.md) | All 39 C++ projects and shared source groups: disposition, Rust destination, work packages, status |
 | [port-map.md](port-map.md) | Which Rust crate owns each C++ project and source group, and what it is responsible for |
 | [verification.md](verification.md) | Fidelity tiers, the oracle, test data handling, CI, definition of done, gates |
+| [oracle-coverage.md](oracle-coverage.md) | Draft of P7.0: which comparisons with the C++ are pinned by committed vectors and which only a live run checks |
 | [reference-build.md](reference-build.md) | How to build and run the C++ as the reference: DirectX 8.1 SDK, folder layout, build, run |
 | [g4-runbook.md](g4-runbook.md) | Gate G4's runs on the owner's Windows machine: renderer traces of the C++ client, their replay into the Rust renderer, audio and movies on hardware |
 | [g54-runbook.md](g54-runbook.md) | Gate G5.4's screenshot set at default detail on the owner's Windows machine: both clients on the set's scenes, compared side by side |

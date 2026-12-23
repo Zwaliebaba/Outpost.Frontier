@@ -1,0 +1,124 @@
+# What the oracle comparisons rest on
+
+Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
+on 2026-12-23. It lists every comparison of the port with the C++ and says
+whether committed vectors pin it, or whether only a run of the C++ on the
+data checks it. It is the input to P7.4: what is pinned stays as it is when
+`CppSource/` goes; what is live only moves to the job that builds the C++
+from the tag `cpp-reference-final`. Nothing of phase 7 starts with this page.
+
+- **Pinned**: the C++'s output is in the repository. `cargo test` compares
+  the port with it on every pull request, on any host, without the C++.
+  Today CI's job "Oracle vectors" also rebuilds the C++ and checks that it
+  still writes the same; that part ends with P7.3.
+- **Live only**: the C++ runs in the job, and its output is thrown away
+  after the comparison, because it is made from the original data, which is
+  committed only once (O15).
+
+## In short
+
+| | Pinned | Live only |
+| --- | --- | --- |
+| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - |
+| The same code on the original data | - | the data dumps |
+| The simulation, the server and the missions over time | the physics and AI steps they consist of | every whole run |
+| The client: screens, HUD, scenes, frames, sounds, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else |
+
+So without the C++, the parts stay checked, and their work together does
+not. For the second, P7.4's job is the only guard.
+
+## Pinned by committed vectors
+
+| Where | Files | What | Written by |
+| --- | --- | --- | --- |
+| `neuron-core/tests/vectors` | 56 | hashes, names, numbers, INI, UTF and file system, math, animation, scenes, meshes, textures, materials, `.sur`, effect data, wire format, physics damage and drive, random numbers, log, timing | `Oracle.exe` |
+| `neuron-client/tests/vectors` | 50 | materials and batches, particles, beams, deformables, meshes, sound (levels, pitch, range, voices, reverb), scene scripts, rich text and fonts, interface controls, the input method | `Oracle.exe neuron-client`, `gdi-fonts` |
+| `neuron-client/tests/vectors/render` | 11 traces | a trace of draw calls and the picture DX8RENDERER makes of it | `Oracle.exe render-replay` |
+| `game-sim/tests/vectors` | 32 | the message catalog, AI (steering, navigation, combat, states), asteroid cubes, zones, reputation, object math, turrets | `Oracle.exe`, `Oracle.exe game-sim` |
+| `game-app/tests/vectors` | 3 | the account's key, effect archetypes, performance options | `Oracle.exe game-app` |
+| `neuron-server/tests/vectors` | 3 | accounts, chat spaces, the controller bus | `Oracle.exe neuron-server` |
+
+The suites hold synthetic input made to reach the branches of the code, so
+they pin the rules, not the shipped data. An input that only the data has is
+covered by the next section alone.
+
+## Live only: the workflow "Data dumps" (`data.yml`)
+
+It runs every night, on main and on pull requests that touch what it covers.
+It needs `Oracle.exe` and the C++ libraries, no window and no graphics card.
+
+| Comparison | Test | Pinned beside it |
+| --- | --- | --- |
+| Every file of a kind in `outdir/`: INI, UTF, textures, materials, meshes, `.dfm`, `.sur`, animations, scenes, effects | `neuron-core`: `data_dump_*` (11 kinds) | the reader's suite |
+| The game's databases: goods, equipment, characters, bases, universe, zones, loadouts, reputation, constants, fuses, AI states | `game-sim`: `data_dump_*` (12) | parts: `zones`, `reputation`, `vibes`, the AI suites |
+| Scene scripts: parsed, built, saved | `neuron-client`: `data_dump_thn*` (3) | `scene_script*` |
+| Effect archetypes | `game-app`: `effects_data` | `effect_arch` |
+| Character templates read and written, a single-player account | `game-logic`: `save_dump`, `save_writer`, `login` | `neuron-server`'s `account` |
+| Content's tables, mission scripts, random missions, and the save sections of all three | `content_tables`, `content_loaders`, `mission_scripts`, `mission_saves`, `random_missions` | nothing |
+| The C++ loads the port's mission and random-mission saves | `mission_saves`, `random_missions`, `rm_session` (`rust_*`, then `oracle_loads_*`) | nothing |
+| Sessions: a base visit, Mission 1A's opening and its space part, the story, a random mission | `base_session`, `mission_trace`, `mission_session`, `story_session`, `rm_session` | nothing |
+| Each physics step of the scenarios | `neuron-core`: `sim_replay` | `physics_*` |
+| Flight controllers, damage, AI ticks, asteroid cubes and docking points of the scenarios, each from the C++'s own inputs | `game-sim`: `controller_replay`, `damage_replay`, `behavior_replay`, `field_replay` | `physics_drv`, `physics_damage`, `ai_*`, `asteroid_*` |
+| The scenarios as closed runs, with the seed ensemble's envelopes | `game-sim`: `scenario_replay`; `game-logic`: `scenario_hooks` | nothing |
+| Content's start-up, every system's load, what the server sends each client | `content_startup`, `system_loads`, `content_systems`, `replication_oracle` | the wire format only |
+
+In "Rust CI", also live only, though not on the game's data: the text
+catalogs against the resource DLLs (`catalog_dump`), and GDI's glyphs
+against DirectWrite's (`gdi_glyphs`).
+
+## Live only: the workflow "Client oracle trial" (`client-oracle.yml`)
+
+It runs weekly and on pushes that change the client or the simulation. It
+needs the whole C++ client, built with the DirectX 8.1 SDK and run in a
+window with `+oracle`.
+
+| Comparison | Test |
+| --- | --- |
+| The key map, the preferences, the page files, the rooms' files | `keymap_data`, `preferences_data`, `page_data`, `room_data` |
+| Windows and pages, node by node: start-up, menu, options, loading screen, Load Game, HUD, the NeuroNet bar and panels, dealers, repair, the bar's vendors, the navigation bar | `boot_interface_data`, `intro_menu_data`, `options_data`, `loading_screen_data`, `char_select_single_data`, `hud_data`, `neuronet_data`, `nn_panels_data`, `cargo_data`, `player_info_data`, `dealer_data`, `ship_trader_data`, `repair_data`, `bar_vendors_data`, `navbar_data` |
+| What a system or a room makes on entry: solar lights, rocks, clouds, the room's runtime, its sound | `system_lights`, `entry_fields`, `environment_data`, `room_runtime_data`, `location_audio` |
+| The player's shots | `weapons_fire_data` |
+| The client in the test's process over the in-process server: a new game, the opening, a loaded game, flight, the base's scene | `local_server`, `new_game`, `sp_opening`, `load_game`, `hud_flight`, `base_scene_draws` |
+| The real `OutpostFrontier.exe` on the scripts the C++ client ran: screens, records, sounds, pictures | `client_run_data`, `port_runs_data` |
+| The story missions' runs (Gate G5.3) | `mission_runs_data` |
+| Saves in both directions between the two clients (Gate G5.2) | `save_interchange_port`, `save_interchange_data` |
+| The screenshot set (Gate G5.4) | `screenshot_set` |
+
+Pinned beside these are only the suites of the parts (interface controls,
+rich text, materials, particles, sound), none for a screen or a run.
+
+## Comparisons that no workflow runs
+
+Three tests compare with a C++ run when its folder is named, and no workflow
+names it, so they print a notice and pass. They are live only on paper:
+
+| Test | What it would compare |
+| --- | --- |
+| `game-app`: `client_context_data` | the context's screens and trees on `menu_walk.txt`; `client_run_data` compares the real program on the same script |
+| `game-app`: `client_fuses` | the random numbers Freeport 7's fuses draw in run bp1 |
+| `game-logic`: `content_population`, `the_load_draws_equal_the_oracle` | the random numbers of a system's load, draw by draw; the recorded totals are checked without the C++ |
+
+A fourth, `neuron-client`'s `recorded_traces_match_their_frame_images`, needs
+traces recorded on the owner's machine (Gate G4's runbook) and is run by
+hand.
+
+## Not comparisons
+
+These judge the port alone and need nothing of the C++: the two real clients
+of Gate G6.2 (`g62.yml`), the soaks (`soak_data`), the frame times, the
+walk-mode run, and the tests with values worked out by hand.
+
+## What P7.4 has to settle
+
+- The live job needs two C++ builds from the tag: `Oracle.exe` with its
+  libraries, and the client with its renderer. Both take their inputs from
+  `outdir/`, and the session scripts in `CppSource/Oracle/` and
+  `CppSource/OutpostFrontier/oracle/`. The port's own scripts and tests read
+  the latter from main today; those files have to stay or to move.
+- A change to `outdir/` after the tag changes both sides, except for the
+  texts: the resource DLLs come from `CppSource/Resources/`, so
+  `catalog_dump` fails with the first text that is changed on purpose. It
+  should end with P7.3.
+- A deliberate change of the port's behaviour makes a live comparison fail
+  for good. The tests' lists of accepted differences are where it is
+  recorded, with its row in [divergences.md](divergences.md).

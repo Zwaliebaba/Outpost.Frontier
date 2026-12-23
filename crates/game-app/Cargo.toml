@@ -10,6 +10,9 @@ default = ["walk-mode"]
 # Port-only walk mode in the base rooms (decision O7), on in the reference
 # client: the toggle beside the room toolbar and the walk behind it.
 walk-mode = []
+# The port-only volumetric nebula (decision O7), off as in the reference
+# client (`OutpostFrontierDx9Renderer`).
+volumetric-nebula = ["neuron-client/volumetric-nebula"]
 
 [dependencies]
 game-sim.workspace = true

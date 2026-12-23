@@ -26,6 +26,11 @@
 //! (the run's port-only `textures.jsonl`), each with the script command
 //! before it, so that a screen that keeps its textures shows by name.
 //!
+//! The client's log (`FLSpew.txt`, copied into the run's folder) is judged
+//! too: "no error in the log" of the package. Every line but a notice must be
+//! one of [`KNOWN`], and no more often than its row allows, so that a line
+//! that is harmless once cannot hide a flood. The counts are printed.
+//!
 //! `OUTPOST_SOAK_DIR` names the run's folder; without it the test prints a
 //! notice and returns.
 //!
@@ -51,6 +56,84 @@ const SLOPE_MIB_PER_MINUTE: f64 = 16.0;
 const MIN_SAMPLES: usize = 10;
 
 const MIB: f64 = 1_048_576.0;
+
+/// A line of the log that a soak may write: a part of it in lower case (the
+/// log may write errors in capitals), how often in a run at most, and how
+/// often more for each minute of it.
+struct Known {
+    part: &'static str,
+    times: u32,
+    a_minute: u32,
+}
+
+const fn known(part: &'static str, times: u32, a_minute: u32) -> Known {
+    Known {
+        part,
+        times,
+        a_minute,
+    }
+}
+
+/// The lines that are the original data's or the script's own doing.
+const KNOWN: [Known; 4] = [
+    // Six systems of the original data (ep02, ep02c, ep03, ep03b, oe05 and
+    // oe06) have no prefix; said at each load of the universe.
+    known("has no msg_id_prefix information", 12, 0),
+    // `LocationController.cpp`: a save in space has no start location.
+    known("failed to get start location", 2, 0),
+    // The script's own windows that stop the game.
+    known("server tick paused by a neuronet modal", 1, 1),
+    // The mission controller's end as the script quits.
+    known("mission mission(", 2, 0),
+];
+
+/// The log's lines that are no notice, with each number as `#`, and how
+/// often each is there, the first seen first.
+fn log_lines(log: &str) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for line in log.lines().map(str::trim) {
+        if line.is_empty() || line.to_ascii_uppercase().contains(": NOTICE:") {
+            continue;
+        }
+        let mut key = String::new();
+        for c in line.chars() {
+            if !c.is_ascii_digit() {
+                key.push(c);
+            } else if !key.ends_with('#') {
+                key.push('#');
+            }
+        }
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some(known) => known.1 += 1,
+            None => out.push((key, 1)),
+        }
+    }
+    out
+}
+
+/// What is wrong with the log of a run of `minutes`: a line not in [`KNOWN`],
+/// and a known one that came too often.
+fn log_problems(lines: &[(String, u32)], minutes: u32) -> Vec<String> {
+    let mut counts = [0; KNOWN.len()];
+    let mut problems = Vec::new();
+    for (line, n) in lines {
+        let lower = line.to_ascii_lowercase();
+        match KNOWN.iter().position(|k| lower.contains(k.part)) {
+            Some(i) => counts[i] += n,
+            None => problems.push(format!("the log has {n} times: {line}")),
+        }
+    }
+    for (k, n) in KNOWN.iter().zip(counts) {
+        let limit = k.times + k.a_minute * minutes;
+        if n > limit {
+            problems.push(format!(
+                "the log has {n} times, {limit} allowed: {}",
+                k.part
+            ));
+        }
+    }
+    problems
+}
 
 /// A field of a `mem` line, `None` when missing.
 fn field(line: &str, key: &str) -> Option<u64> {
@@ -353,7 +436,54 @@ fn verdict(dir: &Path) -> Vec<String> {
         }
         None => problems.push("too few samples after the warm-up".to_string()),
     }
+    let log = fs::read(dir.join("FLSpew.txt")).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    if log.trim().is_empty() {
+        problems.push("no FLSpew.txt, or an empty one".to_string());
+    }
+    let lines = log_lines(&log);
+    for (line, n) in &lines {
+        println!("soak log: {n:>6} times {line}");
+    }
+    let minutes = samples.last().map_or(0, |s| s.0 / MINUTE);
+    problems.extend(log_problems(&lines, minutes));
     problems
+}
+
+#[test]
+fn the_logs_new_lines_and_floods_are_problems() {
+    // One start of the client on the original data, as a local run of
+    // `soak.txt` wrote it.
+    let mut log = String::from(
+        "Client\\LoginMgr.cpp(40) : NOTICE:General:Starting single player game.\n\
+         Client\\Gf\\LocationController.cpp(88) : *** WARNING: Failed to get start location\n\
+         mission Mission(2) (controller 7) ends\n",
+    );
+    for system in ["ep02", "ep03", "ep03b", "ep02c", "oe05", "oe06"] {
+        log += &format!(
+            "COMMON\\SYSTEMS.CPP(12) : *** ERROR: SYSTEM \"{system}\" HAS NO MSG_ID_PREFIX INFORMATION\n"
+        );
+    }
+    let pause = "server tick paused by a NeuroNet modal (NN_Exit): depth 1\n";
+    let judged = |log: &str| log_problems(&log_lines(log), 5);
+    log += &pause.repeat(6);
+    assert_eq!(judged(&log), Vec::<String>::new());
+    // Six in five minutes pass, seven do not.
+    let flood = log.clone() + pause;
+    assert_eq!(
+        judged(&flood),
+        ["the log has 7 times, 6 allowed: server tick paused by a neuronet modal"]
+    );
+    // A panic and a new warning, counted without their numbers.
+    let new = log
+        + "a.rs(1) : *** PANIC: gone\nb.cpp(2) : *** WARNING: no 41\nb.cpp(2) : *** WARNING: no 7\n";
+    assert_eq!(
+        judged(&new),
+        [
+            "the log has 1 times: a.rs(#) : *** PANIC: gone",
+            "the log has 2 times: b.cpp(#) : *** WARNING: no #",
+        ]
+    );
 }
 
 #[test]
