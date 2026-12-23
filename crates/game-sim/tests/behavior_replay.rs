@@ -80,7 +80,7 @@ use game_sim::ai::steer::{
 };
 use game_sim::ai::world::{
     AI_SCAN_MASK, AiCommand, AiRand, AiWorld, DockHardpoints, EquipInfo, LaneStart, MotionModel,
-    ObjectView, RayContact, RecordedRand, RequestAnswer, SpatialQueries,
+    ObjectView, RayContact, RecordedRand, RequestAnswer, SpatialQueries, class,
 };
 use game_sim::object::world::{MotionState, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
@@ -99,6 +99,28 @@ const MAX_REPORTED: usize = 30;
 
 /// The recorded `IObjAffect` slots (`design/sim-records.md`, `affect`).
 const RECORDED_SLOTS: [u8; 15] = [0, 1, 2, 3, 13, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26];
+
+/// The recorded slots that the reference has in `Ship` alone, each with the
+/// line of its `OnAffect` in `Server/server_gameobject.cpp`. On an object that
+/// is not a ship the call ends in `GameObject`'s body (`:913-916`, `:931-939`),
+/// which answers -3, does nothing and writes no record. So a station's calls
+/// of these slots are counted and not compared; its calls of the other
+/// recorded slots (`EqObj`'s 13, 16, 17 and 19) are compared as a ship's. The
+/// port's answer to them is `a_station_refuses_a_ships_commands`
+/// (`world_data`).
+const SHIP_SLOTS: [(u8, u32); 11] = [
+    (0, 5554),  // set_throttle
+    (1, 5565),  // set_axis_throttle
+    (2, 5575),  // set_nudge_vec
+    (3, 5593),  // set_strafe_dir
+    (18, 5808), // set_target
+    (20, 5858), // engage_cruise (slot_50)
+    (21, 5907), // set_thrusters (slot_54)
+    (23, 5978), // request (slot_5c)
+    (24, 6036), // cancel_request (slot_60)
+    (25, 6096), // go_tradelane
+    (26, 6130), // stop_tradelane
+];
 
 /// The scenario ships of one run in a world over `outdir/`, for their
 /// motion models: the ship's scenario name to its handle.
@@ -1654,6 +1676,8 @@ struct Totals {
     skipped: BTreeMap<i32, usize>,
     skipped_candidate: BTreeMap<i32, usize>,
     rand_mismatch: usize,
+    /// Commands of [`SHIP_SLOTS`] to an object that is not a ship.
+    unrecorded: usize,
     reports: Vec<String>,
     /// Each run's ship on its first tick, recorded and Rust.
     first_views: Vec<String>,
@@ -2218,7 +2242,22 @@ fn replay_file(path: &std::path::Path, graphs: &StateGraphDb, totals: &mut Total
             *totals.skipped.entry(b).or_default() += 1;
             continue;
         }
-        let our_commands: Vec<AffectRow> = world.commands.iter().filter_map(as_affect).collect();
+        let is_ship = t
+            .objects
+            .iter()
+            .find(|o| o.id == t.id)
+            .and_then(|o| o.view.as_ref())
+            .is_none_or(|v| class::is(v.class, class::SHIP));
+        let our_commands: Vec<AffectRow> = world
+            .commands
+            .iter()
+            .filter(|c| {
+                let unrecorded = !is_ship && SHIP_SLOTS.iter().any(|s| s.0 == c.slot());
+                totals.unrecorded += usize::from(unrecorded);
+                !unrecorded
+            })
+            .filter_map(as_affect)
+            .collect();
         let their_commands: Vec<AffectRow> = affects
             .get(&t.seq)
             .map(|v| {
@@ -2406,8 +2445,23 @@ fn behavior_ticks_against_the_oracle() {
         return;
     };
     let mut totals = Totals::default();
+    // By scenario: ticks, compared, matched, and the commands to a station
+    // that the reference does not record ([`SHIP_SLOTS`]).
+    let mut by_scenario: BTreeMap<String, [usize; 4]> = BTreeMap::new();
     for file in find_files(&dir, "ai.jsonl") {
+        let counts = |t: &Totals| [t.ticks, t.compared, t.matched, t.unrecorded];
+        let before = counts(&totals);
         replay_file(&file, &data.state_graphs, &mut totals);
+        let after = counts(&totals);
+        let scenario = file
+            .parent()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::file_name)
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let row = by_scenario.entry(scenario).or_default();
+        for (sum, (new, old)) in row.iter_mut().zip(after.iter().zip(before)) {
+            *sum += new - old;
+        }
     }
     let mut summary = String::new();
     let _ = writeln!(
@@ -2422,6 +2476,13 @@ fn behavior_ticks_against_the_oracle() {
         totals.skipped,
         totals.skipped_candidate
     );
+    for (scenario, [ticks, compared, matched, unrecorded]) in &by_scenario {
+        let _ = writeln!(
+            summary,
+            "behaviour replay of {scenario}: {ticks} ticks, {compared} compared, {matched} matched; \
+             {unrecorded} ship's commands to an object that is not a ship, unrecorded and skipped"
+        );
+    }
     let _ = writeln!(
         summary,
         "compared ticks by behaviour on entry (compared, matched): {:?}",
