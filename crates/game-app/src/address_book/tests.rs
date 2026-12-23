@@ -116,7 +116,6 @@ fn five_servers_are_asked_at_once_and_five_times() {
     }
     assert_eq!(book.entry(ids[0]).unwrap().state(), &State::Unreachable);
     book.pump(&mut source, now);
-    book.pump(&mut source, now + 10_000);
     assert!(source.asked().is_empty(), "given up");
     assert!(
         book.entries()
@@ -131,6 +130,100 @@ fn five_servers_are_asked_at_once_and_five_times() {
     book.pump(&mut source, 20_001);
     assert_eq!(source.asked(), addresses(1..=6));
     assert!(matches!(book.entry(ids[0]).unwrap().state(), State::Online(a) if a.ping == 40));
+}
+
+/// PT144: a server that starts after the game turns up by itself.
+#[test]
+fn a_silent_server_is_asked_again_until_it_answers() {
+    let mut book = Book::default();
+    let mut source = Source::default();
+    let id = add(&mut book, &at(1));
+    source.set(&at(1), Err(DisconnectReason::Failed));
+    // The five tries, one a second; the last one starts at 4000.
+    let mut last = 0;
+    for now in (0..=5000).step_by(500) {
+        book.pump(&mut source, now);
+        if !source.asked().is_empty() {
+            last = now;
+        }
+    }
+    assert_eq!(last, 4000);
+    assert_eq!(book.entry(id).unwrap().state(), &State::Unreachable);
+    // Then once in five seconds, and its row does not move meanwhile.
+    let mut times = Vec::new();
+    for now in (5500..=24_000).step_by(500) {
+        assert!(!book.pump(&mut source, now), "nothing changed at {now}");
+        assert_eq!(book.entry(id).unwrap().state(), &State::Unreachable);
+        if !source.asked().is_empty() {
+            times.push(now);
+        }
+    }
+    assert_eq!(times, [9000, 14_000, 19_000, 24_000]);
+    // It started: the next answer makes the row live, and ends the asking.
+    source.set(&at(1), reply(40, status("Up")));
+    assert!(book.pump(&mut source, 24_500));
+    assert!(matches!(book.entry(id).unwrap().state(), State::Online(a) if a.ping == 40));
+    for now in (25_000..=60_000).step_by(500) {
+        assert!(!book.pump(&mut source, now));
+    }
+    assert!(
+        source.asked().is_empty(),
+        "an answered server is left alone"
+    );
+}
+
+/// PT144: queries of silent servers that hang neither starve each other
+/// nor hold up a server the player adds.
+#[test]
+fn the_silent_servers_leave_a_place_for_a_new_one() {
+    let mut book = Book::default();
+    let mut source = Source::default();
+    let ids: Vec<EntryId> = (1..=6).map(|n| add(&mut book, &at(n))).collect();
+    for n in 1..=6 {
+        source.set(&at(n), Err(DisconnectReason::Failed));
+    }
+    let silent = |book: &Book| {
+        ids.iter()
+            .all(|id| book.entry(*id).unwrap().state() == &State::Unreachable)
+    };
+    let mut now = 0;
+    while !silent(&book) {
+        book.pump(&mut source, now);
+        now += 500;
+    }
+    source.asked();
+    // From here on a query hangs.
+    source.replies.borrow_mut().clear();
+    now += 10_000;
+    book.pump(&mut source, now);
+    let first = source.asked();
+    assert_eq!(first.len(), MAX_QUERIES - 1);
+    let new = add(&mut book, &at(9));
+    source.set(&at(9), Err(DisconnectReason::Failed));
+    book.pump(&mut source, now + 1);
+    assert_eq!(source.asked(), [at(9)], "at once");
+    // Its next try does not wait for the four either.
+    book.pump(&mut source, now + 2);
+    source.set(&at(9), reply(5, status("New")));
+    book.pump(&mut source, now + 1001);
+    assert_eq!(source.asked(), [at(9)], "a second later");
+    book.pump(&mut source, now + 1002);
+    assert!(matches!(book.entry(new).unwrap().state(), State::Online(_)));
+    // The four fail; the two that had to wait are next.
+    for n in 1..=6 {
+        source.set(&at(n), Err(DisconnectReason::Failed));
+    }
+    book.pump(&mut source, now + 1004);
+    book.pump(&mut source, now + 1005);
+    let next = source.asked();
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().all(|a| !first.contains(a)));
+    // A removed server is not asked any more.
+    for id in ids {
+        book.remove(id);
+    }
+    book.pump(&mut source, now + 60_000);
+    assert!(source.asked().is_empty());
 }
 
 #[test]
@@ -191,7 +284,8 @@ fn a_refusal_is_final_and_a_query_that_does_not_start_is_a_try() {
     let (old, dead) = (add(&mut book, &at(1)), add(&mut book, &at(2)));
     let refusal = RejectReason::ProtocolVersion;
     source.set(&at(1), Err(DisconnectReason::Rejected(refusal)));
-    for now in (0..20).map(|n| n * 1000) {
+    // Up to the first time a silent server is asked again (at 9000).
+    for now in (0..9).map(|n| n * 1000) {
         book.pump(&mut source, now);
     }
     assert_eq!(book.entry(old).unwrap().state(), &State::Refused(refusal));
