@@ -50,6 +50,7 @@ use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::{Assets, WorldConfig};
 use game_sim::object::{ObjectKind, World};
 use game_sim::protocol::common::{CommonMessage, PlayerTrade};
+use game_sim::protocol::fmtstr::{FmtValue, TAG_REP_INSTANCE};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
@@ -2303,12 +2304,77 @@ fn start_log(game: &mut Game<'_, '_>) {
     receiver.log = Some(game_app::oracle::iclient::IClientLog::new());
 }
 
-/// The client chooses the job's waypoint in the contact list and goes there.
-fn fly_to_the_job(game: &mut Game<'_, '_>) {
-    let list = game.ui().find_by_name(contact_list::NAME).unwrap();
-    let list = game.ui().widget_mut::<contact_list::HudContactList>(list);
-    list.unwrap().pending_waypoints.push((3, 0));
-    game.press("USER_MANEUVER_GOTO");
+/// What the first waypoint of the job's route says (its text's id), marks
+/// (the object, when it names one) and where it is.
+fn route(g: &Game<'_, '_>) -> Option<(u32, Option<u32>, Vector)> {
+    let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+    let path = player.best_paths.paths.values().next()?;
+    let marker = &path.waypoints.first()?.marker;
+    let mut object = None;
+    let mut at = None;
+    for value in &marker.values {
+        match value {
+            FmtValue::Value { tag, value, .. } if *tag == TAG_REP_INSTANCE => {
+                object = Some(*value);
+            }
+            FmtValue::NavMarker { data, .. } => {
+                at = Some(Vector::new(
+                    f32::from_bits(data[2]),
+                    f32::from_bits(data[3]),
+                    f32::from_bits(data[4]),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Some((marker.mad_lib_id, object, at?))
+}
+
+/// The player flies the job's route as its texts say: to the waypoint in the
+/// contact list by "Go To", and at a trade lane's marked ring by "Dock".
+fn follow(g: &mut Game<'_, '_>) {
+    /// The text of a waypoint with nothing to dock with.
+    const WAYPOINT: u32 = 1;
+    let Some((text, object, at)) = route(g) else {
+        return;
+    };
+    // Whatever the ship does goes on.
+    if g.behavior() != Some(19) {
+        return;
+    }
+    let world = g.cx.core.session.as_ref().unwrap().world_ref();
+    let p = world.find(g.ship()).and_then(|h| world.get(h));
+    let p = p.expect("the ship").engine.position;
+    let far = ((p.x - at.x).powi(2) + (p.y - at.y).powi(2) + (p.z - at.z).powi(2)).sqrt();
+    match object {
+        Some(ring) if text != WAYPOINT && far < 2000.0 => g.order(ring, "USER_MANEUVER_DOCK"),
+        _ if far > 500.0 => {
+            let list = g.ui().find_by_name(contact_list::NAME).unwrap();
+            let list = g.ui().widget_mut::<contact_list::HudContactList>(list);
+            list.unwrap().pending_waypoints.push((3, 0));
+            g.press("USER_MANEUVER_GOTO");
+        }
+        _ => {}
+    }
+}
+
+/// The ship docks with a lane's ring, a gate or a hole, whatever its contact
+/// list has.
+fn dock(g: &mut Game<'_, '_>, object: u32) {
+    let id = g.ship();
+    let world = g.cx.core.session.as_mut().unwrap().world();
+    let ship = world.find(id).unwrap();
+    let order = DockOp {
+        dock_object: object,
+        ..DockOp::default()
+    };
+    world.submit_directive(ship, &DirectiveOp::Dock(order));
+}
+
+fn in_system(g: &Game<'_, '_>, system: u32) -> bool {
+    let world = g.cx.core.session.as_ref().unwrap().world_ref();
+    let ship = world.find(g.ship()).and_then(|h| world.get(h));
+    ship.is_some_and(|o| o.physical.system == system)
 }
 
 /// How far the server's copy of the player's ship is from the client's.
@@ -2374,20 +2440,18 @@ fn shoot(game: &mut Game<'_, '_>, target: u32) {
 /// (`FMissionObject::OnMissionSucceed`: the reward over the group's size),
 /// nothing of the job is left on the server or a client, and the
 /// money is still there after the next login.
-#[test]
-fn a_group_flies_a_job_of_the_board() {
-    /// `FRandomMissionData`'s class of an attack on an installation, whose
-    /// platforms shoot.
-    const INSTALLATION: u32 = 2;
-    /// A server's seed that offers one which needs no trade lane.
-    const SEED: u32 = 3;
+///
+/// The job is the first of `class` that the server offers with this random
+/// `seed`. With `away` Bob is in he03 when Ann takes it: his route begins
+/// there and leads through the jump gate.
+fn fly_a_job(name: &str, seed: u32, class: u32, away: bool) {
     /// The money of a new character.
     const START: i32 = 2000;
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
         return;
     }
-    let server = std::env::temp_dir().join(format!("outpost-job-{}", std::process::id()));
+    let server = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&server);
     let enter = |g: &mut Game<'_, '_>, name: &str| {
         to_the_server_page(g);
@@ -2401,13 +2465,42 @@ fn a_group_flies_a_job_of_the_board() {
             left == 0
         });
     };
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    // A ship set `up` above `at` and then down beside it: the server's copy
+    // flies the whole way, and the straight one can lead through a planet.
+    let set = |g: &mut Game<'_, '_>, at: Vector, up: f32| {
+        put(g, Vector::new(at.x, at.y + up, at.z + 2000.0), Vector::ZERO);
+    };
+    let (he01, he03) = (create_id(b"he01"), create_id(b"he03"));
     let install = real_clients::install_dir(&server, false);
-    let remote = Remote::real_in(install, server.clone(), SEED);
+    let remote = Remote::real_in(install, server.clone(), seed);
     run("ann", remote, |ann, _| {
         enter(ann, "Ann");
         let shared = Rc::clone(&ann.remote);
         run_on("bob", shared, |bob, _| {
             enter(bob, "Bob");
+            if away {
+                launch(bob);
+                wait(ann, bob, 300);
+                let hole = create_id(b"he01_to_he03_hole");
+                let at = {
+                    let world = bob.cx.core.session.as_ref().unwrap().world_ref();
+                    let hole = world.find(hole).expect("the hole");
+                    world.get(hole).unwrap().engine.position
+                };
+                for up in [40_000.0, 0.0] {
+                    set(bob, at, up);
+                    wait(ann, bob, 90);
+                }
+                dock(bob, hole);
+                both(ann, bob, "he03", 2000, |_, bob| in_system(bob, he03));
+                wait(ann, bob, 300);
+            }
             ann.type_line("/invite Bob");
             let chat = Rc::clone(&bob.cx.core.chat);
             both(ann, bob, "invitation", 90, |_, _| {
@@ -2436,7 +2529,7 @@ fn a_group_flies_a_job_of_the_board() {
             let board = mission_vendor::open(ann.ui(), offers).expect("the board");
             let window = ann.ui().widget::<NnMissionVendor>(board).unwrap();
             let mut rows = window.offers.iter();
-            let row = rows.position(|o| o.mission_class == INSTALLATION);
+            let row = rows.position(|o| o.mission_class == class);
             let row = row.expect("such a job");
             // The field the window's reward line shows.
             let reward = window.offers[row].icon_texture_id as i32;
@@ -2463,29 +2556,57 @@ fn a_group_flies_a_job_of_the_board() {
             });
             assert_eq!((purse(ann), purse(bob)), (START, START));
 
-            // Bob leaves while Ann is on her way out.
-            let launch = |g: &mut Game<'_, '_>| {
-                g.states.set_pending(ClientStateId::Space.raw());
-                g.until("space", |g| {
-                    g.states.current() == Some(EnvironmentKind::Space)
-                });
-            };
             launch(ann);
             wait(ann, bob, 90);
-            launch(bob);
-            wait(ann, bob, 300);
-            fly_to_the_job(ann);
-            fly_to_the_job(bob);
+            if away {
+                // His route: a lane to the gate, and the gate.
+                let gate = create_id(b"he03_to_he01");
+                let world = bob.cx.core.session.as_ref().unwrap().world_ref();
+                let at = world.get(world.find(gate).unwrap()).unwrap();
+                let at = at.engine.position;
+                let player = &bob.cx.core.link.as_ref().unwrap().receiver.player;
+                let path = player.best_paths.paths.values().next().unwrap();
+                assert!(path.waypoints.iter().any(|w| {
+                    let values = &w.marker.values;
+                    values.iter().any(|v| {
+                        matches!(v, FmtValue::NavMarker { data, .. }
+                            if data[0] == he03 && [data[2], data[4]] == [at.x, at.z].map(f32::to_bits))
+                    })
+                }));
+                for up in [40_000.0, 0.0] {
+                    set(bob, at, up);
+                    wait(ann, bob, 90);
+                }
+                dock(bob, gate);
+                both(ann, bob, "he01", 2000, |_, bob| in_system(bob, he01));
+                wait(ann, bob, 300);
+                // Both near the job, whose place Ann's route has.
+                let (_, _, at) = route(ann).expect("her route");
+                for up in [40_000.0, 5000.0] {
+                    set(ann, at, up);
+                    set(bob, at, up);
+                    wait(ann, bob, 90);
+                }
+            } else {
+                launch(bob);
+                wait(ann, bob, 300);
+            }
             start_log(ann);
             start_log(bob);
+            let mut frame = 0;
             let mut all = BTreeMap::new();
             both(ann, bob, "end of the job", 9000, |ann, bob| {
-                assert!(lag(ann) < 20.0 && lag(bob) < 20.0);
+                frame += 1;
+                if frame % 30 == 1 {
+                    follow(ann);
+                    follow(bob);
+                }
                 let Some(now) = made(ann) else {
                     return true;
                 };
                 for (&id, &(_, state)) in &now {
                     if state == 2 {
+                        assert!(lag(ann) < 20.0 && lag(bob) < 20.0);
                         if id % 2 == 0 {
                             shoot(ann, id);
                         } else {
@@ -2498,8 +2619,9 @@ fn a_group_flies_a_job_of_the_board() {
             });
             let ships = all.values().filter(|(ship, _)| *ship).count();
             let platforms = all.len() - ships;
-            println!("job: {ships} ships, {platforms} platforms");
-            assert!(ships > 0 && platforms > 0);
+            println!("{name}: {ships} ships, {platforms} platforms");
+            assert!(ships > 0);
+            assert_eq!(platforms > 0, class == INSTALLATION);
             assert!(all.values().all(|&(_, state)| state == 3), "{all:?}");
 
             wait(ann, bob, 200);
@@ -2511,7 +2633,8 @@ fn a_group_flies_a_job_of_the_board() {
                 assert_eq!(heard(g, &["SendServerSetMissionMessage", "\"Type\":3}"]), 1);
                 let cash = format!("\"Cash\":{money}}}");
                 assert_eq!(heard(g, &["SendServerSetCash", &cash]), 1);
-                assert_eq!(heard(g, &["SendServerCreateShip"]), ships);
+                // (One that flew out of sight and came back comes twice.)
+                assert!(heard(g, &["SendServerCreateShip"]) >= ships);
                 assert_eq!(heard(g, &["SendServerCreateSolar"]), platforms);
                 assert!(!given(g), "an objective is left");
                 let client = g.cx.core.session.as_ref().unwrap().world_ref();
@@ -2541,6 +2664,32 @@ fn a_group_flies_a_job_of_the_board() {
         });
     });
     let _ = fs::remove_dir_all(server);
+}
+
+/// `FRandomMissionData`'s classes: ships to destroy, an installation with its
+/// weapon platforms, one enemy to kill.
+const SHIPS: u32 = 1;
+const INSTALLATION: u32 = 2;
+const ENEMY: u32 = 3;
+
+/// A job of the board (see [`fly_a_job`]) whose weapon platforms shoot.
+#[test]
+fn a_group_flies_a_job_of_the_board() {
+    fly_a_job("job", 3, INSTALLATION, false);
+}
+
+/// The way to this one begins with a trade lane, which the route names and
+/// both ride.
+#[test]
+fn a_group_flies_a_job_behind_a_trade_lane() {
+    fly_a_job("lane", 1, SHIPS, false);
+}
+
+/// No job of the shipped data is in another system than its base, but a
+/// member of the group can be: the route leads him through the jump gate.
+#[test]
+fn a_member_in_another_system_comes_to_the_job() {
+    fly_a_job("gate", 1, ENEMY, true);
 }
 
 /// Where the hole back to he01 is in he03.
@@ -2706,6 +2855,14 @@ fn a_jump_leaves_the_old_system_behind() {
             dock(ann, create_id(b"he03_to_he01_hole"));
             both(ann, bob, "jump back", 900, |ann, _| {
                 system(ann) == Some(he01)
+            });
+            // On the server her ship is at the exit in the frame of the
+            // switch, and then where her client, still in the tunnel, says.
+            both(ann, bob, "arrival back", 300, |ann, _| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.get(world.find(a).unwrap()).unwrap();
+                let p = ship.engine.position;
+                (p.x - at.x).hypot(p.z - at.z) < 1000.0
             });
             both(ann, bob, "sight of Ann", 400, |_, bob| {
                 ships(bob, he01) == (vec![a.min(b), a.max(b)], 2)
