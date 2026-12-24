@@ -30,16 +30,18 @@ fn ball(world: &mut PhysicsWorld, key: u64, radius: f32, position: Vector) -> Bo
 
 /// A wall 4 m thick of two halves, one above the other.
 fn two_piece_wall(world: &mut PhysicsWorld, key: u64) -> BodyHandle {
-    let half = |y: f32| crate::physics::shape::Ledge {
-        part_id: 0,
-        shape: parry3d::shape::SharedShape::convex_hull(
-            &[-2.0, 2.0]
-                .into_iter()
-                .flat_map(|x| [y, y + 9.0].map(|y| (x, y)))
-                .flat_map(|(x, y)| [-9.0, 9.0].map(|z| [x, y, z].into()))
-                .collect::<Vec<_>>(),
+    let half = |y: f32| {
+        crate::physics::shape::Ledge::new(
+            0,
+            parry3d::shape::SharedShape::convex_hull(
+                &[-2.0, 2.0]
+                    .into_iter()
+                    .flat_map(|x| [y, y + 9.0].map(|y| (x, y)))
+                    .flat_map(|(x, y)| [-9.0, 9.0].map(|z| [x, y, z].into()))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
         )
-        .unwrap(),
     };
     let geometry = Geometry {
         ledges: std::sync::Arc::new(vec![half(-9.0), half(0.0)]),

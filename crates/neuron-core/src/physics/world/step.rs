@@ -2,7 +2,7 @@
 //! queries that run against the world.
 
 use parry3d::bounding_volume::BoundingVolume;
-use parry3d::math::{Isometry, Real};
+use parry3d::math::{Isometry, Point, Real};
 use parry3d::query::{
     Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, contact, intersection_test,
 };
@@ -537,20 +537,36 @@ impl PhysicsWorld {
                 ))
             })
             .flatten();
+        // A as B sees it, at the PSI's start and at its end, and the way they
+        // move against each other: two pieces whose bounding spheres stay
+        // apart are neither cast nor tested (a station has thousands).
+        let start = iso_b.inv_mul(&iso_a);
+        let end = turned.as_ref().map(|(end_a, end_b)| end_b.inv_mul(end_a));
+        let way = (va - vb).norm() * clock.delta_time;
         let mut overlapping = false;
         let mut best: Option<Impact> = None;
         for la in body_a.geometry.ledges.iter() {
             if body_a.detached_parts.contains(&la.part_id) {
                 continue;
             }
+            let from = start * la.bound.center;
+            let to = end.map(|end| end * la.bound.center);
             for lb in body_b.geometry.ledges.iter() {
-                if body_b.detached_parts.contains(&lb.part_id) {
+                let near = |center: Point<Real>, way: f32| {
+                    let gap = (center - lb.bound.center).norm();
+                    gap <= (la.bound.radius + lb.bound.radius + way) * 1.001 + 0.01
+                };
+                let (casts, ends) = (near(from, way), to.is_some_and(|to| near(to, 0.0)));
+                if !casts && !ends || body_b.detached_parts.contains(&lb.part_id) {
                     continue;
                 }
-                let Ok(Some(hit)) =
-                    cast_shapes(&iso_a, &va, &*la.shape, &iso_b, &vb, &*lb.shape, options)
-                else {
-                    if let Some((end_a, end_b)) = &turned
+                let hit = casts
+                    .then(|| cast_shapes(&iso_a, &va, &*la.shape, &iso_b, &vb, &*lb.shape, options))
+                    .and_then(Result::ok)
+                    .flatten();
+                let Some(hit) = hit else {
+                    if ends
+                        && let Some((end_a, end_b)) = &turned
                         && la
                             .shape
                             .compute_aabb(end_a)

@@ -261,10 +261,7 @@ fn bound_radius(geometry: &Geometry) -> f32 {
     geometry
         .ledges
         .iter()
-        .map(|l| {
-            let s = l.shape.compute_local_bounding_sphere();
-            s.center.coords.norm() + s.radius
-        })
+        .map(|l| l.bound.center.coords.norm() + l.bound.radius)
         .fold(0.0, f32::max)
 }
 
