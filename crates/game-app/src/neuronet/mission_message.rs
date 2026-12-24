@@ -374,8 +374,8 @@ impl Widget for NeuroNetMissionMessage {
     /// extents; for the pop-up, in space the game paused (the cursor flag
     /// saved and forced on; the tick's pause is the owner's), the arrow
     /// cursor drawn; layer 1, sub-layer 6; the children; the window offset
-    /// to `{0, 0.076, -1.288}` at its position; the navigation bar's
-    /// service closed; then `Win3D`'s.
+    /// to `{0, 0.076, -1.288}` at its position; the NeuroNet bar's panel and
+    /// the navigation bar's service closed; then `Win3D`'s.
     fn create(
         &mut self,
         ui: &mut Ui,
@@ -422,8 +422,10 @@ impl Widget for NeuroNetMissionMessage {
         base::set_offset(ui, id, self, v(0.0, bits(0x3d9b_a5e3), bits(0xbfa4_dd2f)));
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
-        // The navigation bar's open service tab closes, its windows told
+        // The NeuroNet bar's open panel closes (`NnMainButtonOnModalOpen`),
+        // and the navigation bar's open service tab, its windows told
         // (`NavBarCloseService(true)`).
+        super::main_button::on_modal_open(ui);
         crate::base::nav_services::close_open_service(ui, true);
         ui.base_create(id, parent)
     }

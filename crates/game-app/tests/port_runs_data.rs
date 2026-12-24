@@ -1193,6 +1193,52 @@ fn a_frame_with_other_draws_is_found() {
     assert_eq!(first_other_count(&port, &port), None);
 }
 
+/// The landings (`SendServerLand`) of an `iclient.jsonl`: `f<frame>` and
+/// the ship's id.
+fn landings(text: &str) -> Vec<String> {
+    let lands = text
+        .lines()
+        .filter(|l| l.contains(r#""m":"SendServerLand""#));
+    lands
+        .map(|l| {
+            let info = json_field(l, "Info");
+            let id = info.trim_matches('"').get(..8).unwrap_or_default();
+            let id = u32::from_str_radix(id, 16).map_or(0, u32::swap_bytes);
+            format!("f{} ship {id}", json_field(l, "frame"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_landing_is_read_with_its_frame_and_ship() {
+    let line = r#"{"frame":556,"seq":9,"slot":59,"m":"SendServerLand","a":{"ClientId":1,"Info":"2a0100000200000003000000"}}"#;
+    let other = r#"{"frame":557,"seq":10,"slot":4,"m":"SendCommonSetTarget","a":{"ClientId":1,"Info":"19000000320000002500000000000000"}}"#;
+    assert_eq!(landings(&format!("{other}\n{line}\n")), ["f556 ship 298"]);
+}
+
+/// The landings of each port run and of its C++ run: printed, never judged
+/// (whether a dock's doors stand at another angle in a shot because the ship
+/// landed in another frame).
+#[test]
+fn the_landings_of_both_clients_are_listed() {
+    let runs = port_runs::parse_runs(&fixture("port_runs.txt"));
+    let Some(root) = std::env::var_os("OUTPOST_CLIENT_ORACLE_ROOT").map(PathBuf::from) else {
+        println!("notice: OUTPOST_CLIENT_ORACLE_ROOT is not set; no landing was listed");
+        return;
+    };
+    println!("(reported, not judged)");
+    for run in runs.iter().filter(|run| selected(&run.name)) {
+        let read = |name: &str| {
+            let text = fs::read_to_string(root.join(name).join("iclient.jsonl"));
+            text.map(|t| landings(&t)).unwrap_or_default()
+        };
+        let (port, cpp) = (read(&run.name), read(&run.cpp));
+        if !port.is_empty() || !cpp.is_empty() {
+            println!("{}: landings: port {port:?}, C++ {cpp:?}", run.name);
+        }
+    }
+}
+
 /// Each port run's draws of the shared `rand()` against its C++ run's,
 /// frame by frame: printed, never judged.
 #[test]

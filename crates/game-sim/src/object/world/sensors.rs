@@ -361,6 +361,7 @@ impl World {
         let pos = o.engine.position;
         let owner_id = o.simple.id;
         let owner_interference = o.simple.scanner_interference();
+        let players = o.simple.owner_player != 0;
         let Some(arch_range) = o
             .equipped
             .as_deref()
@@ -379,7 +380,10 @@ impl World {
             let Some(co) = w.objects.get(c) else {
                 return false;
             };
-            if co.simple.id == owner_id || !co.is_targetable() || co.dead {
+            if co.simple.id == owner_id
+                || !co.is_targetable()
+                || co.dead && !(players && w.is_landing_for_client(c))
+            {
                 return false;
             }
             let target_interference = co.simple.scanner_interference();
@@ -423,7 +427,20 @@ impl World {
                 continue;
             }
             let filtered = filter.is_some_and(|f| walk & f != f);
-            for c in self.list(list_system, list) {
+            // The ships that land for the client are in its list only.
+            let mut listed = self.list(list_system, list);
+            if players && list == TickList::Ships {
+                for &h in &self.landing {
+                    let here = self
+                        .objects
+                        .get(h)
+                        .is_some_and(|o| o.physical.system == list_system);
+                    if here && !listed.contains(&h) {
+                        listed.push(h);
+                    }
+                }
+            }
+            for c in listed {
                 let Some(co) = self.objects.get(c) else {
                     continue;
                 };
@@ -569,6 +586,21 @@ impl World {
         if let Some(EquipKind::Scanner(s)) = self.scanner_mut(h, id) {
             s.scans.clear();
             s.type_mask = 0;
+        }
+    }
+
+    /// The object `old` in `h`'s scan list goes on under the handle `new`.
+    pub(super) fn scan_as(&mut self, h: ObjHandle, old: ObjHandle, new: ObjHandle) {
+        let scanner = self
+            .objects
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .and_then(|eq| eq.equipment.first(types::SCANNER))
+            .map(|e| e.id);
+        if let Some(EquipKind::Scanner(s)) = scanner.and_then(|id| self.scanner_mut(h, id)) {
+            for c in s.scans.iter_mut().filter(|c| **c == old) {
+                *c = new;
+            }
         }
     }
 

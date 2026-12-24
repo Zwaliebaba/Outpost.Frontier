@@ -715,6 +715,17 @@ impl AudioDevice {
         self.core.sample_rate
     }
 
+    /// Every sound silent, or heard again: they play on meanwhile, as
+    /// DirectSound buffers without global focus do while another
+    /// application is in front.
+    pub fn set_muted(&self, muted: bool) {
+        let volume = if muted { 0.0 } else { 1.0 };
+        let master = self.core.master_voice();
+        // SAFETY: the mastering voice lives as long as the engine `core`
+        // holds.
+        let _ = unsafe { master.SetVolume(volume, XAUDIO2_COMMIT_NOW) };
+    }
+
     /// Whether X3DAudio spatialises 3D voices (else they play centred with
     /// the distance curve's gain).
     #[must_use]

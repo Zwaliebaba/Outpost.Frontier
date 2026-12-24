@@ -463,24 +463,33 @@ impl SpaceCameras {
     /// unless `force`; otherwise the incoming camera is activated with the
     /// view rect `{0, 0, width - 1, height - 1}` of its surface (the game
     /// window's client rect, which is the surface), becomes active and its
-    /// cut flag is raised when the view jumps ([`is_hard_cut`]). `None`
-    /// deactivates.
+    /// cut flag is raised when there was no camera before. The attach and
+    /// the cut test against the outgoing camera follow with the install's
+    /// other effects ([`Self::cut_from`]). `None` deactivates.
     pub fn install(&mut self, mode: Option<SpaceCameraMode>, force: bool) {
         if mode == self.active && !force {
             return;
         }
-        let old = self.active_camera().map(|c| c.camera.world);
-        self.installs.push((self.active, mode));
+        let from = self.active;
+        self.installs.push((from, mode));
         self.active = mode;
         if let Some(mode) = mode {
             let camera = &mut self.cameras[mode.index()];
             let surface = camera.camera.surface;
             let _ = camera.activate([0, 0, surface.width - 1, surface.height - 1]);
-            let new = camera.camera.world;
-            let old_rows = old.map(|m| rows(&m));
-            if is_hard_cut(old_rows.as_ref(), &rows(&new)) {
+            if from.is_none() {
                 camera.cut = true;
             }
+        }
+    }
+
+    /// The end of `InstallSpaceCamera`: the cut flag of the camera of
+    /// `mode`, attached and activated, raised when its view jumps from the
+    /// outgoing camera's orientation `old` ([`is_hard_cut`]).
+    pub fn cut_from(&mut self, old: &neuron_core::math::Matrix, mode: SpaceCameraMode) {
+        let camera = self.camera_mut(mode);
+        if is_hard_cut(Some(&rows(old)), &rows(&camera.camera.world)) {
+            camera.cut = true;
         }
     }
 }

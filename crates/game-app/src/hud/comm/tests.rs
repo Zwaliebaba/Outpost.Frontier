@@ -18,6 +18,7 @@ struct Host {
     ducks: i32,
     pans: Vec<(SourceId, f32)>,
     listener: Option<[f32; 12]>,
+    script_camera: bool,
     /// The body `portrait_body` answers, and the poses and advances made.
     body: Option<(neuron_client::engine::DeformableId, i32)>,
     poses: Vec<([f32; 3], [f32; 9], f32)>,
@@ -99,6 +100,9 @@ impl CommHost for Host {
     }
     fn listener(&self) -> Option<[f32; 12]> {
         self.listener
+    }
+    fn space_script_camera(&self) -> bool {
+        self.script_camera
     }
     fn stop(&mut self, source: SourceId) {
         self.playing.remove(&source);
@@ -368,6 +372,23 @@ fn a_positional_line_pans_by_its_speaker_in_the_listeners_frame() {
     assert!(
         host.pans.iter().any(|&(_, p)| p == expected && p != 0.0),
         "{:?} against {expected}",
+        host.pans
+    );
+
+    // While a scene's camera has the view the line goes to the middle.
+    host.pans.clear();
+    host.script_camera = true;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    assert!(!host.pans.is_empty());
+    assert!(host.pans.iter().all(|&(_, p)| p == 0.0), "{:?}", host.pans);
+
+    // And back to its speaker's side after the scene.
+    host.pans.clear();
+    host.script_camera = false;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    assert!(
+        host.pans.iter().any(|&(_, p)| p == expected),
+        "{:?}",
         host.pans
     );
 }

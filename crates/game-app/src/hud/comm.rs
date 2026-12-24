@@ -1677,6 +1677,8 @@ pub struct ClientComm<'a> {
     /// The sound listener (the active space camera): its orientation and
     /// position.
     pub listener: Option<[f32; 12]>,
+    /// `GetSpaceScriptCameraLatch`: a scene's camera has the view.
+    pub script_camera: bool,
     /// `GetIdsStringWWithRawFallback(ids, buffer, 0x100)`.
     pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
     /// The messages dispatched this update, for the oracle (PT20).
@@ -1768,6 +1770,9 @@ impl CommHost for ClientComm<'_> {
     }
     fn listener(&self) -> Option<[f32; 12]> {
         self.listener
+    }
+    fn space_script_camera(&self) -> bool {
+        self.script_camera
     }
     fn sound(&self) -> CommSound {
         CommSound::from(&self.sound.sound_config())

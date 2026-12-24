@@ -813,14 +813,32 @@ impl SpaceScene {
         self.background_read
     }
 
-    /// `StarSysLoadIni`'s `[Background]`: the layers' names (all three
-    /// empty without a section).
+    /// `StarSysLoadIni`'s `[Background]`: the layers' names. Only a section
+    /// writes them, so a system without one shows the last one's stars
+    /// (PT248).
     pub fn set_background(&mut self, background: Option<&Background>) {
-        let bg = background.cloned().unwrap_or_default();
-        self.layers[0].name = bg.nebulae;
-        self.layers[1].name = bg.basic_stars;
-        self.layers[2].name = bg.complex_stars;
+        if let Some(bg) = background {
+            self.set_layer_names(bg);
+        }
         self.background_read = true;
+    }
+
+    /// The layers' names (`G_StarSphereBackground`), which the client keeps
+    /// from one space state to the next.
+    #[must_use]
+    pub fn layer_names(&self) -> Background {
+        Background {
+            nebulae: self.layers[0].name.clone(),
+            basic_stars: self.layers[1].name.clone(),
+            complex_stars: self.layers[2].name.clone(),
+        }
+    }
+
+    /// The names as the last space state left them ([`Self::layer_names`]).
+    pub fn set_layer_names(&mut self, names: &Background) {
+        self.layers[0].name.clone_from(&names.nebulae);
+        self.layers[1].name.clone_from(&names.basic_stars);
+        self.layers[2].name.clone_from(&names.complex_stars);
     }
 
     /// The system's stars (`FClientSolarGameobj`'s `star` value with
@@ -862,14 +880,12 @@ impl SpaceScene {
     }
 
     /// `StarSysLeave`'s parts the scene keeps: the star sphere's layers
-    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0), the stars
+    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0; their names
+    /// stay), the stars
     /// destroyed (`StarSphereDestroyAll`) and the system's lights gone
     /// (`GameLightLeaveSystem`), so the next system's `StarSysLoadIni`
     /// reads its own.
     pub fn leave_system(&mut self) {
-        for layer in &mut self.layers {
-            layer.name.clear();
-        }
         self.current_quality = 0;
         self.layers_released = true;
         self.background_read = false;
@@ -1356,7 +1372,7 @@ impl SpaceScene {
             if debris
                 && drawn
                 && !frame.jump_tunnel
-                && field_keeps(frame, &pose, true)
+                && field_keeps(frame, &pose, true, 0.0)
                 && let Some((view, camera)) = &pass_camera
             {
                 let distance_render = frame.view.distance_render(object);
@@ -1387,7 +1403,14 @@ impl SpaceScene {
             let drawn = drawn
                 && pick_distance
                     .is_none_or(|d| lod_high_word(d, distance_render, entry.lod_pick) < 2);
-            let drawn = drawn && field_keeps(frame, &pose, !solar);
+            // What `EnqueueObject` takes off a near object's distance: the
+            // radius of a planet or moon (type `& 7`) without a star.
+            let planet_radius = if solar && type_bits & 7 != 0 && star_radius.is_none() {
+                radius
+            } else {
+                0.0
+            };
+            let drawn = drawn && field_keeps(frame, &pose, !solar, planet_radius);
             // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
             // equipped object picks no LOD and is not drawn.
             let cloak = frame.view.cloak_percent(object);
@@ -1515,14 +1538,10 @@ impl SpaceScene {
                 // less a planet's squared radius in the near pass.
                 let pass = frame.camera.map(|camera| {
                     let raw = distance_sq(camera, pose.position);
-                    let mut key = narrow_f32(raw);
                     if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
-                        (neuron_client::engine::ModelPass::Far, key)
+                        (neuron_client::engine::ModelPass::Far, narrow_f32(raw))
                     } else {
-                        if solar && type_bits & 7 != 0 {
-                            key =
-                                narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
-                        }
+                        let key = near_key(raw, planet_radius);
                         (
                             near_pass(frame, &pose, key, frame.view.veilborn(object)),
                             key,
@@ -2070,8 +2089,14 @@ pub(crate) fn object_nebula(
 /// position) decide: in another nebula deeper than 0.25 it is dropped (and
 /// otherwise counts as outside); fully inside the controller's core only
 /// objects in it are kept, outside it only those not fully in it, and
-/// partly inside those not fully in it or within the field's radius.
-fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: bool) -> bool {
+/// partly inside those not fully in it or within the field's radius by
+/// their [`near_key`] (PT244), which `planet_radius` goes into.
+fn field_keeps(
+    frame: &SceneFrame<'_>,
+    pose: &crate::objects::ObjectPose,
+    ship: bool,
+    planet_radius: f32,
+) -> bool {
     let Some(fields) = frame.fields else {
         return true;
     };
@@ -2104,8 +2129,17 @@ fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: 
     match fields.fields.enclosure {
         2 => e > 0.0,
         0 => e < 1.0,
-        _ => e < 1.0 || narrow_f32(dist_sq) <= fields.fields.radius_sq,
+        _ => e < 1.0 || near_key(dist_sq, planet_radius) <= fields.fields.radius_sq,
     }
+}
+
+/// `EnqueueObject`'s `DistSq` of an object within the draw range, which
+/// its field rule, its near bucket and its place in the bucket read: the
+/// squared distance as a float, less the squared radius of a planet or
+/// moon (0 for anything else).
+fn near_key(dist_sq: f64, planet_radius: f32) -> f32 {
+    let r = f64::from(planet_radius);
+    narrow_f32(f64::from(narrow_f32(dist_sq)) - r * r)
 }
 
 /// `EnqueueObject`'s near bucket for an object kept at the sort key `key`:
@@ -2414,6 +2448,59 @@ mod tests {
         assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
     }
 
+    /// PT244: with the camera in a nebula's edge fog, an object fully in the
+    /// nebula is kept within the fog's reach by its squared distance, less a
+    /// planet's squared radius.
+    #[test]
+    fn a_planet_shows_through_the_edge_fog_by_its_radius() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let objects = ClientObjects::default();
+        let view = View(Vec::new());
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(50_000.0, 50_000.0, 50_000.0);
+        let fields = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(zone, 100.0, 0.0)],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure: 1,
+                radius_sq: 6000.0 * 6000.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        let keeps = |x, radius| field_keeps(&f, &pose(x, 1500.0, 1), false, radius);
+        assert!(keeps(5990.0, 0.0) && !keeps(6010.0, 0.0));
+        // The root of 6000 squared plus 1500 squared is 6184.7.
+        assert!(keeps(6180.0, 1500.0) && !keeps(6190.0, 1500.0));
+
+        // The scene asks so for a planet, and for a station without it.
+        let view = View(vec![
+            (1, pose(6100.0, 1500.0, 1), b"solar/planet.sph"),
+            (2, pose(-6100.0, 1500.0, 0x100), b"solar/station.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let planet = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let station = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        let mut scene = SpaceScene::default();
+        scene.update(&mut Models::default(), &f);
+        assert!(scene.object_drawn(planet) && !scene.object_drawn(station));
+    }
+
     /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully
     /// inside a field the controller's `FogFarClamp` when that is smaller
     /// (the far plane the LOD picks classify against and the near pass
@@ -2552,6 +2639,77 @@ mod tests {
             [b"nebulae2.cmp".to_vec(), b"complex2.cmp".to_vec()]
         );
         assert_eq!(models.live.len(), 2);
+    }
+
+    /// PT248: a system without a `[Background]` section keeps the layer
+    /// names of the last one that had it, through a jump and into the next
+    /// space state; with no section read yet there is nothing to show. From
+    /// a nebula's core, where these systems keep the camera, none is drawn.
+    #[test]
+    fn a_system_without_a_background_shows_the_last_ones_stars() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.set_system(None, b"");
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.made.is_empty(), "no section read yet");
+        scene.release(&mut models);
+
+        let names = Background {
+            basic_stars: b"basic.cmp".to_vec(),
+            complex_stars: b"complex.cmp".to_vec(),
+            nebulae: b"nebulae.cmp".to_vec(),
+        };
+        let layers = [b"nebulae.cmp".to_vec(), b"complex.cmp".to_vec()];
+        scene.leave_system();
+        scene.set_background(Some(&names));
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made, layers);
+
+        // The jump: released, then loaded again under the same names, once
+        // the camera is out of the nebula's core.
+        scene.leave_system();
+        scene.set_system(None, b"");
+        let within = |enclosure| crate::space_effects::FieldFrame {
+            replaced: Default::default(),
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(
+                game_sim::data::zone::Zone::new(0),
+                100.0,
+                0.0,
+            )],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure,
+                radius_sq: 0.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let (core, edge) = (within(2), within(1));
+        let mut f = SceneFrame {
+            fields: Some(&core),
+            ..frame(&objects, &view, ALL)
+        };
+        scene.update(&mut models, &f);
+        assert_eq!((models.live.len(), models.made.len()), (0, 2));
+        assert!(models.starspheres.is_empty(), "none from the core");
+        f.fields = Some(&edge);
+        scene.update(&mut models, &f);
+        assert_eq!(models.made[2..], layers);
+        assert_eq!(models.starspheres.len(), 2);
+
+        // The next space state takes the names the last one left.
+        let mut next = SpaceScene::default();
+        next.set_layer_names(&scene.layer_names());
+        next.set_system(None, b"");
+        next.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made[4..], layers);
     }
 
     /// A ship's mounted items (D1418, PT5): each attached item with a root

@@ -462,3 +462,26 @@ fn no_panel_of_the_bar_loads_a_model_in_its_draw() {
         }
     }
 }
+
+/// PT235: the line shows the recipient it opens with, at its first opening and at a
+/// later one, before anything is typed.
+#[test]
+fn the_line_opens_with_its_targets_name() {
+    let Some(mut client) = Client::new() else {
+        return;
+    };
+    let events = Rc::clone(&client.events);
+    client.chat.borrow_mut().create_window();
+    client.chat.borrow_mut().show_window(true);
+    client.frame();
+    for (target, name) in [(6, " Ben->"), (SYSTEM, " System->"), (6, " Ben->")] {
+        client.chat.borrow_mut().target = target;
+        assert!(dispatch(client.ui(), &events, USER_CHAT, 1));
+        let ui = client.ui();
+        let line = ui.find_by_name(text_input::NAME).unwrap();
+        let line = ui.widget::<text_input::ChatTextInput>(line).unwrap();
+        assert_eq!(text_of(&line.edit.prefix), name);
+        assert_eq!(text_of(&line.edit.win.content), name, "as shown");
+        client.key(0x1B);
+    }
+}

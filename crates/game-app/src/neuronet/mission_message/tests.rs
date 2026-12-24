@@ -149,6 +149,28 @@ fn an_open_bar_panel_takes_an_unpaused_pop_up_down_with_later() {
     }
 }
 
+/// PT213: the message closes the panel the bar has open as it comes, so
+/// that neither stands over the other and an unpaused one is not answered
+/// "later" by its first update.
+#[test]
+fn a_message_closes_the_bars_open_panel() {
+    use super::super::main_button::{NnMainButton, system_init};
+    let mut ui = ui();
+    let mut bar = None;
+    system_init(&mut ui, &mut bar, true, true);
+    let bar = bar.expect("the bar");
+    let button = ui.children(bar)[0];
+    if let Some(b) = ui.widget_mut::<NnMainButton>(bar) {
+        b.open_button = Some(button);
+        b.open_panel_id = super::super::inventory::PANEL_ID;
+    }
+    let id = pop_up(&mut ui, 1, true);
+    let open = |ui: &Ui| ui.widget::<NnMainButton>(bar).and_then(|b| b.open_button);
+    assert_eq!(open(&ui), None);
+    ui.update_all(0.0);
+    assert!(!window(&ui, id).closed, "the message stays");
+}
+
 fn scan_notice(ui: &mut Ui, pilot: Option<&str>) -> NodeId {
     let pilot = pilot.map(|p| p.encode_utf16().collect());
     let w = NeuroNetMissionMessage::scan_notice(FmtStr::new(0x51e), pilot);

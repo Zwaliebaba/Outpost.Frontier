@@ -76,10 +76,11 @@ impl World {
             angular_velocity: i.angular_velocity,
             radius,
             center,
-            center_of_mass: i.position,
+            center_of_mass: self.center_of_mass(h),
             extents: self.surface_extents(h),
             mass: i.mass,
             hit_points: (i.hit_pts, i.max_hit_pts),
+            ring_status: (i.type_bits == 0x80).then(|| self.ring_health(h)),
             shield,
             throttle: i.ship.as_ref().map(|s| s.throttle),
             axis_throttle: i.ship.as_ref().map(|s| s.axis_throttle),
@@ -92,12 +93,12 @@ impl World {
             thrusters,
             target: i.ship.as_ref().and_then(|s| id_of(s.target)),
             subtarget: i.ship.as_ref().map(|s| s.sub_target),
-            rank: None,
-            affiliation: None,
             base: eq.map(|e| e.docking_base).filter(|&b| b != 0),
-            dock_target: None,
-            power: i.power,
-            zone_props: None,
+            // `get_dock_target`: a solar's `DockingPointBaseId`.
+            dock_target: match &o.data {
+                crate::object::KindData::Solar(_) => eq.map(|e| e.docking_point_base),
+                _ => None,
+            },
             formation_leader: ship_data.and_then(|s| id_of(s.formation_leader)),
             formation_offset: ship_data.map(|s| s.formation_offset),
             follow_leader: ship_data.and_then(|s| id_of(s.follow_leader)),
@@ -120,7 +121,6 @@ impl World {
             max_bank_angle: ship_data
                 .and_then(|_| self.data.archetypes.ships.get(&o.archetype))
                 .map_or(0.0, |s| s.max_bank_angle),
-            scanner_interference: o.simple.scanner_interference(),
             atmosphere_range: match &o.data {
                 crate::object::KindData::Solar(s) => s.atmosphere_range,
                 _ => 0.0,
@@ -697,6 +697,10 @@ impl AiWorld for World {
         lane: Option<ObjHandle>,
     ) -> crate::ai::world::LaneStart<ObjHandle> {
         self.get_lane_start(h, ring, lane)
+    }
+
+    fn player_enemy_clamp(&self) -> (i32, i32) {
+        self.player_enemy_clamp
     }
 
     /// `IObjInspectImpl::is_using_tradelane`.

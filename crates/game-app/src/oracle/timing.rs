@@ -38,6 +38,8 @@ pub struct PhaseTimer {
     since: Instant,
     /// The open frame's time per phase.
     current: [Duration; PHASES.len()],
+    /// The totals, the longest and the frames before the open frame.
+    before: ([Duration; PHASES.len()], [Duration; PHASES.len()], u64),
     /// The renderer's counters at the end of the last frame.
     counted: BackendCounters,
     /// The slow frames' lines with their busy time, in frame order.
@@ -54,6 +56,7 @@ impl PhaseTimer {
             frames: 0,
             since: Instant::now(),
             current: [Duration::ZERO; PHASES.len()],
+            before: Default::default(),
             counted: BackendCounters::default(),
             slow: Vec::new(),
         }
@@ -75,8 +78,17 @@ impl PhaseTimer {
         self.since = now;
     }
 
+    /// The turn just marked ran no frame (single player behind another
+    /// window): it and its time are not counted.
+    pub fn drop_turn(&mut self) {
+        (self.totals, self.longest, self.frames) = self.before;
+        self.current = [Duration::ZERO; PHASES.len()];
+        self.since = Instant::now();
+    }
+
     fn add(&mut self, phase: usize, spent: Duration) {
         if phase == 0 {
+            self.before = (self.totals, self.longest, self.frames);
             self.frames += 1;
             self.current = [Duration::ZERO; PHASES.len()];
         }
@@ -203,6 +215,23 @@ mod tests {
         assert!(lines[4].contains("60.00 ms/frame"), "{}", lines[4]);
         assert!(lines[2].contains("  0.0%"), "{}", lines[2]);
         assert_eq!(lines[5], "timing: 0 frames over 50 ms; the slowest:");
+    }
+
+    /// PT233: a turn without a frame leaves the sums as they were.
+    #[test]
+    fn a_turn_without_a_frame_is_not_counted() {
+        let mut t = PhaseTimer::new();
+        t.add(0, Duration::from_millis(30));
+        t.add(2, Duration::from_millis(70));
+        let before = t.summary();
+        for _ in 0..3 {
+            t.add(0, Duration::from_millis(20));
+            t.add(1, Duration::from_millis(1));
+            t.drop_turn();
+        }
+        assert_eq!(t.summary(), before);
+        t.add(0, Duration::from_millis(100));
+        assert!(t.summary()[0].starts_with("timing: 2 frames, 0.2 s"));
     }
 
     #[test]

@@ -101,9 +101,6 @@ impl FlashLight {
         self.pos = frame.translation;
     }
 
-    /// `Update(delta)`: the phase advanced by `delta` times the rate and
-    /// wrapped into [0, 1), then both colours from the blink level (a
-    /// triangle over the lit fraction, 0 after it). Without a rate both
     /// `FFlashLight(companion)`: the identity frame at the origin, the
     /// light companion's colour, minimum colour, sizes and flare cone; the
     /// period `avg_delay` jittered to 0.9 to 1.1 of itself by the first
@@ -177,6 +174,9 @@ impl FlashLight {
         }
     }
 
+    /// `Update(delta)`: the phase advanced by `delta` times the rate and
+    /// wrapped into [0, 1), then both colours from the blink level (a
+    /// triangle over the lit fraction, 0 after it). Without a rate both
     /// colours are `color`.
     pub fn update(&mut self, delta: f32) {
         self.blend_color = self.color;

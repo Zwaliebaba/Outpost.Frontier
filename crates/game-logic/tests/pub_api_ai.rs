@@ -694,16 +694,7 @@ fn an_npc_in_he01_takes_its_state_and_its_directives() {
         (1..=7).map(|t| 0x7000_0000 + t).collect::<Vec<u32>>()
     );
     assert!(ai::set_player_enemy_clamp(&mut cx, ship_id, -1, 3));
-    assert_eq!(
-        cx.world
-            .behavior_manager(ship)
-            .unwrap()
-            .state
-            .sys
-            .targeting
-            .enemy_clamp,
-        (-1, 3)
-    );
+    assert_eq!(cx.world.player_enemy_clamp, (-1, 3));
 
     // The scan response: the hostile power ratio around the ship is 0
     // (both fighters were made without a reputation group, so their
@@ -1130,4 +1121,47 @@ fn the_scan_weighs_the_toughness_of_the_ships_around() {
     }
     threshold(&mut cx, 0);
     assert_eq!(scan(&mut cx), 1);
+}
+
+/// PT227: how many ships may go for a player at once is set on the player's
+/// ship and read by the target choice of every other one.
+#[test]
+fn the_enemies_hear_how_many_may_go_for_the_player() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("the player's enemy clamp", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let at = |x: f32| Vector::new(15000.0 + x, 3000.0, -25000.0);
+    let (player, player_id) = player_ship(&mut cx, at(0.0));
+    let (friend, friend_id) = fighter(&mut cx, controller, at(300.0));
+    let (enemy, _) = fighter(&mut cx, controller, at(600.0));
+    set_attitude(&mut cx, enemy, player, -1.0);
+    set_attitude(&mut cx, enemy, friend, -1.0);
+    // Three others are after the player already.
+    for x in [900.0, 1200.0, 1500.0] {
+        let (other, _) = fighter(&mut cx, controller, at(x));
+        let target = game_sim::object::Command::SetTarget(Some(player), 0);
+        cx.world.command(other, target);
+    }
+    let choice = |cx: &mut Cx<'_>| {
+        cx.world.with_behavior_manager(enemy, |m, w| {
+            let state = &mut m.state;
+            let p = state.personality;
+            state.sys.targets.reset();
+            let (sys, pathfind) = (&mut state.sys, &mut state.pathfind);
+            sys.update_attack_target_override(w, enemy, &p, false, [0; 3], pathfind);
+        });
+        cx.world.ai_view(enemy).unwrap().target
+    };
+    // At most two: the enemy takes the friend. Four at least: the player.
+    assert_eq!(choice(&mut cx), Some(friend_id));
+    assert!(ai::set_player_enemy_clamp(&mut cx, player_id, 4, 4));
+    assert_eq!(choice(&mut cx), Some(player_id));
+    assert!(ai::set_player_enemy_clamp(&mut cx, player_id, 0, 0));
+    assert_eq!(choice(&mut cx), Some(friend_id));
 }

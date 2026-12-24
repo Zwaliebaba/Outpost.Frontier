@@ -288,15 +288,40 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         2 + drawn + items + pilots,
         "two star sphere layers, the drawn models, their mounted items and pilots"
     );
-    // The backdrop pass draws the sun's glow (and centre) fans, blended,
+    // The sun's node draws its glow (and centre) fans, blended,
     // without a depth test.
     assert!(report.backdrop_fans >= 1, "the sun's glow is drawn");
-    let fans: Vec<_> = engine.device().backend.draws[before..]
-        .iter()
-        .filter(|d| d.key.blend.is_some() && d.key.depth.is_none() && d.textures[0].is_some())
-        .map(|d| d.primitive_count)
-        .collect();
-    assert!(fans.contains(&8), "a fan of eight triangles: {fans:?}");
+    let glow = |draws: &[neuron_client::render::ff::device::DrawPacket]| {
+        draws.iter().position(|d| {
+            d.key.blend.is_some()
+                && d.key.depth.is_none()
+                && d.textures[0].is_some()
+                && d.primitive_count == 8
+        })
+    };
+    let at = glow(&engine.device().backend.draws[before..]);
+    assert!(at.is_some(), "a fan of eight triangles");
+
+    // PT239: the sun draws at its solar's node, over what stands farther
+    // away. Without the star sphere the first draws are the far solars'.
+    let bare = SceneFrame {
+        options: SceneOptions {
+            stars: false,
+            ..options
+        },
+        ..frame
+    };
+    scene.update(&mut engine, &bare);
+    effects.star_billboards.clone_from(&scene.star_billboards);
+    let before = engine.device().backend.draws.len();
+    engine.frame_scene(
+        FrameInput::idle(0.016),
+        &mut camera,
+        None,
+        Some(&mut effects),
+    );
+    let at = glow(&engine.device().backend.draws[before..]).expect("the sun's glow");
+    assert!(at > 0, "the far solars are drawn before the sun's glow");
 
     scene.release(&mut engine);
     let report = engine.frame(FrameInput::idle(0.016), &mut camera);

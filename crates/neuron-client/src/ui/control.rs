@@ -979,7 +979,7 @@ pub fn tell_parent(ui: &mut Ui, id: NodeId, msg: i32, value: i32) -> isize {
     let Some(parent) = ui.parent(id) else {
         return 0;
     };
-    if ui.win_control(parent).is_none() {
+    if !ui.is_win_control(parent) {
         return 0;
     }
     ui.property(

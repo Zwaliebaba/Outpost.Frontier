@@ -398,6 +398,40 @@ fn the_maps_camera_is_fitted_to_the_frame_on_the_screen() {
     );
 }
 
+/// PT249: `DrawLabels` in a transition. A zoom takes the names along with
+/// their objects from its first frame; a switch of the view fades them, out
+/// of the view that goes and into the system view that comes.
+#[test]
+fn the_names_go_with_a_zoom_and_fade_with_a_switch() {
+    let (mut ui, _) = ui_with(&[]);
+    let _ = crate::test_fonts::paged_text(&mut ui);
+    let mut state = MapState::default();
+    state.build_system_items(&mut ui, &input(), false);
+    let planet = state.items.iter().position(|i| i.item_type == 2);
+    let planet = &mut state.items[planet.expect("the planet")];
+    planet.strid_name = 10;
+    planet.position = [28_000.0, 0.0, 0.0];
+    state.zoom_scale = 2.0;
+    // The name's place and its colour's alpha.
+    let mut drawn = |towards: i32, ease: f32, transition: bool| {
+        state.transition_view = towards;
+        state.transition_ease = ease;
+        state.draw_labels(&mut ui, &mut Host::default(), 0, 1, transition);
+        let [rect] = state.label_rects[..] else {
+            panic!("one name");
+        };
+        let colour = ui.fonts.as_ref().expect("fonts").atlas.draw_color;
+        (rect.x, colour.to_le_bytes()[3])
+    };
+    let near = |a: (f32, u8), b: (f32, u8)| {
+        assert!((a.0 - b.0).abs() < 1e-6 && a.1 == b.1, "{a:?}, {b:?}");
+    };
+    near(drawn(0, 0.0, false), (0.05, 0xff));
+    near(drawn(2, 0.25, true), (0.1, 0xff));
+    near(drawn(0, 0.8, true), (0.05, 50));
+    near(drawn(1, 0.4, true), (0.05, 152));
+}
+
 /// `DrawGroupMarkers`: a member where the player is has the green marker at
 /// the player's place, of the player's marker's size, in the zones' plane.
 #[test]
@@ -523,6 +557,35 @@ fn the_map_draws_its_mesh_then_its_markers_under_its_camera() {
     let mut no = NoMarkers(std::mem::take(&mut host));
     state.draw(&mut ui, &mut no, 0, 1, false, true, 0);
     assert_eq!(no.0.meshes.len(), 1);
+}
+
+/// PT209: mode 4 draws the legend over the flat map, loaded on its first
+/// draw and stretched there; the base list's mode draws the flat map alone.
+#[test]
+fn the_legend_lies_over_the_flat_map() {
+    let (mut ui, loads) = ui_with(&[]);
+    let mut state = MapState {
+        mesh_position: [0.1, 0.2, -0.7],
+        ..MapState::default()
+    };
+    state.load_resources(&mut ui);
+    state.update_camera(&ui.camera);
+    let mut drawn = |mode: i32| {
+        let mut host = Host::default();
+        state.draw(&mut ui, &mut host, mode, 1, false, true, 0);
+        let meshes: Vec<(u32, MeshPass)> = host.meshes.iter().map(|m| (m.0, m.1)).collect();
+        meshes
+    };
+    let map = MeshPass::Render { flags: MAP_FLAGS };
+    assert_eq!(drawn(7), [(0, map)]);
+    assert_eq!(loads.borrow().len(), 3, "no legend yet");
+    assert_eq!(drawn(4), [(0, map), (3, map)]);
+    assert_eq!(drawn(4), [(0, map), (3, map)]);
+    assert_eq!(loads.borrow().len(), 4, "loaded once");
+    assert!(loads.borrow()[3].0.ends_with(b"NAV_legend.3db"));
+    let t = state.legend.as_deref().unwrap().transform();
+    assert_eq!(t.translation, Vector::new(0.1, 0.2, -0.7));
+    assert_eq!((t.rotation.m[0][0], t.rotation.m[1][1]), (1.175, 1.5));
 }
 
 fn universe() -> crate::neuronet::navmap::NavMapUniverse {
