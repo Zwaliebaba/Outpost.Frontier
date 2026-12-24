@@ -787,6 +787,40 @@ fn mean_work(lines: &[&str]) -> f64 {
     lines.iter().map(work).sum::<f64>() / frames.max(1.0)
 }
 
+/// A long run in parts of ten minutes, from the last pilot's launch on: the
+/// record's `lines`, the machine's beats of the same time and the memory at
+/// each part's end, so that a run that gets slower or bigger shows. Nothing
+/// for a run of less than two parts; a rest shorter than half a part joins
+/// none.
+fn parts(lines: &[&str], beats: &[(f32, f64)], memory: &[(f32, u64)]) -> String {
+    const PART: usize = 600;
+    let mut out = String::new();
+    if lines.len() < 2 * PART {
+        return out;
+    }
+    let mean = |of: &[(f32, f64)]| of.iter().map(|b| b.1).sum::<f64>() / of.len().max(1) as f64;
+    let part_of = |n: usize, len: usize| (n * PART).min(len)..((n + 1) * PART).min(len);
+    let wanted = lines.chunks(PART).take_while(|part| part.len() >= PART / 2);
+    for (n, part) in wanted.enumerate() {
+        let sum = |key: &str| part.iter().map(|l| figure(l, key)).sum::<f64>();
+        let end = memory.get(part_of(n, memory.len())).and_then(<[_]>::last);
+        let _ = writeln!(
+            out,
+            "minutes {} to {}: {:.1} ms in the mean, {:.1} % late, {:.0} KB/s, {:.0} ships; the \
+             fixed look-ups {:.2} ms; {:.0} MiB at the end",
+            n * 10,
+            n * 10 + part.len().div_ceil(60),
+            mean_work(part),
+            100.0 * sum("late") / sum("frames").max(1.0),
+            sum("sent") / part.len() as f64 / 1000.0,
+            sum("ships") / part.len() as f64,
+            mean(&beats[part_of(n, beats.len())]),
+            end.map_or(0.0, |m| m.1 as f64 / (1024.0 * 1024.0)),
+        );
+    }
+    out
+}
+
 /// The machine's [`yardstick`] at one end of the run, its two pieces in
 /// milliseconds, and the run's mean as a multiple of each.
 fn machine(when: &str, [flight, plain]: [f64; 2], mean: f64) -> String {
@@ -996,6 +1030,35 @@ fn the_memory_line_tells_the_rise() {
 }
 
 #[test]
+fn a_long_run_is_told_in_parts() {
+    // 25 minutes, the server slower and bigger from the tenth on.
+    let slow = |t: usize| if t < 600 { 1.0 } else { 2.0 };
+    let record: Vec<String> = (0..1500)
+        .map(|t| {
+            format!(
+                "{{\"frames\":10,\"late\":{},\"mean\":{},\"sent\":8000,\"ships\":40}}",
+                slow(t) - 1.0,
+                10.0 * slow(t)
+            )
+        })
+        .collect();
+    let lines: Vec<&str> = record.iter().map(String::as_str).collect();
+    let beats: Vec<(f32, f64)> = (0..1500).map(|t| (t as f32, 6.0 * slow(t))).collect();
+    let memory: Vec<(f32, u64)> = (0..1500)
+        .map(|t| (t as f32, (100 << 20) * slow(t) as u64))
+        .collect();
+    assert_eq!(
+        parts(&lines, &beats, &memory),
+        "minutes 0 to 10: 10.0 ms in the mean, 0.0 % late, 8 KB/s, 40 ships; the fixed look-ups \
+         6.00 ms; 100 MiB at the end\nminutes 10 to 20: 20.0 ms in the mean, 10.0 % late, 8 KB/s, \
+         40 ships; the fixed look-ups 12.00 ms; 200 MiB at the end\nminutes 20 to 25: 20.0 ms in \
+         the mean, 10.0 % late, 8 KB/s, 40 ships; the fixed look-ups 12.00 ms; 200 MiB at the \
+         end\n"
+    );
+    assert_eq!(parts(&lines[..1199], &beats, &memory), "");
+}
+
+#[test]
 fn the_beats_show_the_slow_minute() {
     let seconds: Vec<(f32, f64)> = (0..300)
         .map(|t| (t as f32, if (120..180).contains(&t) { 9.0 } else { 6.0 }))
@@ -1149,6 +1212,12 @@ fn the_server_carries_its_pilots() {
     );
     text += &memory(&server_memory);
     text += &beats(&machine_beats);
+    let steady_beats = machine_beats.partition_point(|b| b.0 < ramp);
+    text += &parts(
+        &record.lines().skip(steady).collect::<Vec<_>>(),
+        &machine_beats[steady_beats..],
+        &server_memory,
+    );
     print!("{text}");
     std::fs::write(dir.join("summary.txt"), &text).expect("summary.txt");
 
