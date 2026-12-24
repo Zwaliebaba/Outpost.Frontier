@@ -22,6 +22,11 @@
 //! (`neuron_server::load`), `pilots.jsonl` (a line a second) and
 //! `server.log`. A file `stop` in the folder ends the run early.
 //!
+//! Runs before 2026-12-24 carry more load than their pilots should make:
+//! a pilot whose thread came late told a wrong speed and sent up to six
+//! times as many updates (`Way::go`). Compare their figures with later ones
+//! only with that in mind.
+//!
 //! It fails when the server ends or logs an error, when one of its own
 //! pilots loses the server without having asked for it or waits too long
 //! for an answer, and when a save can't be read afterwards.
@@ -793,6 +798,52 @@ fn machine(when: &str, [flight, plain]: [f64; 2], mean: f64) -> String {
     )
 }
 
+/// The working set and the private bytes of the server's process.
+#[cfg(windows)]
+fn memory_of(process: u32) -> Option<(u64, u64)> {
+    neuron_client::platform::process::memory_counters_of(process)
+}
+
+/// The resident pages and the data's, of 4 KiB each.
+#[cfg(not(windows))]
+fn memory_of(process: u32) -> Option<(u64, u64)> {
+    let pages = std::fs::read_to_string(format!("/proc/{process}/statm")).ok()?;
+    let mut pages = pages.split_whitespace().skip(1);
+    let mut next = |skip| pages.nth(skip)?.parse::<u64>().ok().map(|n| n * 4096);
+    Some((next(0)?, next(3)?))
+}
+
+/// The server's private bytes, one figure a second from the last pilot's
+/// launch on: the most, and the rise a minute, the slope of the line that
+/// fits best. The first ten minutes, in which every system and model comes
+/// in, don't count for the slope when there are twice as many.
+fn memory(seconds: &[(f32, u64)]) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    let Some(most) = seconds.iter().map(|m| m.1).max() else {
+        return String::new();
+    };
+    let start = seconds[0].0;
+    let warm: Vec<(f64, f64)> = seconds
+        .iter()
+        .filter(|m| seconds.len() < 1200 || m.0 - start >= 600.0)
+        .map(|m| (f64::from(m.0) / 60.0, m.1 as f64 / MIB))
+        .collect();
+    let n = warm.len() as f64;
+    let (x, y) = (
+        warm.iter().map(|m| m.0).sum::<f64>() / n,
+        warm.iter().map(|m| m.1).sum::<f64>() / n,
+    );
+    let across: f64 = warm.iter().map(|m| (m.0 - x) * (m.1 - y)).sum();
+    let along: f64 = warm.iter().map(|m| (m.0 - x) * (m.0 - x)).sum();
+    let rise = if along > 0.0 { across / along } else { 0.0 };
+    format!(
+        "the server's private memory: {:.0} MiB at most, {rise:+.2} MiB a minute over the last \
+         {:.0} minutes\n",
+        most as f64 / MIB,
+        n / 60.0
+    )
+}
+
 /// The machine while the pilots flew: the seconds' [`yardstick::Beat`]s, the
 /// one in the middle and the slowest minute's mean, with its start.
 fn beats(seconds: &[(f32, f64)]) -> String {
@@ -927,6 +978,24 @@ fn a_late_pilot_sends_no_more_updates() {
 }
 
 #[test]
+fn the_memory_line_tells_the_rise() {
+    const MIB: u64 = 1024 * 1024;
+    // An hour: 100 MiB in the first ten minutes, then 0.5 MiB a minute.
+    let grown = |t: u64| 100 * MIB * t.min(600) / 600 + MIB * t.saturating_sub(600) / 120;
+    let seconds: Vec<(f32, u64)> = (0..3600)
+        .map(|t| (50.0 + t as f32, 300 * MIB + grown(t)))
+        .collect();
+    assert_eq!(
+        memory(&seconds),
+        "the server's private memory: 425 MiB at most, +0.50 MiB a minute over the last 50 \
+         minutes\n"
+    );
+    assert_eq!(memory(&[]), "");
+    let (set, private) = memory_of(std::process::id()).expect("its own memory");
+    assert!(set > MIB && private > MIB);
+}
+
+#[test]
 fn the_beats_show_the_slow_minute() {
     let seconds: Vec<(f32, f64)> = (0..300)
         .map(|t| (t as f32, if (120..180).contains(&t) { 9.0 } else { 6.0 }))
@@ -1028,6 +1097,7 @@ fn the_server_carries_its_pilots() {
     let recorded = || std::fs::read_to_string(dir.join("server_load.jsonl")).expect("the record");
     let (mut steady, mut ramp) = (0, 0.0);
     let (beat, mut machine_beats) = (yardstick::Beat::new(), Vec::new());
+    let mut server_memory = Vec::new();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let there = joined.load(Ordering::Relaxed) as usize;
@@ -1037,6 +1107,16 @@ fn the_server_carries_its_pilots() {
         line.pop();
         let _ = write!(line, ",\"beat\":{ms:.2}}}");
         machine_beats.push((shared.time(), ms));
+        if let Some((set, private)) = memory_of(server.child.id()) {
+            line.pop();
+            let _ = write!(
+                line,
+                ",\"server_working_set\":{set},\"server_private\":{private}}}"
+            );
+            if full.is_some() {
+                server_memory.push((shared.time(), private));
+            }
+        }
         writeln!(record, "{line}").expect("pilots.jsonl");
         let failed = shared.tally.failed.load(Ordering::Relaxed);
         if there + failed as usize >= settings.pilots && full.is_none() {
@@ -1067,6 +1147,7 @@ fn the_server_carries_its_pilots() {
          {ramp:.0} s\n{}",
         summary(&record, steady, record.lines().count(), &lock(&shared.slow))
     );
+    text += &memory(&server_memory);
     text += &beats(&machine_beats);
     print!("{text}");
     std::fs::write(dir.join("summary.txt"), &text).expect("summary.txt");
