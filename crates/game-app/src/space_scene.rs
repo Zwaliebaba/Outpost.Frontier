@@ -3204,6 +3204,33 @@ mod tests {
         scene.update(&mut models, &frame(&objects, &view, off));
         assert!(models.hidden.contains(&0) && models.hidden.contains(&1));
 
+        // Out of the view the two are hidden together (PT295), and they are
+        // back in the first frame that has the ship in it. The view turns
+        // half around, so the ship 100 to the right goes out and in.
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        let mut camera = Camera::new(Surface::new(1024, 768));
+        let ahead = camera.view_transform();
+        let side = |right: f32, back: f32| {
+            let m = [[0.0, 0.0, right], [0.0, 1.0, 0.0], [back, 0.0, 0.0]];
+            Transform::new(Matrix { m }, ahead.translation)
+        };
+        let (towards, away) = (side(1.0, -1.0), side(-1.0, 1.0));
+        for (view_at, seen) in [
+            (away, false),
+            (towards, true),
+            (away, false),
+            (towards, true),
+        ] {
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((view_at, &camera));
+            scene.update(&mut models, &f);
+            for m in [0, 1] {
+                assert_eq!(models.hidden.contains(&m), !seen, "model {m}");
+            }
+            assert_eq!(scene.object_swept(ship), seen);
+        }
+
         // The ship goes: its items' models with it.
         objects.unregister(ship);
         scene.update(&mut models, &frame(&objects, &view, ALL));
