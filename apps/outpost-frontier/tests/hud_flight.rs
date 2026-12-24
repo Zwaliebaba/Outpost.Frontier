@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
-use game_app::frame::{FrameState, enter_next_state, tick_client_frame, update_client_frame};
+use game_app::frame::{FrameState, enter_next_state, update_client_frame};
 use game_app::hud_events::{EVENT_CANCEL, Handler};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
@@ -4244,7 +4244,7 @@ impl Played<'_, '_> {
 
     fn frames(&mut self, count: u32) {
         for _ in 0..count {
-            tick_client_frame(&mut self.frame, self.states, self.cx, FRAME_SECONDS);
+            update_client_frame(&mut self.frame, self.states, self.cx, FRAME_SECONDS);
             let sounds_ticked = std::mem::take(&mut self.cx.core.sounds_ticked);
             let input = FrameInput {
                 ui_updated: true,
@@ -4253,6 +4253,10 @@ impl Played<'_, '_> {
                 ..FrameInput::idle(FRAME_SECONDS)
             };
             let _ = self.cx.interface.frame(input, &mut Viewer);
+            // As `run` does: a jump's switch and a finished camera's end are
+            // after the draw.
+            self.states.after_draw_current(self.cx);
+            enter_next_state(&mut self.frame, self.states, self.cx);
             drop_recorded_draws(&self.cx.interface);
         }
     }
