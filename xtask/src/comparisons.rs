@@ -24,6 +24,8 @@ const OPTIONS: &[&str] = &[
     "OUTPOST_DATA_DIR",
     "OUTPOST_G62_OUT",
     "OUTPOST_LOAD_",
+    // A test that runs itself again sets it.
+    "OUTPOST_LOCAL_TIME_CHILD",
     "OUTPOST_PANIC_CONFIG",
     "OUTPOST_PORT_RUNS",
     "OUTPOST_SERVER_EXE",

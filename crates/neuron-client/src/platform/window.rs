@@ -40,17 +40,20 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Input::RAWINPUTDEVICE_FLAGS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWL_STYLE, GetMessageTime, HTCLIENT, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, RegisterClassExW, SC_CLOSE, SET_WINDOW_POS_FLAGS, SW_SHOWNORMAL,
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_INPUT, WM_KILLFOCUS, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT,
-    WM_SETFOCUS, WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateIconFromResourceEx, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetMessageTime, GetSystemMetrics,
+    HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, LoadCursorW, MSG, PM_REMOVE,
+    PeekMessageW, PostQuitMessage, RegisterClassExW, SC_CLOSE, SET_WINDOW_POS_FLAGS, SM_CXICON,
+    SM_CXSMICON, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_INPUT, WM_KILLFOCUS,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCOMMAND,
+    WM_SYSKEYUP, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_VISIBLE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::icon;
 use crate::input::keyboard::{self, KeyEvent};
 use crate::input::mouse::{
     KeptMouseMessages, Mouse, MouseEvent, MouseMessage, MousePlatform, trace_enabled,
@@ -66,6 +69,9 @@ pub const WINDOWED_STYLE: WINDOW_STYLE =
     WINDOW_STYLE(WS_CLIPCHILDREN.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 
 const CLASS_NAME: PCWSTR = w!("OutpostFrontierWindow");
+
+/// The version of an icon resource's bytes (`CreateIconFromResourceEx`).
+const ICON_VERSION: u32 = 0x0003_0000;
 
 /// Why the window could not be made or placed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +383,16 @@ impl Window {
     /// Makes the process per-monitor DPI aware (once; later calls fail
     /// harmlessly) and creates the window for `mode`, shown.
     pub fn new(title: &str, mode: DisplayMode) -> Result<Window, WindowError> {
+        Self::with_icon(title, mode, None)
+    }
+
+    /// [`Window::new`] with the program's icon, an `.ico` file's bytes, on
+    /// the title bar, the taskbar and in Alt+Tab.
+    pub fn with_icon(
+        title: &str,
+        mode: DisplayMode,
+        icon: Option<&[u8]>,
+    ) -> Result<Window, WindowError> {
         // SAFETY: plain process-wide setting; it fails when already set,
         // which is not an error here.
         let _ =
@@ -438,8 +454,41 @@ impl Window {
             });
         });
         let mut window = Window { hwnd, mode };
+        if let Some(file) = icon {
+            window.set_icon(file);
+        }
         window.apply(mode)?;
         Ok(window)
+    }
+
+    /// The window's small and large icon out of an `.ico` file
+    /// (`WNDCLASS::hIcon` of the C++). An image that Windows does not take
+    /// leaves the system's icon.
+    fn set_icon(&self, file: &[u8]) {
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            // SAFETY: a plain query.
+            let size = unsafe { GetSystemMetrics(metric) };
+            let Some(image) = icon::image(file, size.unsigned_abs()) else {
+                continue;
+            };
+            // SAFETY: the image is an icon resource's bytes, which the call
+            // copies. The icon lives as long as the process.
+            let made = unsafe {
+                CreateIconFromResourceEx(image, true, ICON_VERSION, size, size, LR_DEFAULTCOLOR)
+            };
+            if let Ok(made) = made {
+                // SAFETY: the window is this thread's, and the message takes
+                // the handle made above.
+                unsafe {
+                    SendMessageW(
+                        self.hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(which as usize)),
+                        Some(LPARAM(made.0 as isize)),
+                    );
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -595,9 +644,11 @@ impl Window {
         with_mouse(|m, p| m.frame_update_with(p, frame_ms, take));
     }
 
-    /// `MouseSetEnabled` from the game (after a display reset).
-    pub fn set_mouse_enabled(&self, enable: bool) {
-        with_mouse(|m, p| m.set_enabled(enable, p));
+    /// The mouse at the end of a display reset
+    /// ([`Mouse::after_display_reset`]), once the window has its layout.
+    pub fn mouse_after_reset(&self) {
+        apply_pending_mouse();
+        with_mouse(|m, p| m.after_display_reset(p));
     }
 
     /// The IME on this window, for the edit boxes' focus manager.
@@ -795,6 +846,8 @@ impl Drop for Window {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::WM_GETICON;
+
     use super::*;
 
     /// The window opens, takes its placement, reports a close request
@@ -807,13 +860,23 @@ mod tests {
             height: 240,
             fullscreen: false,
         };
-        let mut window = match Window::new("outpost-test", mode) {
+        let icon = crate::icon::tests::file();
+        let mut window = match Window::with_icon("outpost-test", mode, Some(&icon)) {
             Ok(w) => w,
             Err(e) => {
                 println!("no window here ({e}); nothing to test");
                 return;
             }
         };
+        // PT275: both icons are the program's.
+        for which in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: the live window; the message only asks.
+            let set = unsafe {
+                let which = Some(WPARAM(which as usize));
+                SendMessageW(window.hwnd(), WM_GETICON, which, None)
+            };
+            assert_ne!(set.0, 0, "icon {which}");
+        }
         let dpi = window.dpi();
         let mut client = RECT::default();
         // SAFETY: the live window and a valid out rectangle.

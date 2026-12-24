@@ -1266,6 +1266,7 @@ impl World {
         eq_arch: &crate::data::archetype::eq_obj::EqObj,
         loadout: u32,
         extra: &[crate::data::equip_desc::EquipDesc],
+        described: Option<&[(crate::equip::SubObjId, f32)]>,
         ship: bool,
     ) {
         let mut groups = Vec::new();
@@ -1310,6 +1311,10 @@ impl World {
                 docking_points,
                 ..Equipped::default()
             }));
+        }
+        // Before the equipment, which finds no hardpoint on a lost group.
+        if let Some(descs) = described {
+            self.load_arch_groups(h, descs);
         }
         if let Some(l) = self.data.loadouts.get(loadout).cloned() {
             for item in &l.items {
@@ -1396,10 +1401,14 @@ impl World {
         };
         self.build_body(h, parms, None, false);
         self.add_initial_velocity(h, s.velocity, s.angular_velocity);
-        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, true);
-        if let Some(descs) = &s.collision_groups {
-            self.load_arch_groups(h, descs);
-        }
+        self.init_equipped_with(
+            h,
+            &arch.eq_obj,
+            s.loadout,
+            &s.equipment,
+            s.collision_groups.as_deref(),
+            true,
+        );
         // `CEqObj::init`'s reputation group, costume (the accessories up to
         // the eight of its array) and voice.
         if let Some(eq) = self
@@ -1505,8 +1514,9 @@ impl World {
     /// `CEqObj::load_arch_groups(Descs)`: only the described groups, in
     /// the descriptions' order, each at its fraction of the archetype's hit
     /// points (`SetRelativeHealth`); a group at health 0 is killed with the
-    /// health-proxy fate and then destroyed (`DestroyDeadGroups`), as the
-    /// world marks a group a damage list destroys. A description of a group
+    /// health-proxy fate and then destroyed (`DestroyDeadGroups`,
+    /// [`World::destroy_dead_groups`]): its part goes and what the breach
+    /// shows is attached. A description of a group
     /// the archetype lacks, which the reference builds through null, and a
     /// second one of the same group, which `AddNewArchGroup` refuses with a
     /// warning, are skipped (D624).
@@ -1529,10 +1539,11 @@ impl World {
             group.hit_pts = (f64::from(group.max_hit_pts) * f64::from(health)) as f32;
             if health == 0.0 {
                 group.fate = crate::equip::Fate::HealthProxy;
-                group.state = crate::object::damage::GroupState::Destroyed;
+                group.state = crate::object::damage::GroupState::Killed;
             }
             eq.arch_groups.push(group);
         }
+        self.destroy_dead_groups(h);
     }
 
     fn add_initial_velocity(&mut self, h: ObjHandle, velocity: Vector, angular_velocity: Vector) {
@@ -1669,10 +1680,14 @@ impl World {
         {
             world.add_to_angular_velocity_os(body, s.angular_velocity);
         }
-        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, false);
-        if let Some(descs) = &s.collision_groups {
-            self.load_arch_groups(h, descs);
-        }
+        self.init_equipped_with(
+            h,
+            &arch.eq_obj,
+            s.loadout,
+            &s.equipment,
+            s.collision_groups.as_deref(),
+            false,
+        );
         if let Some(eq) = self
             .objects
             .get_mut(h)
@@ -1684,7 +1699,9 @@ impl World {
             eq.space_costume.clone_from(&s.costume);
             eq.docking_base = s.base;
             eq.docking_point_base = s.dock_with;
-            if !self.config.single_player {
+            // A mission's solar has its weapons, and can be destroyed
+            // (`CSolar::init`, `common_csolar.cpp:107`).
+            if !self.config.single_player && !s.dynamic {
                 eq.weapons_offline = true;
             }
         }

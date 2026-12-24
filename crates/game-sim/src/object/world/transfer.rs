@@ -247,6 +247,15 @@ impl World {
         self.transit_parms(h).is_some()
     }
 
+    /// `StarSystem::find_object`: the object with the id in the lists of
+    /// `system`, which an object in transit has left.
+    #[must_use]
+    pub fn find_in_system(&self, system: u32, id: u32) -> Option<ObjHandle> {
+        let h = self.find(id)?;
+        let there = self.get(h)?.physical.system == system;
+        (there && !self.in_transit(h)).then_some(h)
+    }
+
     /// `Server_DestroyInTransit`'s `delete`: an object in transit leaves
     /// the arena and the id map at once (it is in no system's lists and
     /// has no body). False, with nothing changed, for an object that is

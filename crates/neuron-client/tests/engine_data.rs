@@ -275,6 +275,12 @@ fn the_engine_draws_frames_of_the_original_data() {
         .load_archive(b"SHIPS\\CIVILIAN\\cv_ships.mat")
         .expect("the ship materials");
     assert!(library.materials.is_some());
+    // PT256: loaded again, whatever the letters' case, it gives the groups
+    // it has and makes none.
+    let again = engine
+        .load_archive(b"Ships\\Civilian\\CV_SHIPS.mat")
+        .expect("the ship materials");
+    assert_eq!(again, library);
     let ship = engine
         .create_model(b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp")
         .expect("the ship");
@@ -999,6 +1005,129 @@ fn the_material_cache_counts_its_entries_and_archetypes_load_by_path() {
         None,
         "its last reference went"
     );
+}
+
+/// PT256: an archive's textures, materials and meshes outlive another
+/// owner of the same names. [`Engine::load_archive`] reads a file once, so
+/// nothing would load them again: the libraries count their owners, and the
+/// material cache's entry over the same file, loaded after the archive or
+/// before it, gives only its own counts back. Its material animations go
+/// with the entry, by their names (`UnloadAnimationGroup`), and the
+/// archive's next load has them again.
+#[test]
+fn an_archives_libraries_outlive_a_cache_entry_of_the_same_names() {
+    /// The indexed textures (record, count, alive), the materials (count,
+    /// material held), the meshes (name, count) and the animations.
+    #[derive(Debug, PartialEq)]
+    struct Held {
+        textures: Vec<(u32, usize, i32, bool)>,
+        materials: Vec<(u32, u32, bool)>,
+        meshes: Vec<(Vec<u8>, i32)>,
+        animations: usize,
+    }
+    fn held(engine: &Engine<RecordingBackend>) -> Held {
+        let mut side = engine.render();
+        let stack = &mut side.stack;
+        let loader = stack.shading.textures.loader();
+        let textures = loader
+            .canonical()
+            .map(|(crc, r)| (crc, r, loader.records[r].ref_count, loader.records[r].alive))
+            .collect();
+        let animations = stack
+            .shading
+            .animations
+            .as_ref()
+            .map_or(0, |a| a.map().len());
+        let meshes = stack
+            .registry
+            .borrow()
+            .meshes()
+            .map(|m| (m.name.clone(), m.refs))
+            .collect();
+        let materials = stack
+            .with_batcher(|b, _| {
+                let library = b.library();
+                library
+                    .map()
+                    .iter()
+                    .map(|(&crc, e)| {
+                        let held = e.material.is_some_and(|m| library.materials().contains(m));
+                        (crc, e.refs, held)
+                    })
+                    .collect()
+            })
+            .expect("the batcher");
+        Held {
+            textures,
+            materials,
+            meshes,
+            animations,
+        }
+    }
+    /// An engine over the original data, if it is there.
+    fn plain_engine() -> Option<Engine<RecordingBackend>> {
+        let (Ok(engine_ini), Ok(client_ini)) = (
+            fs::read(outdir().join("NeuronComponents.ini")),
+            fs::read(outdir().join("OutpostFrontier.ini")),
+        ) else {
+            println!("outdir/ has no data: nothing to load");
+            return None;
+        };
+        let mode = DisplayMode {
+            width: 1024,
+            height: 768,
+            fullscreen: false,
+        };
+        let mut config = EngineConfig::new(outdir().join("data"), mode);
+        config.engine_ini = Some(engine_ini);
+        config.client_ini = Some(client_ini);
+        config.font_backend = Some(Box::new(FakeBackend::default()));
+        Some(Engine::new(config, RecordingBackend::default()).expect("the engine"))
+    }
+    let Some(mut engine) = plain_engine() else {
+        return;
+    };
+    // A file with all four libraries.
+    let path: &[u8] = b"BASES\\GENERIC\\ocean_grey_btm.3db";
+    let empty = held(&engine);
+    let load = engine.load_archive(path).expect("the ocean");
+    assert!(load.textures.is_some() && load.materials.is_some() && load.animations);
+    let alone = held(&engine);
+    assert!(alone.textures.len() > empty.textures.len());
+    assert!(alone.materials.len() > empty.materials.len());
+    assert_eq!(alone.meshes.len(), empty.meshes.len() + load.meshes);
+    assert!(alone.animations > empty.animations);
+
+    // The cache's entry after the archive.
+    let entry = engine
+        .instances()
+        .resolve_material_entry(path, true)
+        .expect("the entry");
+    let both = held(&engine);
+    assert_ne!(both, alone, "the entry has counts of its own");
+    assert_eq!(engine.instances().release_material_entry(entry), 0);
+    let after = held(&engine);
+    assert_eq!(after.animations, empty.animations, "gone by their names");
+    assert_eq!(after.textures, alone.textures);
+    assert_eq!(after.materials, alone.materials);
+    assert_eq!(after.meshes, alone.meshes);
+    for _ in 0..3 {
+        assert_eq!(engine.load_archive(path).expect("the ocean"), load);
+        assert_eq!(held(&engine), alone, "all of it is there, and no more");
+    }
+
+    // The entry before the archive.
+    let Some(mut engine) = plain_engine() else {
+        return;
+    };
+    let entry = engine
+        .instances()
+        .resolve_material_entry(path, true)
+        .expect("the entry");
+    engine.load_archive(path).expect("the ocean");
+    assert_eq!(engine.instances().release_material_entry(entry), 0);
+    engine.load_archive(path).expect("the ocean");
+    assert_eq!(held(&engine), alone, "the second owner keeps them");
 }
 
 /// The particle effects' client wiring over the original data: the mesh

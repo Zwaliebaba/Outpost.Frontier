@@ -7,6 +7,10 @@ use game_app::session::{LocalClientEnd, LocalServerRequest, Session};
 use game_logic::startup::LocalStartupInfo;
 use outpost_frontier::local_server::{RealClock, start_local_server, startup_seed};
 
+/// The program's icon: `ICON103_1.ico`, the original's resource 103
+/// (`CppSource/OutpostFrontier/resources/`), copied here.
+const ICON: &[u8] = include_bytes!("../resources/OutpostFrontier.ico");
+
 /// `StartServer` in single player: `game-logic`'s in-process server on the
 /// loopback (record 0009 point 3), on the oracle's clock in its mode.
 fn start(request: &LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -35,5 +39,5 @@ fn start(request: &LocalServerRequest) -> Option<(Box<dyn Session>, LocalClientE
 }
 
 fn main() -> std::io::Result<()> {
-    game_app::run(&mut start)
+    game_app::run(&mut start, ICON)
 }

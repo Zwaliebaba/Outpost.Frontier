@@ -275,6 +275,28 @@ mod tests {
         assert!(sim.check_for_sync(Vector::new(15.0, 0.0, 0.0), Vector::new(25.0, 0.0, 0.0), q));
     }
 
+    /// A client's new object as the reference has it: the seed at time 0
+    /// projects nothing until a step runs, so an update that comes with the
+    /// create blends from the origin; one after a step starts at the seed.
+    #[test]
+    fn a_first_update_before_any_step_blends_from_the_origin() {
+        let q = Quaternion::IDENTITY;
+        let place = Vector::new(3000.0, 0.0, 1500.0);
+        let mut at_once = RemotePhysicsSimulation::default();
+        at_once.remote_update(place, q, 0.0);
+        let mut stepped = at_once.clone();
+        at_once.remote_update(place, q, 40.0);
+        at_once.doit(0.125);
+        assert_eq!(at_once.projected_position, Vector::new(1500.0, 0.0, 750.0));
+        at_once.doit(0.125);
+        assert_eq!(at_once.projected_position, place);
+        stepped.doit(0.125);
+        assert_eq!(stepped.projected_position, place);
+        stepped.remote_update(place, q, 40.0);
+        stepped.doit(0.125);
+        assert_eq!(stepped.projected_position, place);
+    }
+
     #[test]
     fn velocity_blends_inside_the_window() {
         let mut sim = RemotePhysicsSimulation::default();

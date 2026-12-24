@@ -706,10 +706,8 @@ fn an_npc_rides_the_he01_lane_from_ring_16_to_ring_20() {
                 );
                 assert_eq!(
                     packets,
-                    [format!(
-                        "2: STOPTRADELANE {npc_id} {} {}",
-                        ring_ids[0], ring_ids[4]
-                    )]
+                    // The message names no rings (PT274).
+                    [format!("2: STOPTRADELANE {npc_id} 0 0")]
                 );
                 assert!(!cx.world.is_using_tradelane(npc));
                 assert_eq!(cx.world.tradelane_speed(npc), 0.0);
@@ -1030,10 +1028,7 @@ fn the_instant_lane_ends_with_the_servers_event() {
                     format!("TradelaneRelease {npc_id} {r19_id} {}", he01()),
                 ]
             );
-            assert_eq!(
-                packets,
-                [format!("2: STOPTRADELANE {npc_id} {r19_id} {r20_id}")]
-            );
+            assert_eq!(packets, [format!("2: STOPTRADELANE {npc_id} 0 0")]);
             let m = cx.world.behavior_manager(npc).unwrap();
             assert_eq!(m.state.behavior, ids::INSTANT_TRADE_LANE);
             let itl = m
