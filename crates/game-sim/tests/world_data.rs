@@ -4145,3 +4145,47 @@ fn a_missions_platform_can_be_destroyed_on_a_server() {
     assert_eq!(survives(false, false), Some(true), "a server's own");
     assert_eq!(survives(false, true), Some(false), "a server's mission");
 }
+
+/// `CSolar::cache_physical_props`: the physical radius of a solar covers
+/// its free parts, a gate's doors above all. A station whose hull covers
+/// its parts has its core's. Outside single player the cores turn about
+/// the models' origins, and the radii are measured from there.
+#[test]
+fn a_gates_radius_covers_its_doors() {
+    use game_sim::object::world::SolarSpawn;
+    let system = create_id(b"he01");
+    let radii = |single_player, archetype: &[u8]| {
+        let mut world = support::world::world(WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        })?;
+        world.load_system(system);
+        let spawn = SolarSpawn {
+            archetype: create_id(archetype),
+            nickname: create_id(b"test_solar"),
+            position: Vector::new(15000.0, 3000.0, -25000.0),
+            ..SolarSpawn::default()
+        };
+        let h = world.spawn_solar(system, &spawn).expect("it spawns");
+        let body = world.get(h).unwrap().physical.body.unwrap();
+        let core = world.physics(system).unwrap().core(body).unwrap();
+        Some((core.upper_limit_radius, world.physical_radius_r(h).0))
+    };
+    let near = |got: Option<(f32, f32)>, core: f32, radius: f32| {
+        let got = got.expect("the data");
+        assert!(
+            (got.0 - core).abs() < 0.1 && (got.1 - radius).abs() < 0.1,
+            "{got:?}"
+        );
+    };
+    let gate = radii(true, b"jumpgate");
+    if gate.is_none() {
+        println!("outdir/ is missing: no gate");
+        return;
+    }
+    near(gate, 469.67, 627.34);
+    near(radii(false, b"jumpgate"), 511.85, 798.03);
+    near(radii(true, b"dyson_airlock"), 209.41, 225.42);
+    let (core, station) = radii(true, b"space_factory01").unwrap();
+    assert_eq!(station.to_bits(), core.to_bits());
+}

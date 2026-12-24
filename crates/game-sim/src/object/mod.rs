@@ -234,6 +234,10 @@ pub struct Physical {
     /// The free (`!fxd`) parts `BuildIVP_Real` made objects of their own
     /// (a solar's, held by golems; D122).
     pub free_parts: Vec<FreePart>,
+    /// How far the objects on a solar reach from its mass centre, for its
+    /// physical radius (`CSolar::cache_physical_props`); 0 for any other
+    /// object.
+    pub reach: f32,
 }
 
 /// A free part of a compound (`PhySys_BuildInstanceIVP_Real`): in the
@@ -249,6 +253,8 @@ pub struct FreePart {
     /// The part map of the part's object: its own part first, then the
     /// fixed parts below it.
     pub part_map: Vec<PartMapEntry>,
+    /// Its surface's mass centre in the part's space.
+    pub mass_center: [f32; 3],
 }
 
 /// The generation the body keys of free parts carry: no object handle has

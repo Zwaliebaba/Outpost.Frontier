@@ -516,6 +516,7 @@ impl World {
             let next_owner = if is_free {
                 let (orientation, position) = self.instance_frame(Some(i));
                 let geometry = World::part_geometry(Some(&parts), part_id).0;
+                let mass_center = geometry.mass_center;
                 let key = free_part_key(self.next_free_part);
                 self.next_free_part = self.next_free_part.wrapping_add(1);
                 let Some(world) = self.physics.world_mut(system) else {
@@ -536,6 +537,7 @@ impl World {
                     body,
                     key,
                     part_map: vec![entry],
+                    mass_center,
                 });
                 moved.push(i);
                 Some(free.len() - 1)
@@ -1689,6 +1691,7 @@ impl World {
         }
         self.set_collisions(h, true);
         self.init_animations(h);
+        self.cache_solar_reach(h);
         Ok(h)
     }
 
