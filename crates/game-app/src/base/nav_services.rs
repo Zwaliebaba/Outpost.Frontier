@@ -818,6 +818,27 @@ mod tests {
         });
     }
 
+    /// PT306: a tab a window opens (`NavBarOpenButton`) takes its slide's
+    /// first step in the same frame, as the reference's bar, which opens it
+    /// at the click and then updates.
+    #[test]
+    fn a_windows_open_takes_the_slides_first_step() {
+        let mut ui = ui();
+        let ship = button(&mut ui, b"Ship", 7, false);
+        let id = bar(&mut ui, vec![ship]);
+        ui.frame_time = 1.0 / 30.0;
+        ui.cursor_drawn = true;
+        let mut calls = Calls::default();
+        with_bar(&mut ui, id, |nav, ui| {
+            nav.open_button_due = Some(7);
+            nav.run_update_actions(ui, &room(), &mut calls);
+            assert!(nav.buttons[0].open && nav.mover.is_active());
+            let mut at = Vector::ZERO;
+            ui.property(nav.buttons[0].control, Property::GetOffset(&mut at));
+            assert_ne!([at.x, at.y, at.z], nav.buttons[0].position, "under way");
+        });
+    }
+
     #[test]
     fn an_open_asked_while_animating_waits_for_the_bar() {
         let mut ui = ui();

@@ -1293,6 +1293,7 @@ impl<C: Clock> ClientCore<'_, C> {
                             record.equipped = u8::from(item.equipped);
                         }
                     }
+                    crate::receiver::player_equipment::in_order(&mut records, &change.order);
                     link.send(ToServer::Client(
                         game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
                             records: crate::receiver::player_equipment::request_records(&records),
