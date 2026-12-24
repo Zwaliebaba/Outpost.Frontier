@@ -83,6 +83,8 @@ struct Save {
 /// and the client's ([`Hand::client`], after the frame).
 #[derive(Default)]
 struct Hand {
+    /// The last list of scenes written (`RT_COMMS`).
+    scenes: String,
     frame: u32,
     /// The mission's name and its active triggers at the last look.
     mission: String,
@@ -391,7 +393,11 @@ fn go(
         system,
         next: hand.frame,
     });
-    hand.stays = 0;
+    // A friend the player flies to waits there.
+    hand.stays = friends(cx, s)
+        .into_iter()
+        .find(|&id| place(cx, id).is_some_and(|p| p.0 == system && length(minus(p.1, to)) < 1.0))
+        .unwrap_or(0);
 }
 
 /// A long way in legs of 3 km, as fast as a ship cruises (300 m/s; twice
@@ -624,6 +630,10 @@ fn nagged(cx: &Cx<'_>, d: &nags::NagDist) -> Option<Vector> {
 /// The mission's nags: where a friend tells the player to go, soon if it
 /// does so in a fight too, and the places the player must not leave.
 struct Nagged {
+    /// The ships a trigger wants the player to stay near, with its range.
+    tied: Vec<(Vector, f32)>,
+    /// The gate or hole the player must not turn away from.
+    into: Option<u32>,
     go: Option<(u32, Vector, f32, bool)>,
     stay: Vec<(Vector, f32)>,
 }
@@ -632,6 +642,8 @@ fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
     let mut out = Nagged {
         go: None,
         stay: Vec::new(),
+        tied: Vec::new(),
+        into: None,
     };
     let Some((_, here, me)) = own_ship(cx) else {
         return out;
@@ -641,13 +653,31 @@ fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
             continue;
         };
         let Some(at) = nagged(cx, d) else { continue };
-        if d.leaving_area {
+        // `Act_NagDistLeaving` of an object and hardly a distance: into it.
+        if !d.leaving_area && !d.position_mode && d.distance < 100.0 {
+            out.into = Some(d.target);
+        } else if d.leaving_area {
             let friend = s.object.npc_objects.contains_key(&d.target) && !d.position_mode;
             if !friend {
                 out.stay.push((at, d.distance));
             }
         } else if length(minus(at, me)) > d.distance.max(1500.0) {
             out.go = Some((id, at, d.distance, d.nag_in_combat));
+        }
+    }
+    // The same by triggers: the player too far from a ship.
+    let own = own_ship(cx).map_or(0, |o| o.0);
+    for id in &s.active_triggers {
+        let Some(Condition::DistShip(c)) = s.triggers.get(id).and_then(|t| t.condition.as_ref())
+        else {
+            continue;
+        };
+        let [a, b] = [&c.object_a, &c.object_b].map(|l| runtime::label_object_id(cx, s, l));
+        if c.inside || !s.object.npc_objects.contains_key(&b) || a != own {
+            continue;
+        }
+        if let Some((_, at)) = place(cx, b).filter(|p| p.0 == here) {
+            out.tied.push((at, c.distance_sq.sqrt()));
         }
     }
     out
@@ -661,7 +691,7 @@ fn marker(cx: &mut Cx<'_>, s: &MissionScript) -> Option<Step> {
         .objectives
         .iter()
         .find(|o| !o.hidden && o.index == 0)?;
-    let (system, at) = marked(s)?;
+    let (system, mut at) = marked(s)?;
     if system != here {
         let door = way(cx, here, &|_, at| (at == system).then_some(0))?;
         return Some(Step::Dock(door));
@@ -672,11 +702,15 @@ fn marker(cx: &mut Cx<'_>, s: &MissionScript) -> Option<Step> {
             .world
             .find(object)
             .and_then(|h| Some(cx.world.get(h)?.as_equipped()?.docking_point_base));
+        let hole = game_logic::api::system::enumerate_connections(cx, here, 0)
+            .is_ok_and(|links| links.iter().any(|c| c.object_id == object));
         let docks = base.is_some_and(|b| b & ID_MASK != 0)
             || rings(cx, object).is_some_and(|(a, b)| (a | b) & ID_MASK != 0);
-        if docks {
+        if hole || docks {
             return Some(Step::Dock(object));
         }
+        // The object itself: some of the data's places are other ones.
+        at = place(cx, object).map_or(at, |p| p.1);
     }
     (length(minus(at, me)) > 700.0).then_some(Step::Near(at, 400.0))
 }
@@ -712,11 +746,11 @@ fn class(step: &Step, here: bool, far: u32, first: bool) -> u32 {
         Step::Fight(..) if here && far > 100 => 4,
         Step::Kill(_) | Step::Fight(..) if here => 2,
         Step::Kill(_) | Step::Fight(..) => 5,
+        // What the mission doesn't go on by can wait.
+        Step::Dock(_) | Step::Bring(..) | Step::Near(..) if !first => 5,
         // A long way is no step on the way.
         Step::Near(..) | Step::Bring(..) if far > 100 => 3,
         Step::Client(Goal::Launch) => 3,
-        // What the mission doesn't go on by can wait.
-        Step::Dock(_) | Step::Bring(..) if !first => 5,
         Step::Dock(_) if !here => 4,
         Step::Dock(_) => 3,
         Step::Client(Goal::Shoot(_)) | Step::Hurt(..) | Step::Away(..) => 5,
@@ -751,12 +785,14 @@ fn step_for(
             return (room & ID_MASK != 0).then_some((Step::Client(Goal::Room(room)), true));
         }
         if base != 0 {
-            // A scene that plays by itself here takes the player along.
+            // A scene that plays by itself here takes the player along; it
+            // counts as finished once it has begun.
             let scene = s.rtc_scripts.iter().any(|r| {
-                !r.finished
-                    && r.script
-                        .as_ref()
-                        .is_some_and(|e| e.autoplay && e.base_id == base)
+                r.script.as_ref().is_some_and(|e| {
+                    let along = e.relocate_location;
+                    let goes = along & ID_MASK != 0 && along != hand_room;
+                    e.autoplay && e.base_id == base && (!r.finished || goes)
+                })
             });
             return if scene { None } else { launch_step() };
         }
@@ -1072,6 +1108,43 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     if !gone.is_empty() {
         hand.say(format!("GONE {gone:?}"));
     }
+    if std::env::var_os("RT_COMMS").is_some() {
+        let base = cx.logic.players.get(1).map_or(0, |p| p.current_base);
+        let scenes: Vec<String> = s
+            .rtc_scripts
+            .iter()
+            .map(|r| {
+                let at = r
+                    .script
+                    .as_ref()
+                    .map(|e| (e.autoplay, e.base_id, e.location));
+                format!("{} finished {} {at:?}", text(&r.path), r.finished)
+            })
+            .collect();
+        let scenes = format!("base {base:#x} room {:#x} {scenes:?}", hand.room);
+        let nags: Vec<String> = s
+            .nags
+            .values()
+            .filter_map(|n| match &n.kind {
+                nags::NagKind::Dist(d) => Some(format!(
+                    "{} {:#x} at {:.0} {} leaving {} done {} system {:#x}",
+                    d.fail_mad_lib,
+                    d.target,
+                    d.distance,
+                    d.position_mode,
+                    d.leaving_area,
+                    n.done,
+                    n.system
+                )),
+                _ => None,
+            })
+            .collect();
+        let scenes = format!("{scenes} {nags:?}");
+        if scenes != hand.scenes {
+            hand.say(format!("SCENES {scenes}"));
+            hand.scenes = scenes;
+        }
+    }
     let own = own_ship(cx).map(|o| o.0);
     if own != hand.own {
         hand.say(format!("SHIP {own:x?}"));
@@ -1207,6 +1280,17 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             | Step::Dock(id) => place(cx, *id).map(|p| p.1),
             Step::Client(_) => None,
         };
+        // From where it is, when the fight has gone too far from a friend.
+        let away = |at: Vector| {
+            nagged
+                .tied
+                .iter()
+                .any(|(f, r)| length(minus(at, *f)) > r * 0.8)
+        };
+        let step = match step {
+            Step::Fight(id, _) if to.is_some_and(away) => Step::Kill(id),
+            step => step,
+        };
         // Not out of the place a friend holds the player in.
         let flies = !matches!(step, Step::Dock(_) | Step::Lane(..));
         if flies
@@ -1258,9 +1342,10 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     }
     // Drifted off a place to stay at: back.
     let off = own_ship(cx).and_then(|(.., me)| {
-        let mut stay = nagged.stay.iter();
-        stay.find(|(at, r)| *r > 1000.0 && length(minus(me, *at)) > r * 0.6)
-            .copied()
+        let far =
+            |k: f32| move |(at, r): &&(Vector, f32)| *r > 1000.0 && length(minus(me, *at)) > r * k;
+        let stay = nagged.stay.iter().find(far(0.6));
+        stay.or_else(|| nagged.tied.iter().find(far(0.8))).copied()
     });
     let held = hand
         .after
@@ -1278,6 +1363,9 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     }
     if let Some((at, r)) = off {
         best = Some(((0, 0, 0, 0), NAG, Step::Near(at, r * 0.2)));
+    }
+    if let Some(door) = nagged.into {
+        best = Some(((1, 0, 0, 0), MARKER, Step::Dock(door)));
     }
     // Nothing to do for a trigger: the marker, as a player follows it.
     let far_off = best.as_ref().is_none_or(|b| b.0.0 >= 4);
@@ -1415,6 +1503,14 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
         run_lines(hand, cx, format!("clickat {name}\n"));
         return;
     }
+    // `RT_SKIP`: a player who has no patience with scenes.
+    if std::env::var_os("RT_SKIP").is_some()
+        && hand.frame % 60 == 0
+        && cx.core.events.borrow().gf_script.letterboxed
+    {
+        run_lines(hand, cx, "command USER_CANCEL\n".into());
+        return;
+    }
     // Out of the base, what was to do in it is done.
     if cx.core.location.current_base & ID_MASK == 0
         && matches!(
@@ -1440,6 +1536,8 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
                 .map_or_else(String::new, |n| text(n.name()));
             (control, b.room_switch, b.kind, text(&b.name))
         })
+        // A player clicks what is there to see: a scene hides the bar.
+        .filter(|b| shown(ui, &b.0))
         .collect();
     let mut lines = String::new();
     let mut busy = 60;
@@ -1915,7 +2013,7 @@ fn mission_02_is_played_to_its_end() {
 
 #[test]
 fn mission_03_is_played_to_its_end() {
-    ends_well(
+    ends_well_after(
         "Mission_03",
         10,
         1,
@@ -1923,6 +2021,8 @@ fn mission_03_is_played_to_its_end() {
             system: "he01",
             base: "he01_01_Base",
         },
+        // The patrol's scene to its end: the patrol jumps out (PT257).
+        &[("bse_ca_offer", "patrol_gone")],
     );
 }
 
@@ -2004,6 +2104,7 @@ fn mission_09_is_played_to_its_end() {
         },
         // Ozu fights in the nebula first, and leads from there.
         &[
+            ("first_generator_dies", "nebula_wing_dies"),
             ("last_generator_dies", "nebula_wing_dies"),
             ("ozu_sees_arch", "nebula_wing_dies"),
             ("a nag", "nebula_wing_dies"),
@@ -2024,15 +2125,17 @@ fn mission_10_is_played_to_its_end() {
     );
 }
 
+/// Mission 11 starts in the room that Mission 10's last scene brings the
+/// player to.
 #[test]
 fn mission_11_is_played_to_its_end() {
     ends_well(
-        "Mission_11",
-        34,
-        1,
+        "Mission_10",
+        31,
+        2,
         MissionStart::Base {
-            system: "he04",
-            base: "he04_06_Base",
+            system: "or06",
+            base: "or06_01_Base",
         },
     );
 }
