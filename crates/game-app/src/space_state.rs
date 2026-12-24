@@ -787,7 +787,9 @@ fn star_sys_asteroids<T>(
     }
 }
 
-/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]):
+/// The client's own walk of the common fields on a remote server, then
+/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]),
+/// which stand for one frame:
 /// the rocks of the cubes that filled get their client records, those of
 /// the cubes that went far lose theirs (`Slot15c(true)`, whose collisions
 /// go off at once and whose record `ClientObjDb_Reap` drops at the frame's
@@ -798,12 +800,14 @@ fn field_rocks<T>(
     link: &mut ClientLink<T>,
     world: &mut World,
     fields: &mut crate::environment::entry::EntryFields,
+    dt: f32,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
     if app.cameras.active_camera().is_none() {
         return;
     }
+    crate::environment::field_rocks::fill(world, app.system, app.asteroid_options, dt);
     let gone = crate::environment::field_rocks::update(
         &mut fields.fields,
         app.asteroid_options,
@@ -3795,7 +3799,7 @@ where
         star_sys_music(app, world, ship, &music, battle_noted, jumping, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
-        field_rocks(app, link, world, fields);
+        field_rocks(app, link, world, fields, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }

@@ -1096,3 +1096,200 @@ fn the_scanner_finds_the_stations_of_a_remote_clients_world() {
     game_app::star_system::leave_own_system(&mut world, system);
     assert!(near(&world).is_none());
 }
+
+/// PT242: a remote client fills the asteroid fields of its own world, about
+/// every ship it knows, and has the server's rocks: the same ids at the same
+/// places, from the cubes' ids alone. It arms no mine, which is the
+/// server's part, and leaves nothing behind with the system.
+#[test]
+fn a_remote_clients_rocks_are_the_servers() {
+    use game_app::environment::dynamic_asteroids::AsteroidOptions;
+    use game_app::environment::field_rocks::fill;
+    use game_sim::object::KindData;
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+    use std::collections::BTreeMap;
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let data = Arc::new(data);
+    let world = |server_physics: bool| {
+        let wc = WorldConfig {
+            single_player: false,
+            server_physics,
+            ..WorldConfig::default()
+        };
+        World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")))
+    };
+    let spawn = |world: &mut World, system: u32, id: u32, at: Vector| {
+        let mut spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            at,
+            Matrix::IDENTITY,
+        );
+        spawn.id = Some(id);
+        world.spawn_ship(system, &spawn).expect("the ship")
+    };
+    // Every rock of the fields: its id, its place and turn, and whether it is
+    // an armed mine.
+    let rocks = |world: &World, system: u32| -> BTreeMap<u32, (Vector, Matrix, bool)> {
+        let fields = world.asteroid_fields(system).iter();
+        fields
+            .flat_map(|f| f.cubes.values())
+            .flat_map(|c| &c.objects)
+            .map(|&h| {
+                let o = world.get(h).expect("a rock");
+                assert_eq!(world.find_field_rock(o.simple.id), Some(h), "one of its id");
+                let armed = matches!(&o.data, KindData::Asteroid(a) if a.armed.is_some());
+                let e = &o.engine;
+                (o.simple.id, (e.position, e.orientation, armed))
+            })
+            .collect()
+    };
+    // Keswick's ice field, and the Newgate minefield, each with a second
+    // ship elsewhere in it.
+    let places: [(&[u8], [Vector; 2], bool); 2] = [
+        (
+            b"ve03",
+            [
+                Vector::new(53637.0, 0.0, -25391.0),
+                Vector::new(56637.0, 0.0, -25391.0),
+            ],
+            false,
+        ),
+        (
+            b"fr02",
+            [
+                Vector::new(10702.0, 0.0, 10973.0),
+                Vector::new(9000.0, 0.0, 9500.0),
+            ],
+            true,
+        ),
+    ];
+    for (name, at, mines) in places {
+        let system = create_id(name);
+        let mut server = world(true);
+        server.load_system(system);
+        assert!(server.load_asteroid_fields(system) > 0);
+        let mut client = world(false);
+        let mut fields = EntryFields::default();
+        let mut objects = ClientObjects::default();
+        let _ = game_app::star_system::enter_system(&mut client, &mut objects, &mut fields, system);
+        // The ore a shot small rock asks for (`MineAsteroid`) is the zone's,
+        // which the fields' load set.
+        let mut ore = 0;
+        for field in &fields.fields {
+            let on = |w: &World| {
+                let mut all = w.asteroid_fields(system).iter();
+                all.any(|f| f.field.zone == Some(field.zone))
+            };
+            assert!(on(&server) && on(&client), "zone {:#x}", field.zone);
+            let loot = client.zone_lootable(field.zone);
+            assert_eq!(loot, server.zone_lootable(field.zone));
+            ore += usize::from(loot.is_some());
+        }
+        println!("{ore} fields with ore of {}", fields.fields.len());
+        assert!(ore > 0 || mines, "a field with ore");
+        let rand = objects.rand.clone();
+        let mut few = 0;
+        for (i, &at) in at.iter().enumerate() {
+            let id = 0x4000_0000 + u32::try_from(i).unwrap();
+            spawn(&mut server, system, id, at);
+            spawn(&mut client, system, id, at);
+            server.step(system, 1.0 / 30.0);
+            client.update_client_asteroid_fields(system, 1.0 / 30.0);
+            let (theirs, ours) = (rocks(&server, system), rocks(&client, system));
+            println!(
+                "ship {i}: the server's {}, the client's {}",
+                theirs.len(),
+                ours.len()
+            );
+            assert!(ours.len() > few, "rocks about ship {i}");
+            few = ours.len();
+            // The server's load truncates the empty-cube frequency, so it
+            // fills cubes that are empty for the client (PT122).
+            for (id, (at, turn, armed)) in &ours {
+                let (there, turned, _) = theirs.get(id).expect("the server has it");
+                assert_eq!((at, turn), (there, turned), "{id:#x}");
+                assert!(!armed, "a mine the client armed: {id:#x}");
+            }
+            let armed = theirs.values().any(|r| r.2);
+            assert_eq!(armed, mines, "the server's mines");
+        }
+        let mut after = objects.rand.clone();
+        assert_eq!(after.rand(), rand.clone().rand(), "the walk draws nothing");
+        // The ships gone from the field, its cubes go far.
+        for h in client.objects_in(system) {
+            if let Some(o) = client.get_mut(h)
+                && o.as_ship().is_some()
+            {
+                o.engine.position = Vector::new(90_000.0, 90_000.0, 90_000.0);
+            }
+        }
+        for _ in 0..100 {
+            client.update_client_asteroid_fields(system, 1.0 / 30.0);
+            client.reap();
+        }
+        assert!(rocks(&client, system).is_empty(), "culled");
+        // With `ASTEROIDS` off nothing fills, and nothing goes.
+        spawn(&mut client, system, 0x4000_0002, at[0]);
+        let options = |asteroids| AsteroidOptions {
+            asteroids,
+            ..AsteroidOptions::default()
+        };
+        fill(&mut client, system, options(false), 1.0 / 30.0);
+        assert!(rocks(&client, system).is_empty(), "the option is off");
+        fill(&mut client, system, options(true), 1.0 / 30.0);
+        let again = rocks(&client, system).len();
+        assert!(again > 0, "again");
+        client.destroy(client.find(0x4000_0002).expect("the ship"), 0);
+        for _ in 0..100 {
+            fill(&mut client, system, options(false), 1.0 / 30.0);
+        }
+        assert_eq!(rocks(&client, system).len(), again, "they stay");
+        // The client's records of them. While `[OBJECTS]` is off nobody reads
+        // the cubes' events: the rocks go, and their records with the next
+        // reading.
+        let records = |objects: &ClientObjects| {
+            let rocks = objects.bucket(game_app::objects::ClientObjectKind::Asteroid);
+            rocks.count()
+        };
+        let off = AsteroidOptions {
+            objects: false,
+            ..AsteroidOptions::default()
+        };
+        let read = |options, client: &World, fields: &mut EntryFields, o: &mut ClientObjects| {
+            game_app::environment::field_rocks::update(
+                &mut fields.fields,
+                options,
+                system,
+                client,
+                o,
+            )
+            .len()
+        };
+        spawn(&mut client, system, 0x4000_0003, at[1]);
+        fill(&mut client, system, options(true), 1.0 / 30.0);
+        assert_eq!(read(options(true), &client, &mut fields, &mut objects), 0);
+        let count = records(&objects);
+        assert!(count > 0, "the new cubes' records");
+        client.destroy(client.find(0x4000_0003).expect("the ship"), 0);
+        for _ in 0..100 {
+            fill(&mut client, system, off, 1.0 / 30.0);
+            assert_eq!(read(off, &client, &mut fields, &mut objects), 0);
+            client.reap();
+        }
+        assert!(rocks(&client, system).is_empty());
+        let ended = read(options(true), &client, &mut fields, &mut objects);
+        assert_eq!(ended, count, "every record ends");
+        assert_eq!(read(options(true), &client, &mut fields, &mut objects), 0);
+        game_app::star_system::leave_own_system(&mut client, system);
+        assert_eq!(client.census(), (0, 0));
+        assert!(client.physics(system).is_none());
+    }
+}
