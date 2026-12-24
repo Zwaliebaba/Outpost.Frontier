@@ -1060,6 +1060,50 @@ fn a_scanner_in_a_zone_loses_its_interference_only() {
     }
 }
 
+/// PT280: an engine switched off ends its cruise and loses the charge
+/// (`CEEngine::Activate(false)` calls `EngageCruise(false, false)`).
+#[test]
+fn an_engine_switched_off_loses_its_cruise() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no cruise");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let engine = |w: &game_sim::object::World| {
+        w.get(ship)
+            .and_then(|o| o.as_equipped())
+            .and_then(|eq| eq.equipment.first(types::ENGINE))
+            .and_then(|e| match &e.kind {
+                EquipKind::Engine(s) => Some((e.id, s.cruise_active, s.cruise_charge_elapsed)),
+                _ => None,
+            })
+            .expect("an engine")
+    };
+    let cruise = Command::EngageCruise {
+        engage: true,
+        instant: false,
+    };
+    let run = |w: &mut game_sim::object::World, ticks: u32| {
+        for _ in 0..ticks {
+            w.step(system, 1.0 / 30.0);
+        }
+    };
+    let id = engine(&world).0;
+    world.command(ship, cruise.clone());
+    run(&mut world, 60);
+    let charge = engine(&world).2;
+    assert!(charge > 0.0, "it charges");
+    world.command(ship, Command::ActivateEquip(id, false));
+    assert_eq!(engine(&world), (id, false, 0.0));
+    world.command(ship, Command::ActivateEquip(id, true));
+    world.command(ship, cruise);
+    run(&mut world, 1);
+    let (_, active, again) = engine(&world);
+    assert!(active && again < charge / 10.0, "{again} after {charge}");
+}
+
 #[test]
 fn a_gate_opens_and_closes_and_a_bay_cycles() {
     use game_sim::object::KindData;
