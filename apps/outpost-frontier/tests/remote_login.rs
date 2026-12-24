@@ -44,6 +44,7 @@ use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
 use game_logic::admin::{self, Command, HostControl};
+use game_logic::api::space_obj;
 use game_logic::content::Instance;
 use game_logic::content::random_mission::runtime::MachineKind;
 use game_logic::host::ServerHost;
@@ -3900,6 +3901,14 @@ fn a_kill_changes_the_players_standing() {
             (nearest, world.vibe_store().0.affiliation(vibe, false).1)
         };
         let start = standing(game);
+        // The target's friends shoot back meanwhile, which is not looked at
+        // here (`a_faction_turns_on_the_player_and_shoots` does).
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let safe = space_obj::set_invincible(&mut logic.cx(), own, true, false, 0.0);
+            safe.expect("the player's ship");
+        }
         let alive = |g: &Game<'_, '_>| {
             let remote = g.remote.borrow();
             let logic = remote.as_ref().unwrap().logic.as_ref();

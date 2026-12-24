@@ -162,9 +162,12 @@ impl BaseWalkPanel {
             } else {
                 (-100_001, "Walk mode: OFF")
             };
-            if let Some(b) = ui.widget_mut::<ButtonWidget>(button) {
-                b.button.caption_tooltip = Some((ids, caption.encode_utf16().collect()));
-            }
+            // The toggle's own click changes it too.
+            ui.write(button, move |w, _| {
+                if let Some(b) = w.as_any_mut().downcast_mut::<ButtonWidget>() {
+                    b.button.caption_tooltip = Some((ids, caption.encode_utf16().collect()));
+                }
+            });
         }
     }
 }
@@ -398,23 +401,21 @@ mod tests {
                 .map(|(ids, caption)| (ids, String::from_utf16_lossy(&caption)))
         };
         assert_eq!(tip(&ui), Some((-100_001, "Walk mode: OFF".to_owned())));
+        // The toggle's own click, during which the panel changes it.
         let click = |ui: &mut Ui| {
-            ui.property(
-                panel,
-                Property::FromChild {
-                    msg: 0x26,
-                    from: button,
-                    value: 0,
-                },
-            )
+            ui.with_widget(button, (), |w, ui| {
+                let b = w.as_any_mut().downcast_mut::<ButtonWidget>().unwrap();
+                b.button.activate(ui, button);
+            });
         };
-        assert_eq!(click(&mut ui), 1);
+        click(&mut ui);
         assert!(walk.borrow().enabled);
         assert!(selected(&ui));
         assert_eq!(tip(&ui), Some((-100_002, "Walk mode: ON".to_owned())));
-        assert_eq!(click(&mut ui), 1);
+        click(&mut ui);
         assert!(!walk.borrow().enabled);
         assert!(!selected(&ui));
+        assert_eq!(tip(&ui), Some((-100_001, "Walk mode: OFF".to_owned())));
         tick(&mut ui, &walk, 0.0);
         assert_eq!(ui.find_by_name(NAME), Some(panel), "made once");
         leave(&mut ui);

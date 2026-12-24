@@ -997,3 +997,33 @@ fn a_busy_control_can_be_hidden() {
     });
     assert_eq!(flags(&ui), VISIBLE);
 }
+
+/// What a window writes on a control whose own method runs arrives as that
+/// method returns, in order (PT312); a deleted control takes nothing.
+#[test]
+fn a_busy_control_takes_its_writes_as_it_returns() {
+    let mut ui = ui();
+    let id = make(&mut ui, Box::new(PlainControl::default()), None);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let write = |ui: &mut Ui, n: i32| {
+        let seen = std::rc::Rc::clone(&seen);
+        ui.write(id, move |w, _| {
+            assert!(w.as_any_mut().is::<PlainControl>());
+            seen.borrow_mut().push(n);
+        });
+    };
+    write(&mut ui, 1);
+    assert_eq!(*seen.borrow(), [1], "at once");
+    ui.with_widget(id, (), |_, ui| {
+        write(ui, 2);
+        write(ui, 3);
+        assert_eq!(seen.borrow().len(), 1);
+    });
+    assert_eq!(*seen.borrow(), [1, 2, 3]);
+    ui.with_widget(id, (), |_, ui| {
+        write(ui, 4);
+        ui.delete_tree(id);
+    });
+    write(&mut ui, 5);
+    assert_eq!(seen.borrow().len(), 3);
+}

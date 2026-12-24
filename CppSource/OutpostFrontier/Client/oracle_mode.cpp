@@ -306,6 +306,10 @@ namespace
         unsigned PsiUntil;
         unsigned PsiN;
         unsigned PsiNFrame;
+        // Oracle instrumentation (D87, solidtrace): the first and last frame whose solid and
+        // contact records are written (0 for none).
+        unsigned SolidFrom;
+        unsigned SolidUntil;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -330,6 +334,12 @@ namespace
     // The psitrace command's OnSimUnitPsi (defined with the other per-frame records).
     void __cdecl OracleSimUnitPsi(IVP_Environment* Environment, IVP_Simulation_Unit* Unit,
                                   int Phase, bool bMovementCheck);
+
+    // The solidtrace command's OnSolid and OnContact (defined with them).
+    void __cdecl OracleSolid(FOracleSimSolid const& Solid);
+    void __cdecl OracleContact(CObject const* ObjectA, CObject const* ObjectB, unsigned int PartIdA,
+                               unsigned int PartIdB, Vector const& Point, Vector const& Normal,
+                               Vector const& RelativeVelocity);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1664,6 +1674,21 @@ namespace
             GOracleSimHooks.OnSimUnitPsi = OracleSimUnitPsi;
             return true;
         }
+        // Oracle instrumentation (D87, solidtrace): the next frames' phantom states and contacts.
+        if (Command == "solidtrace")
+        {
+            unsigned Frames = 0;
+            if (!ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: solidtrace <frames>";
+                return false;
+            }
+            G.SolidFrom = G.Frame + 1;
+            G.SolidUntil = G.Frame + Frames;
+            GOracleSimHooks.OnSolid = OracleSolid;
+            GOracleSimHooks.OnContact = OracleContact;
+            return true;
+        }
         // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
         if (Command == "debrisview")
         {
@@ -2638,6 +2663,65 @@ namespace
         J.FloatArray("now", EnvIn.Time, 2);
         J.FloatArray("pos", CoreIn.Pos, 3);
         J.Int("class", GPsiObjects.empty() ? -1 : static_cast<int>(GPsiObjects[0]->ObjectClass));
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    // Oracle instrumentation (D87, solidtrace): one object of a solid or contact record, its
+    // fields named with Prefix: its class (ObjectClass; an id is one of a CSimple only), its id
+    // and its archetype's nickname id, 0 without them.
+    void SolidObject(FOracleJson& J, char const* Prefix, CObject const* Obj)
+    {
+        std::string const P = Prefix;
+        int const Class = Obj != nullptr ? static_cast<int>(Obj->ObjectClass) : -1;
+        bool const bSimple = Obj != nullptr && (Class & CObject::ClassSimple) == CObject::ClassSimple;
+        J.Int((P + "class").c_str(), Class);
+        J.Uint((P + "id").c_str(), bSimple ? static_cast<CSimple const*>(Obj)->Id : 0u);
+        J.Uint((P + "arch").c_str(),
+               Obj != nullptr && Obj->Archetype != nullptr ? Obj->Archetype->get_id() : 0u);
+    }
+
+    // Oracle instrumentation (D87, solidtrace): PhyCollisionStateManager's OnSolid, one "solid"
+    // record into ai.jsonl as it happens.
+    void __cdecl OracleSolid(FOracleSimSolid const& Solid)
+    {
+        if (G.SolidUntil == 0 || G.Frame < G.SolidFrom || G.Frame > G.SolidUntil)
+            return;
+        static char const* const kWhat[] = {"enable", "disable", "wait", "convert", "enter", "leave"};
+        FOracleJson J;
+        Head(J, "solid");
+        J.Str("what", kWhat[Solid.What]);
+        SolidObject(J, "", Solid.Object);
+        J.Int("count", Solid.Count);
+        J.Bool("phantom", Solid.bPhantom);
+        J.Bool("phantom_physics", Solid.bPhantomPhysics);
+        J.Int("convex", Solid.Convex);
+        if (Solid.What == OracleSimSolidEnter || Solid.What == OracleSimSolidLeave)
+        {
+            SolidObject(J, "o", Solid.Other);
+            J.Int("oconvex", Solid.OtherConvex);
+            J.Int("recursive", Solid.Recursive);
+        }
+        J.FloatArray("pos", &Solid.Object->get_position().x, 3);
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    // Oracle instrumentation (D87, solidtrace): PhysicalSystem::event_pre_collision's OnContact,
+    // one "contact" record into ai.jsonl per contact it reports to the game.
+    void __cdecl OracleContact(CObject const* ObjectA, CObject const* ObjectB, unsigned int PartIdA,
+                               unsigned int PartIdB, Vector const& Point, Vector const& Normal,
+                               Vector const& RelativeVelocity)
+    {
+        if (G.SolidUntil == 0 || G.Frame < G.SolidFrom || G.Frame > G.SolidUntil)
+            return;
+        FOracleJson J;
+        Head(J, "contact");
+        SolidObject(J, "a", ObjectA);
+        J.Uint("apart", PartIdA);
+        SolidObject(J, "b", ObjectB);
+        J.Uint("bpart", PartIdB);
+        J.FloatArray("point", &Point.x, 3);
+        J.FloatArray("normal", &Normal.x, 3);
+        J.FloatArray("vel", &RelativeVelocity.x, 3);
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 

@@ -24,9 +24,19 @@ click LoadCharacter
 # there (D1421). With 13 a ship lands early; with 1 none lands in these frames.
 srand 13
 waitscreen client 2 900
+# D87: which bodies are solid at once, and every contact, of the next 500 frames (solid and
+# contact records); a command takes no frame.
+solidtrace 500
 wait 109
 dump space
 
+# D87: ships 28 and 29 touch at f380, the run's first contact between ships, with everything
+# before it equal: both ships at each frame, and the physics steps about it.
+waitframe 370
+shipview 28 20
+shipview 29 20
+waitframe 376
+psitrace 8
 waitframe 530
 command USER_REARVIEW_CAMERA_MODE down
 waitframe 559

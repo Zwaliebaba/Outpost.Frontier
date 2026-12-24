@@ -366,7 +366,7 @@ fn waypoint_archetype() -> u32 {
 }
 
 /// `begin_mad_lib(0x442)`: the waypoint's name.
-const NAME_IDS: u32 = 0x442;
+pub(super) const NAME_IDS: u32 = 0x442;
 
 /// The route state the waypoint reads and changes: the player's waypoints,
 /// the best path and its base resolver.

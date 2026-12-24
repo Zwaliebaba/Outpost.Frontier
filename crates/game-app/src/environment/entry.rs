@@ -68,6 +68,10 @@ pub struct EntryFields {
     /// take (`StarSysLoadIni`'s `snd` and `voice` preloads,
     /// [`crate::system_preloads`]).
     pub preloads: Vec<crate::star_system::Preload>,
+    /// The archetypes of the system file's `[Object]` sections, whose
+    /// material files load first (`PreloadSystemObjectArchetypes`,
+    /// [`crate::effect_refs`]).
+    pub solars: Vec<u32>,
     /// The oracle's run is on: the files read are kept in [`Self::read`].
     pub record: bool,
     /// The asteroid field and nebula files read since the last take, in
@@ -98,6 +102,7 @@ impl Default for EntryFields {
             texture_detail: 1.0,
             rings: Vec::new(),
             preloads: Vec::new(),
+            solars: Vec::new(),
             record: false,
             read: Vec::new(),
             dropped_meshes: Vec::new(),

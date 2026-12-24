@@ -435,6 +435,10 @@ impl World {
         if phantom {
             world.make_body_phantom(body);
         }
+        if kind == ObjectKind::DynamicAsteroid {
+            // The client moves its rocks itself and never updates them.
+            world.never_updated(body);
+        }
         world.set_client_class(body, kind.class());
         if fixed {
             // The construction template's fixed flag (+0x1c): the body
@@ -1843,11 +1847,13 @@ impl World {
         // `Beam::create`: `Root::create_instance`. A munition without a
         // model (`DA_archetype`) loads the shared `BEAM_ARCH` compound
         // (`Munition::load`), which has no parts, so its instance is a
-        // single node; one with a model has none here.
-        let instance = if self.strings.get(arch.root.da_archetype).is_empty() {
+        // single node; one with a model (six turrets' ammunition) has its
+        // model's, which the bolt's effect flies on (PT302).
+        let model = self.strings.get(arch.root.da_archetype).to_vec();
+        let instance = if model.is_empty() {
             self.scene.create_instance(self.beam_arch)
         } else {
-            None
+            self.create_scene_instance(&model)
         };
         let mut obj = Object {
             kind: ObjectKind::Beam,

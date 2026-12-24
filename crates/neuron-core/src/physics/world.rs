@@ -203,6 +203,20 @@ enum GolemKind {
     Remote(Box<RemotePhysicsController>),
 }
 
+/// How far a body whose collisions were switched on has come
+/// (`PhyCollisionStateManager`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// Nothing is inside it, or was when it was last asked.
+    Solid,
+    /// A phantom that no PSI has asked yet.
+    Phantom,
+    /// A phantom with another body inside, until a PSI finds it free.
+    Waiting,
+    /// A phantom until its collisions are switched on anew.
+    Held,
+}
+
 #[derive(Clone, Debug)]
 struct Body {
     core: Index,
@@ -220,6 +234,11 @@ struct Body {
     /// The body is an IVP phantom for good
     /// ([`PhysicsWorld::make_body_phantom`]).
     phantom: bool,
+    /// Whether it is solid since its collisions were switched on
+    /// ([`PhysicsWorld::set_collision_state`]).
+    entry: Entry,
+    /// Its object is never updated ([`PhysicsWorld::never_updated`]).
+    never_updated: bool,
     name: [u8; 8],
     detached_parts: std::collections::BTreeSet<u32>,
     single_contact: bool,
@@ -393,6 +412,37 @@ pub struct PhysicsWorld {
     /// The oracle's `psiunit` notes (PT10), while
     /// [`PhysicsWorld::set_psi_notes`] has them on.
     psi_notes: Option<Vec<PsiUnitNote>>,
+    /// The oracle's `solid` and `contact` notes (D87), while
+    /// [`PhysicsWorld::set_body_notes`] has them on.
+    body_notes: Option<Vec<BodyNote>>,
+}
+
+/// What the oracle's `solid` and `contact` records read (D87), in the order
+/// it happened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BodyNote {
+    /// A body's collision state changed: its object's key and its
+    /// position.
+    Collisions {
+        key: u64,
+        what: CollisionChange,
+        pos: Vector,
+    },
+    /// A contact between two bodies that the step reports.
+    Contact(super::CollisionEvent),
+}
+
+/// What happened to a body's collisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionChange {
+    /// Switched on ([`PhysicsWorld::set_collision_state`]).
+    On,
+    /// Switched off.
+    Off,
+    /// The first PSI after that found another body inside: no contacts yet.
+    Waits,
+    /// A later PSI found it free: contacts from now on.
+    Solid,
 }
 
 /// One simulation unit's PSI as the oracle's `psiunit` record reads it
@@ -479,6 +529,7 @@ impl PhysicsWorld {
             unit_core_trace: Vec::new(),
             psi: None,
             psi_notes: None,
+            body_notes: None,
         }
     }
 
@@ -495,6 +546,24 @@ impl PhysicsWorld {
     /// The `psiunit` notes since the last call, in the order the units ran.
     pub fn take_psi_notes(&mut self) -> Vec<PsiUnitNote> {
         self.psi_notes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Turns the oracle's `solid` and `contact` notes on (keeping those not
+    /// yet taken) or off.
+    pub fn set_body_notes(&mut self, on: bool) {
+        match (on, self.body_notes.is_some()) {
+            (true, false) => self.body_notes = Some(Vec::new()),
+            (false, _) => self.body_notes = None,
+            _ => {}
+        }
+    }
+
+    /// The `solid` and `contact` notes since the last call, in order.
+    pub fn take_body_notes(&mut self) -> Vec<BodyNote> {
+        self.body_notes
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -800,6 +869,8 @@ impl PhysicsWorld {
             collisions_enabled: parms.enable_collisions,
             contacts_stopped: false,
             phantom: false,
+            entry: Entry::Phantom,
+            never_updated: false,
             name: short_name(&parms.name),
             detached_parts: Default::default(),
             single_contact: false,
@@ -1036,13 +1107,49 @@ impl PhysicsWorld {
     /// the body has no contacts and the queries over all bodies, which walk
     /// the OV tree, do not find it ([`PhysicsWorld::in_queries`]). On also
     /// ends [`PhysicsWorld::stop_contacts`].
+    ///
+    /// Switched on, a body is a phantom until it is free
+    /// (`PhyCollisionStateManager::enable_collisions`: `convert_to_phantom`,
+    /// then `convert_phantom_to_object` at once without an intruder, else at
+    /// an update of its object that finds none): it gives no contacts
+    /// ([`PhysicsWorld::settle_entering`]). So is a body that is made with
+    /// its collisions on.
     pub fn set_collision_state(&mut self, h: BodyHandle, enable: bool) {
+        if self.body_notes.is_some()
+            && let Some(body) = self.body(h)
+            && body.collisions_enabled != enable
+        {
+            self.note_collisions(
+                h,
+                if enable {
+                    CollisionChange::On
+                } else {
+                    CollisionChange::Off
+                },
+            );
+        }
         if let Some(body) = self.bodies.get_mut(h.0) {
+            if enable && !body.collisions_enabled {
+                body.entry = Entry::Phantom;
+            }
             body.collisions_enabled = enable;
             if enable {
                 body.contacts_stopped = false;
             }
         }
+    }
+
+    /// A [`BodyNote::Collisions`] while the notes are taken.
+    fn note_collisions(&mut self, h: BodyHandle, what: CollisionChange) {
+        if self.body_notes.is_none() {
+            return;
+        }
+        let Some(key) = self.user_key(h) else {
+            return;
+        };
+        let pos = self.transform(h).map_or(Vector::ZERO, |(p, _)| p);
+        let note = BodyNote::Collisions { key, what, pos };
+        self.body_notes.iter_mut().for_each(|n| n.push(note));
     }
 
     /// The body gives no more contacts, but the queries still find it: the
@@ -1066,6 +1173,15 @@ impl PhysicsWorld {
         }
     }
 
+    /// The body's object is never updated, as a drifting rock's: made or
+    /// switched on inside another body it stays a phantom until its
+    /// collisions are switched off and on again.
+    pub fn never_updated(&mut self, h: BodyHandle) {
+        if let Some(body) = self.bodies.get_mut(h.0) {
+            body.never_updated = true;
+        }
+    }
+
     /// The collision state of `from`, for a body split off it.
     pub fn copy_collision_state(&mut self, from: BodyHandle, to: BodyHandle) {
         let state = self.body(from).map_or((false, false), |b| {
@@ -1073,6 +1189,7 @@ impl PhysicsWorld {
         });
         if let Some(body) = self.bodies.get_mut(to.0) {
             (body.collisions_enabled, body.contacts_stopped) = state;
+            body.entry = Entry::Phantom;
         }
     }
 
