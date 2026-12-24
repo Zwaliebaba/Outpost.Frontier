@@ -1343,6 +1343,68 @@ fn a_gate_opens_and_closes_and_a_bay_cycles() {
     assert_eq!(bay(&world), Some(BayState::Closed));
 }
 
+/// PT282: a lost wing ends the bay doors' animation for good
+/// (`CArchGroupManager::DestroyGroups`, `CShip::flush_animations`): the bay
+/// is open at once, without the doors' notice, and the shield stays up.
+#[test]
+fn a_ship_without_a_wing_opens_its_bay_at_once() {
+    use game_sim::equip::Fate;
+    use game_sim::object::anim::BayState;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no bay doors");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let whole = fighter(&mut world, system, at);
+    let torn = fighter(&mut world, system, Vector::new(at.x, at.y + 500.0, at.z));
+    let wing = world
+        .get(torn)
+        .and_then(|o| o.as_equipped())
+        .and_then(|eq| {
+            eq.arch_groups
+                .iter()
+                .find(|g| g.name.ends_with(b"fin_lod1"))
+        })
+        .map(|g| g.id)
+        .expect("a wing");
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: wing,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        }],
+        ..DamageList::default()
+    };
+    world.apply_damage_list(torn, &list);
+    world.take_events();
+    let state = |w: &World, h: ObjHandle| {
+        let o = w.get(h).unwrap();
+        let shield = o.as_equipped().unwrap().equipment.first(types::SHIELD);
+        (
+            o.as_ship().unwrap().bay_state,
+            shield.is_some_and(|e| e.active),
+        )
+    };
+    assert!(world.open_bay(whole) > 0.0);
+    assert_eq!(state(&world, whole), (BayState::Opening, false));
+    assert_eq!(world.open_bay(torn), 0.0);
+    assert_eq!(state(&world, torn), (BayState::Open, true));
+    let doors: Vec<_> = world
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            WorldEvent::BayDoor { ship, .. } => Some(ship),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(doors, [world.get(whole).unwrap().simple.id]);
+    world.close_bay(torn);
+    assert_eq!(state(&world, torn), (BayState::Closed, true));
+}
+
 #[test]
 fn hardpoint_summary_and_explosion_sphere() {
     use game_sim::object::bounds::HardpointSummary;

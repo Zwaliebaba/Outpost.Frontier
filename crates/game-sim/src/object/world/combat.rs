@@ -1910,8 +1910,9 @@ impl World {
 
     /// `CArchGroupManager::DestroyGroups(List)` (`common_carchgroup.cpp:
     /// 834-866`): each entry for a group with a fate kills that group with
-    /// it unless it is dead already, then every killed group destroys its
-    /// lower groups and itself. The separations, in order.
+    /// it unless it is dead already, then every killed group ends the
+    /// owner's animations (`flush_animations`), destroys its lower groups
+    /// and itself. The separations, in order.
     pub(crate) fn destroy_groups(
         &mut self,
         h: ObjHandle,
@@ -1945,6 +1946,7 @@ impl World {
                 .group(h, id)
                 .is_some_and(|g| g.state == GroupState::Killed);
             if killed {
+                self.flush_bay_animation(h);
                 self.destroy_lower_groups(h, id, &mut out);
                 out.extend(self.destroy_group_state(h, id));
             }
