@@ -999,6 +999,11 @@ namespace
         int const CursorX = static_cast<int>(X + 0.5);
         int const CursorY = static_cast<int>(Y + 0.5);
         SetClientSoftwareCursor(CursorX, CursorY);
+#ifdef OUTPOST_FRONTIER_WIDESCREEN_SUPPORT
+        // As the window's own mouse calls (MouseEventWidescreen, win3d.cpp): a shifted object
+        // tests the cursor through the shifted camera.
+        FWidescreenHudShiftScope const Scope(WidescreenHudShiftPixelsFor(Target), false);
+#endif
         if (!DoClick(Spec, Note))
             return false;
         char Text[96];
