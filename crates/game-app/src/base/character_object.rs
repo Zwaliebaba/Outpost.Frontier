@@ -719,7 +719,8 @@ pub fn restart_own_script(
 /// The rest of `Load`: no self-update; the idle script made the own one
 /// unless it already is (`SetOwnScript` with the description's spatial
 /// flag); then the own script run on by one full step and, when above 0,
-/// by a random fraction (`rand() / 32768`).
+/// by a random fraction (`rand() / 32768`); last the render mode, light
+/// group and layer the script's spawn gave the character taken back.
 pub fn start_own_script(
     character: &SharedCharacter,
     spatial: bool,
@@ -743,6 +744,12 @@ pub fn start_own_script(
         && let Some(sequence) = sequences.sequence_mut(id)
     {
         sequence.advance_current(random, cx.host);
+    }
+    {
+        let mut c = character.borrow_mut();
+        c.render_mode = 0;
+        c.light_group = 0;
+        c.layer = 0;
     }
     sequences.reap(cx.host);
 }

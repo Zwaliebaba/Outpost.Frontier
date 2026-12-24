@@ -639,13 +639,11 @@ pub fn remove_forced_target(cx: &mut Cx<'_>, ship: u32, target: u32) -> i32 {
     .unwrap_or(0)
 }
 
-/// `set_player_enemy_clamp(Ship, Min, Max)`: the target manager's bounds
-/// (D172); false without the ship or its manager.
+/// `set_player_enemy_clamp(Ship, Min, Max)`: how many ships may go for a
+/// player at once, for the target choice of every ship (D172, PT227); false
+/// without the ship or its manager.
 pub fn set_player_enemy_clamp(cx: &mut Cx<'_>, ship: u32, min: i32, max: i32) -> bool {
-    on_manager(cx, ship, |m, _, _| {
-        m.state.sys.targeting.set_player_enemy_clamp(min, max);
-    })
-    .is_some()
+    on_manager(cx, ship, |_, w, _| w.player_enemy_clamp = (min, max)).is_some()
 }
 
 /// The ship's live formation leader (`get_formation_leader`).

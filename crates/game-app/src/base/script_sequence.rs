@@ -1175,7 +1175,9 @@ impl GfScript {
 
     /// `ApplySpecialMarker`: a marker named `special/<segment>` moved to the
     /// room's setpoint of the script's character with that segment, in the
-    /// script frame; `special/p` also gives the player character its height.
+    /// script frame; `special/p` also gives the player character its height
+    /// (`SetFloat1C`), which the script's own floor height for the player
+    /// overrides only when that entity comes later.
     fn apply_special_marker(
         &self,
         name: &[u8],
@@ -1183,6 +1185,7 @@ impl GfScript {
         cx: &mut ScriptCx<'_>,
         room: Option<u32>,
         frame: &Frame,
+        bodies: &SharedBodies,
     ) {
         let (Some(segment), Some(room)) = (special_segment(name, b"special/"), room) else {
             return;
@@ -1217,7 +1220,7 @@ impl GfScript {
                 .rooms
                 .room_character(room, CharacterFind::Player, cx.reports)
         {
-            player.borrow_mut().height = local.pos[1];
+            bodies.set_height(&player, local.pos[1]);
         }
     }
 
@@ -1909,7 +1912,7 @@ impl GfScript {
             }
             let name = snap.name.unwrap_or_default();
             if snap.kind == entity::MARKER {
-                self.apply_special_marker(name, &mut c, sc.cx, sc.room, &sc.frame);
+                self.apply_special_marker(name, &mut c, sc.cx, sc.room, &sc.frame, sc.bodies);
             } else if snap.kind == entity::CAMERA {
                 self.apply_special_camera(name, snap.camera, &mut c, sc.cx, sc.room, &sc.frame);
             }
@@ -1976,7 +1979,10 @@ fn msvcrt_atoi(text: &[u8]) -> i32 {
 
 /// `FGfScriptManager::FindCreatedEntity(type, name)`: the first created
 /// object of that type and name among the findable sequences' running
-/// scripts.
+/// scripts. The reference also finds one the spawning script has made
+/// itself; the only findable script that refers to its own entity
+/// (`br_02_cityscape_ambi_day_01.thn`'s `Marker_SpinCloud_120`) never uses
+/// the reference.
 fn find_created(
     created: &SharedCreated,
     entity_type: i32,
@@ -3634,7 +3640,14 @@ mod tests {
                 light_archs: None,
                 lods: None,
             };
-            script.apply_special_marker(name, &mut controls, &mut cx, Some(1), &frame);
+            script.apply_special_marker(
+                name,
+                &mut controls,
+                &mut cx,
+                Some(1),
+                &frame,
+                &SharedBodies::default(),
+            );
             let ComponentKind::Marker { world } = marker.borrow().kind.clone() else {
                 unreachable!()
             };

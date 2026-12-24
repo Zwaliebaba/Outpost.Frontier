@@ -499,6 +499,22 @@ fn death_comm_to_player(key: GameobjKey, cx: &mut FuseCx<'_>) {
     }
 }
 
+/// The end of `FClientShipGameobj::Slot1c0`: the player's ship lets go of
+/// its target when that is a ship that speaks its last line (`dying`); the
+/// packet for the server (PT183).
+#[must_use]
+pub fn let_go_of_the_dying(
+    world: &mut World,
+    player: ObjHandle,
+    dying: &[ObjHandle],
+) -> Option<game_sim::protocol::common::SetTarget> {
+    let target = world.get(player)?.as_ship()?.target?;
+    if !dying.contains(&target) {
+        return None;
+    }
+    crate::player_target::set_target(world, player, None, game_sim::equip::SUBOBJ_ID_NONE)
+}
+
 /// A `SendServerBurnFuse` the receiver queued for the space frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FuseMessage {
@@ -513,6 +529,10 @@ pub struct FuseMessage {
 pub struct ClientFuses {
     /// Each object's fuses, in lighting order.
     pub lists: BTreeMap<GameobjKey, Vec<ClientFuse>>,
+    /// The ships whose `death_comm` was lit since the space frame last
+    /// looked: the player lets go of such a target
+    /// ([`let_go_of_the_dying`]).
+    pub dying: Vec<ObjHandle>,
 }
 
 impl ClientFuses {
@@ -523,6 +543,8 @@ impl ClientFuses {
         if info.lit != 0 {
             if self.ignite(db, message.key, info, cx) && info.fuse_id == create_id(b"death_comm") {
                 death_comm_to_player(message.key, cx);
+                let ship = cx.objects.get(message.key).and_then(|o| o.handle);
+                self.dying.extend(ship);
             }
         } else {
             self.unburn(message.key, info, cx);
@@ -719,28 +741,14 @@ fn trigger(
     }
 }
 
-/// `StartCameraParticlesAction::Trigger`'s work:
-/// `CliCreateEffectWorldOneShotOn` with the camera-particles factory at the
-/// object's frame, no sound or companion. With the `[EFFECTS]` and
-/// `PARTICLES` options and a named visual effect, the flash starts
-/// ([`crate::camera_particles`]).
+/// `StartCameraParticlesAction::Trigger`'s work: the camera-particles
+/// factory at the object's frame, with no companion
+/// ([`crate::camera_particles::world_one_shot`]).
 fn start_camera_particles(effect: u32, h: ObjHandle, cx: &mut FuseCx<'_>) {
-    if effect == 0 || !cx.options.effects || !cx.options.particles {
-        return;
-    }
-    let Some(arch) = cx.db.find(effect) else {
-        return;
-    };
-    let visual = arch
-        .vis_effect
-        .as_deref()
-        .and_then(|n| cx.db.vis_effect(n))
-        .is_some_and(|v| !v.nickname.is_empty());
-    if !visual {
-        return;
-    }
     let at = cx.world.get(h).map_or(Vector::ZERO, |o| o.engine.position);
-    cx.flashes.start(at, cx.camera);
+    crate::camera_particles::world_one_shot(
+        effect, at, cx.db, cx.options, cx.flashes, cx.camera, cx.fx,
+    );
 }
 
 /// An action's `UnTrigger` for one sub-object. The `start_*` actions

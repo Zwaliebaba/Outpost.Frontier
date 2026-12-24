@@ -671,6 +671,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_SpaceColor`: the last system file's `space_color` (0, 0, 0x40
     /// until one sets it), kept from one space entry to the next (D1436).
     pub space_color: [u8; 3],
+    /// `G_StarSphereBackground`'s layer names: the last `[Background]`
+    /// section's (none until one is read), kept in the same way (PT248).
+    pub star_layers: crate::star_system::Background,
     /// `SpaceApp::PlayerPreference` of the one controller the C++ keeps for
     /// the process: 0 the cockpit's camera, 1 the chase camera, the
     /// player's last choice.
@@ -931,6 +934,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 space_color: space_state::SPACE_COLOR,
+                star_layers: crate::star_system::Background::default(),
                 camera_preference: 1,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
@@ -2672,12 +2676,7 @@ impl RequestParts<'_> {
                       name: &[u8]| {
             if let Some(session) = session.as_deref_mut() {
                 app.hud_views = hud_views(Some(ui), app.closed_views);
-                app.switch_mode(session.world(), name, ship);
-                let installed = !app.cameras.installs.is_empty();
-                app.apply_camera_installs(session.world());
-                if installed {
-                    app.attach_camera(session.world(), ship);
-                }
+                app.switch_applied(session.world(), name, ship);
                 close_hud_views(app, ui);
             } else {
                 let _ = app.cameras.switch_mode(name);
@@ -6262,11 +6261,16 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
     {
         app.effects.walk.generic_effect_perf = crate::perf_options::generic_effect_perf(value);
     }
-    // `ApplySunEffect`: the quality the suns' effects draw at.
+    // `ApplySunEffect`: the quality the suns' effects draw at, and each
+    // sun's level of detail with it.
     if let Some(value) = perf.applied(b"SunEffect")
         && value >= 0.0
     {
-        app.effects.sun_inputs.quality = crate::sun_effect::sun_effect_quality(value);
+        let quality = crate::sun_effect::sun_effect_quality(value);
+        app.effects.sun_inputs.quality = quality;
+        for sun in app.effects.suns.values_mut() {
+            sun.apply_quality(quality);
+        }
     }
 }
 
@@ -7026,6 +7030,36 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
             write_field_files(&mut core.entry_fields, core.oracle.as_mut());
         }
+        if !space_state::finish_camera(app, link, session.world()) {
+            return;
+        }
+        // What the camera's switch changes at once in the C++, before the
+        // next frame's interface and input: the views it closes, the bars
+        // and the cursor, the HUD camera's and the turret's handlers, and
+        // the sound listener.
+        if let Some(ui) = interface.ui() {
+            close_hud_views(app, ui);
+        }
+        apply_camera_effects(
+            app,
+            &mut core.cinema,
+            &mut core.cursor_drawn,
+            interface.ui(),
+        );
+        core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
+        sync_hud_camera(
+            &mut self.hud_camera_active,
+            Some(&*app),
+            &mut core.keymap,
+            &core.events,
+        );
+        sync_turret_face(&mut self.turret_face_active, Some(&*app), &core.events);
+        core.sound_listener = listener_view(app);
+        // And the comm's question for a scene's camera (PT245).
+        core.script_camera = app.script_latch;
+        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
+        // log at once.
+        cx.apply_story_events();
     }
 
     /// The controller's effects, walked in the engine's draw phase
@@ -7082,6 +7116,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .core
             .keymap
             .register_group(b"IDR_SPACE", &mut LoadedKeyMap, &mut |_, _, _| {});
+        // `PreloadClientSoundArchesByCategory(1)` (`space_state.cpp:933`):
+        // the sounds space keeps loaded (PT203).
+        with_client_sounds(cx, &mut |s| s.preload_category(1));
         let ClientContext { interface, core } = &mut *cx;
         let Some(link) = core.link.as_mut() else {
             return false;
@@ -7091,10 +7128,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
-        // The planet rings' `FindPerfOptionByIds(0x658)`.
-        if let Some(applied) = perf.applied(b"high_detail_textures") {
-            core.entry_fields.texture_detail = applied;
-        }
+        core.entry_fields
+            .set_texture_detail(perf.applied(b"high_detail_textures"));
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry_wait = &mut core.entry_wait;
@@ -7188,6 +7223,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.space_color = cx.core.space_color;
         app.clear_color = cx.core.space_color;
         app.clear_next = cx.core.space_color;
+        app.scene.set_layer_names(&cx.core.star_layers);
         // The loaded effect types from the space state's first effect on.
         app.effects.types = crate::space_effects::walk_types(&app.weapon_data.effects.types);
         if let Some(link) = cx.core.link.as_mut() {
@@ -7264,7 +7300,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         | crate::space_camera::SpaceCameraMode::FirstPerson
                 )
             ) {
-                app.attach_camera(session.world(), self.hud_target);
+                app.attach_in_entry(session.world(), self.hud_target);
             }
             space_state::apply_launch_placement(link, session.world());
         }
@@ -7320,9 +7356,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             }
         }
-        // The scene's models go with the space state; `G_SpaceColor` stays.
+        // The scene's models go with the space state; `G_SpaceColor` and
+        // the star sphere's layer names stay.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
+            cx.core.star_layers = app.scene.layer_names();
             cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
@@ -7334,7 +7372,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(app) = self.app.as_mut() {
             app.cameras.install(None, false);
             if let Some(session) = cx.core.session.as_deref_mut() {
-                app.apply_camera_installs(session.world());
+                app.apply_camera_installs(session.world(), None);
             }
             apply_camera_effects(
                 app,
@@ -7343,6 +7381,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 cx.interface.ui(),
             );
         }
+        // The NeuroNet's screen flag, which a jump left halfway keeps up
+        // (`space_state.cpp:1248`).
+        cx.core.nn_screen_up = false;
+        cx.core.services.borrow_mut().nn_screen_up = false;
         let system = self.app.as_ref().map(|app| app.system);
         self.app = None;
         // `GateTunnelsClear`: the tunnels go with the space state.
@@ -7427,6 +7469,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.core.services.borrow_mut().player_ship = false;
         // `StopAllClientSounds` (line 1312): every sound stopped.
         stop_all_client_sounds(cx);
+        // `UnloadClientSoundArchesByCategory(1)` (line 1314).
+        with_client_sounds(cx, &mut |s| s.unload_category(1));
         nn_system_shutdown(cx);
     }
     /// `ShutdownSpaceState` (slot 9, `space_state.cpp:1323`), from the
@@ -7533,6 +7577,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
                 perf.applied(b"Asteroids"),
                 perf.applied(b"Nebula"),
+                perf.applied(b"high_detail_textures"),
             );
         }
         // In single player the client's asteroid fields are the ones the
@@ -7660,7 +7705,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(ui) = interface.ui() {
             close_hud_views(app, ui);
         }
-        // The jump's tunnel fades and the arrival caption.
+        // The jump's tunnel fades, the arrival caption, and the NeuroNet's
+        // screen flag, up while the player's ship jumps
+        // (`FClientShipGameobj::SetJumpState` 1 and 0; PT204).
         for step in std::mem::take(&mut app.jump_presentation) {
             match step {
                 crate::jump::JumpStep::FadeOut => core.cinema.fade.fade_out_coloured(
@@ -7672,6 +7719,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     crate::jump::TUNNEL_FADE_IN_TIME,
                     true,
                 ),
+                crate::jump::JumpStep::PlayerCamera | crate::jump::JumpStep::Ended { .. } => {
+                    let up = step == crate::jump::JumpStep::PlayerCamera;
+                    core.nn_screen_up = up;
+                    core.services.borrow_mut().nn_screen_up = up;
+                }
                 crate::jump::JumpStep::ArrivalCaption => {
                     let system = app.system;
                     let strid = player_system_strid(core.session.as_deref_mut(), system);
@@ -7793,12 +7845,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
         let watching = watched.is_some() && hud_camera;
         core.script_camera = app.script_latch;
-        core.sound_listener = app.cameras.active_camera().map(|c| {
-            let mut view = [0.0; 12];
-            view[..9].copy_from_slice(&c.camera.world.to_words());
-            view[9..].copy_from_slice(&c.camera.world_pos.to_words());
-            view
-        });
+        core.sound_listener = listener_view(app);
         // `HudElementListSetTarget`: a HUD camera's attach targets the HUD
         // at the watched object when it is a client ship; another camera
         // (the script camera) leaves the target as it was. The watchers
@@ -8002,11 +8049,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             // shared `rand` for the frame the camera draws, while the
             // camera's cut is still up (PT75).
             // The jump arm draws the tunnel and returns before them.
-            let in_tunnel = link
+            let tunnel = link
                 .receiver
                 .jumps
-                .player_in_tunnel(link.receiver.player.character_id)
-                .is_some();
+                .player_in_tunnel(link.receiver.player.character_id);
+            let in_tunnel = tunnel.is_some();
             // `SelectFieldControllers` as the draw begins (PT77).
             space_state::select_draw_fields(app, in_tunnel);
             #[cfg(feature = "volumetric-nebula")]
@@ -8030,13 +8077,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let fields = &mut core.entry_fields;
             // The clouds' cut draws from the shared `rand` after the
             // billboards', as `DrawCloudsPanels` follows `CliAsteroidTickFields`.
-            // The camera's cut as the draw begins (`update_scene` ends
-            // the draw pass, which lowers it).
             let mut rng = std::mem::take(&mut link.receiver.objects.rand);
             let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
             let paused = core.clock.skip_local_server_tick(!core.multiplayer);
             interface.with_scene(&mut |models| {
-                space_state::update_scene(app, link, world, models, options, lighting, now, dt);
+                space_state::update_scene(
+                    app, link, world, fields, models, options, lighting, now, dt,
+                );
                 // The fields' update runs with the frame's simulation.
                 if !paused {
                     space_state::update_bands(app, fields, now);
@@ -8073,6 +8120,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     }
                 }
             });
+            space_state::end_scene(app, tunnel);
             link.receiver.objects.rand = rng;
             // The port-only `playership` record of the space entry's
             // player ship creation.
@@ -8230,8 +8278,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let now = (core.now)();
             core.loading_screen.reset(interface.ui(), now);
         }
-        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
-        // log in the frame that posts it.
+        // The frame's messages open the log in the frame that posts them.
         cx.apply_story_events();
         next
     }
@@ -9198,6 +9245,18 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing::default()),
     )
+}
+
+/// The active space camera as the sound listener
+/// (`GetClientSoundListenerObject`): its orientation's nine floats, then its
+/// position.
+fn listener_view(app: &space_state::SpaceApp) -> Option<[f32; 12]> {
+    app.cameras.active_camera().map(|c| {
+        let mut view = [0.0; 12];
+        view[..9].copy_from_slice(&c.camera.world.to_words());
+        view[9..].copy_from_slice(&c.camera.world_pos.to_words());
+        view
+    })
 }
 
 /// The space camera's queued effects applied to the client's cinema and

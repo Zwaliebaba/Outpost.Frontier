@@ -221,7 +221,10 @@ impl World {
             }
         }
         self.always_update.retain(|x| *x != h);
-        // `CSimple::disconnect(OwnerSystem)`.
+        // `CEqObj::disconnect(OwnerSystem)`: the manager hears that there is
+        // no system, and the first scanner's list goes.
+        self.connect_behavior_manager(h, 0);
+        self.scanner_clear_cache(h);
         if let Some(obj) = self.objects.get_mut(h) {
             obj.physical.system = 0;
             if obj.simple.system == Some(system) {
@@ -283,7 +286,7 @@ impl World {
         obj.engine.position = position;
         obj.engine.orientation = orientation;
         obj.physical.system = system;
-        // `CSimple::connect(Sys)`.
+        // `CEqObj::connect(Sys)`; the manager below.
         obj.simple.system = Some(system);
         let kind = obj.kind;
         self.sync_instance(h);
@@ -306,7 +309,18 @@ impl World {
             .entry(TickList::of(kind))
             .or_default()
             .push(h);
+        self.connect_behavior_manager(h, system);
         true
+    }
+
+    /// `ConnectBehaviorManagerObjectDb` as far as the port has it
+    /// (`SetPathfindObjectDb`): the obstacle probe asks the physics of
+    /// `system`, 0 for none. The other parts of the manager ask the world
+    /// for the ship's system.
+    fn connect_behavior_manager(&mut self, h: ObjHandle, system: u32) {
+        if let Some(m) = self.behavior_managers.get_mut(&h) {
+            m.state.pathfind.avoidance.phys_system_id = system;
+        }
     }
 
     /// `StarSystem::unload`'s world part: every object in the system's

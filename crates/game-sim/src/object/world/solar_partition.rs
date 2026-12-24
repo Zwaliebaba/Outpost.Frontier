@@ -56,12 +56,20 @@ impl SolarPartition {
 impl World {
     /// `StarSystem::load`'s spatial partition: a BSP over every solar of
     /// the system's list, each `{solar, position, radius}` (`AddArray` in
-    /// list order). It replaces the system's earlier one.
+    /// list order). It replaces the system's earlier one. The world of a
+    /// multiplayer client builds it as `ClientObjDb_RebuildSpatial` does
+    /// (`client_objdb.cpp:1081`), of the solars with a type bit of
+    /// `0xfdff` (PT231).
     pub fn build_solar_partition(&mut self, system: u32) {
+        let remote = self.config.remote_client();
         let solars: Vec<ObjHandle> = self
             .objects_in(system)
             .into_iter()
-            .filter(|&h| self.get(h).is_some_and(|o| o.kind == ObjectKind::Solar))
+            .filter(|&h| {
+                self.get(h).is_some_and(|o| {
+                    o.kind == ObjectKind::Solar && (!remote || o.simple.type_bits & 0xfdff != 0)
+                })
+            })
             .collect();
         let entries: Vec<SpatialEntry> = solars
             .iter()

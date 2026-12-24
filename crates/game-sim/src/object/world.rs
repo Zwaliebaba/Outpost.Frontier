@@ -324,6 +324,12 @@ impl WorldConfig {
     pub fn in_client(&self) -> bool {
         self.single_player || !self.server_physics
     }
+
+    /// Whether the world is a multiplayer client's own.
+    #[must_use]
+    pub fn remote_client(&self) -> bool {
+        !self.single_player && !self.server_physics
+    }
 }
 
 impl Default for WorldConfig {
@@ -497,6 +503,10 @@ pub struct World {
     /// tick runs (`ServerHooks::content_answer`, asked before it).
     pub(crate) content_answer: Option<(ObjHandle, Option<crate::ai::content::FleeAnswer>)>,
     pub(crate) behavior_managers: BTreeMap<ObjHandle, crate::ai::manager::BehaviorManager<World>>,
+    /// `TargetManager::set_player_enemy_clamp`'s bounds, the fewest and the
+    /// most ships that go for a player at once, which every ship's target
+    /// choice reads; 2 and 2 until a mission sets them (D172).
+    pub player_enemy_clamp: (i32, i32),
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
@@ -691,6 +701,7 @@ impl World {
             behavior: None,
             content_answer: None,
             behavior_managers: BTreeMap::new(),
+            player_enemy_clamp: (2, 2),
             avoid_table_shuffled: false,
             deferred_outbox: None,
             solar_partitions: BTreeMap::new(),
@@ -1102,6 +1113,14 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
+    /// The requests `call` made of the server, oldest first, which its
+    /// caller answers for itself; those that waited before it stay.
+    pub fn requests_of(&mut self, call: impl FnOnce(&mut Self)) -> Vec<ServerRequest> {
+        let waiting = self.take_server_requests();
+        call(self);
+        std::mem::replace(&mut self.server_requests, waiting)
+    }
+
     /// The requests that the server serves as soon as a call of its own on
     /// a behaviour manager ends, outside a behaviour tick, as the C++
     /// wrappers run inside the call: the players' notices of the changes
@@ -1200,6 +1219,41 @@ impl World {
             .or_default()
             .push(h);
         h
+    }
+
+    /// The free part whose body has `key`, and the solar it belongs to
+    /// (D122); `None` for any other body.
+    #[must_use]
+    pub fn free_part(&self, key: u64) -> Option<(ObjHandle, &super::FreePart)> {
+        if key >> 32 != u64::from(super::FREE_PART_GENERATION) {
+            return None;
+        }
+        self.objects.iter().find_map(|(h, o)| {
+            let part = o.physical.free_parts.iter().find(|p| p.key == key)?;
+            Some((h, part))
+        })
+    }
+
+    /// `GetRoot(Object)` of a body's object: the solar of a free part, else
+    /// [`World::root_object`]. A key of no object answers a handle of none.
+    #[must_use]
+    pub fn root_of_key(&self, key: u64) -> ObjHandle {
+        self.free_part(key).map_or_else(
+            || self.root_object(ObjHandle::from_key(key)),
+            |(owner, _)| owner,
+        )
+    }
+
+    /// `CObject::part_to_inst` of a body's object, its own instance for a
+    /// part it does not map; `None` for a key of no object.
+    #[must_use]
+    pub fn instance_of_key(&self, key: u64, part_id: u32) -> Option<InstanceId> {
+        if let Some((_, part)) = self.free_part(key) {
+            let mapped = part.part_map.iter().find(|p| p.part_id == part_id);
+            return mapped.or(part.part_map.first()).and_then(|p| p.instance);
+        }
+        let o = self.objects.get(ObjHandle::from_key(key))?;
+        o.part_to_inst(part_id).or(o.engine.instance)
     }
 
     /// `GetRoot(Object)`: the object at the top of the instance tree `h`
@@ -1585,6 +1639,14 @@ impl World {
         };
         for owner in attached {
             self.remove_now(owner);
+        }
+        // `ClientObjDb_Unregister` takes a solar out of the client's set; on
+        // a server the solar's own destroy has done it.
+        if self.config.remote_client()
+            && let Some(o) = self.objects.get(h)
+            && o.kind == super::ObjectKind::Solar
+        {
+            self.remove_from_solar_partition(o.physical.system, h);
         }
         let Some(mut obj) = self.objects.remove(h) else {
             return;

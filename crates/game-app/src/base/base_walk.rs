@@ -331,7 +331,7 @@ pub fn draws_interface(ui: &mut Ui) -> bool {
 /// `BaseWalkLeaveBase`'s panel part: walk mode off with the panel deleted.
 pub fn leave(ui: &mut Ui) {
     if let Some(id) = ui.find_by_name(NAME) {
-        ui.destroy(id);
+        ui.delete_tree(id);
     }
 }
 
@@ -420,6 +420,7 @@ mod tests {
         leave(&mut ui);
         assert_eq!(ui.find_by_name(NAME), None);
         assert_eq!(ui.find_by_name(TOGGLE), None);
+        assert!(!ui.contains(panel) && !ui.contains(button), "deleted");
     }
 
     /// Without the toggle's montage tile the panel is not made.

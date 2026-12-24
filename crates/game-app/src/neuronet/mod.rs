@@ -154,8 +154,8 @@ impl main_button::PanelMaker for SharedPanelMaker {
 ///
 /// The client frees the KnowledgeMap and the InfocardMap, runs
 /// `StoryStarReset` and makes `NnMissionMessageDestroy` after this, since
-/// the maps, the story star and the window's pause are the client's. The
-/// trade window's `SetProperty(0xef02, 0, 0)` is P6.1's (D1149).
+/// the maps, the story star and the window's pause are the client's. An
+/// open trade window is closed after the bar (its 0xEF02, D1149).
 pub fn system_shutdown(
     ui: &mut Ui,
     main_button: &mut Option<NodeId>,

@@ -14,7 +14,7 @@
 //!   their client objects and effects.
 //! - `a_refused_shot_is_heard_and_a_shot_at_a_hostile_calls_for_battle_music`.
 //! - `a_disabled_launcher_sparks_until_it_works_again`.
-//! - `the_players_dropper_*` (PT238).
+//! - `the_players_dropper_*` (PT181).
 //!
 //! Without the data each prints a notice.
 
@@ -1137,11 +1137,12 @@ fn dropper_run(on: bool, missile: Missile, frames: u32) -> Option<DropperRun> {
                 single_player: true,
                 player_state: None,
             };
-            for shot in &requests.drops {
-                let message = weapons.dropped(&mut cx, shot);
-                sent.extend(message.map(|m| (frame, m)));
+            // As the space state fires them.
+            for id in requests.droppers {
+                let messages = weapons.fire_weapons(&mut cx, ship, &[id], None, 1);
+                sent.extend(messages.into_iter().map(|m| (frame, m)));
             }
-            space_frame::begin_physics(world, he01, PLAYER, 1.0 / 30.0);
+            space_frame::begin_step(world, he01, PLAYER, 1.0 / 30.0);
         }
         sent
     };
@@ -1178,7 +1179,7 @@ fn dropper_run(on: bool, missile: Missile, frames: u32) -> Option<DropperRun> {
     })
 }
 
-/// PT238: the player's counter-measure dropper as it is at a start, switched
+/// PT181: the player's counter-measure dropper as it is at a start, switched
 /// off, lets a missile come (`CEquip::IsFunctioning`; the C++ client's run
 /// sn1 of trial 51460082243: 87 frames with missiles at 300 m, no
 /// counter-measure).
@@ -1192,7 +1193,7 @@ fn the_players_dropper_switched_off_lets_a_missile_come() {
     assert_eq!(run.used, 0);
 }
 
-/// PT238 (`FCliCmDropperFx::notify`, event 0x19): switched on, it answers a
+/// PT181 (`FCliCmDropperFx::notify`, event 0x19): switched on, it answers a
 /// missile that comes for the player's ship by itself, in the ship's update:
 /// one round and one message for the server each refire delay.
 #[test]
@@ -1213,7 +1214,7 @@ fn the_players_dropper_switched_on_answers_a_missile_by_itself() {
     }
 }
 
-/// PT238: a missile for another ship, or the player's own, is no affair of
+/// PT181: a missile for another ship, or the player's own, is no affair of
 /// the dropper.
 #[test]
 fn the_players_dropper_minds_missiles_at_its_ship_only() {

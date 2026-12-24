@@ -419,6 +419,16 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FaceBehavior {
         self.steer = Vector::new(clamp(x), clamp(y), offset.z);
     }
 
+    /// (16): nothing (`common_facebehavior.h:320`).
+    fn set_afterburner(&mut self, _cx: &mut Cx<'_, W>, _on: bool) {}
+
+    /// (21): the watched object is let go of.
+    fn object_left(&mut self, _cx: &mut Cx<'_, W>, id: u32) {
+        if self.watcher_30 == Some(id) {
+            self.watcher_30 = None;
+        }
+    }
+
     fn target(&self) -> Option<u32> {
         self.watcher_30
     }

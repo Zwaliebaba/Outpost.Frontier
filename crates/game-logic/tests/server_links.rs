@@ -73,12 +73,21 @@ fn outdir() -> std::path::PathBuf {
 }
 
 fn setup(what: &str, sink: &Shared) -> Option<(World, Logic)> {
+    setup_with(what, sink, |_| {})
+}
+
+fn setup_with(
+    what: &str,
+    sink: &Shared,
+    edit: impl FnOnce(&mut GameData),
+) -> Option<(World, Logic)> {
     let Some(config) = DataConfig::read(&Host::new(outdir()), b"OutpostFrontier.ini") else {
         println!("outdir/ is missing: no {what}");
         return None;
     };
     let mut data = GameData::new();
     data.load(&Host::new(outdir().join("data")), &config, None);
+    edit(&mut data);
     let world = World::new(Arc::new(data), WorldConfig::default())
         .with_assets(Assets::new(outdir().join("data")));
     let logic = Logic::new(Box::new(sink.clone()), 2, true);
@@ -576,6 +585,46 @@ fn a_blast_damages_loot_and_munitions() {
             (ids[1], inflictor)
         ]
     );
+}
+
+/// What an exploding ship damages hears cause 4 (`EqObj::explode`),
+/// not a missile's 5, which the reputation takes for an attack. No ship,
+/// solar or container of the data has an explosion that damages, so the
+/// fighter gets a field mine's.
+#[test]
+fn a_ships_explosion_is_no_missiles() {
+    let sink = Shared::default();
+    let edit = |data: &mut GameData| {
+        let ship = data.archetypes.ships.get_mut(&create_id(b"he_fighter"));
+        ship.unwrap().eq_obj.root.explosion_arch = create_id(b"explosion_large_mine3");
+    };
+    let Some((mut world, mut logic)) = setup_with("ship explosion", &sink, edit) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let at = |x: f32| Vector::new(x, 3000.0, 0.0);
+    player_ship(&mut cx, at(15500.0));
+    let (dying, dying_id) = fighter(&mut cx, controller, at(15000.0));
+    let (_, near) = fighter(&mut cx, controller, at(15060.0));
+    // The player's view takes the ships in.
+    frames(&mut cx, 3);
+    let _ = sink.take();
+    assert!(game_logic::objects::destroy(&mut cx, dying, 1, 0));
+    let hits: Vec<(u32, u32, u32)> = sink
+        .take()
+        .into_iter()
+        .filter_map(|(_, m)| match m {
+            ServerMessage::DamageObject(d) => {
+                Some((d.object_id, d.damage.cause, d.damage.inflictor_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, [(near, 4, dying_id)]);
 }
 
 #[test]

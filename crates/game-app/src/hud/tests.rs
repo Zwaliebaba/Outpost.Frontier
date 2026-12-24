@@ -77,7 +77,7 @@ fn the_data_sections_hud_key_gives_the_file_under_the_data_path() {
 
 /// `HudElementListShutdown` over the master copy's `hud.ini`: every
 /// element's window and its children deleted (the receiver's low-detail
-/// comm button too), none left registered, the list emptied and the
+/// comm button and its caption too, PT160), none left registered, the list emptied and the
 /// windows' event registrations and input focus gone; the tree is as it
 /// was before the HUD's load.
 #[test]
@@ -108,6 +108,13 @@ fn the_shutdown_deletes_every_elements_windows() {
         .widget::<receiver::HudReceiver>(receiver)
         .and_then(|r| r.low_end_comm_button)
         .expect("the low-detail comm button");
+    let text = "Docking Ring".encode_utf16().collect();
+    let ops = vec![comm::CaptionOp::Create(Some(text))];
+    receiver::apply_caption(&mut ui, receiver, ops);
+    let caption = ui
+        .widget::<receiver::HudReceiver>(receiver)
+        .and_then(|r| r.caption)
+        .expect("the comm's caption");
     let events = std::cell::RefCell::new(crate::hud_events::HudEvents::default());
     for &w in &windows {
         events.borrow_mut().register(w, 0x55);
@@ -116,7 +123,7 @@ fn the_shutdown_deletes_every_elements_windows() {
     shutdown(&mut ui, &mut hud, &events);
     assert!(hud.items.is_empty());
     assert!(windows.iter().all(|&w| !ui.contains(w)));
-    assert!(!ui.contains(button));
+    assert!(!ui.contains(button) && !ui.contains(caption));
     assert_eq!((ui.live_count(), ui.registered().count()), before);
     assert!(events.borrow().handlers(0x55, 0).is_empty());
     assert_eq!(events.borrow().input_focus(), None);

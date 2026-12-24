@@ -8,13 +8,14 @@
 //! [`super::manager::ManagerState`] beside this. The tractor record at
 //! +0x1498 is [`TractorRecord`]. A wingman whose leader makes it tougher
 //! (`bLeaderMakesMeTougher`) gives its gun groups the leader's personality
-//! while the leader lives. Not ported: the repair manager
-//! (`RepairManager`), which borrows the same way.
+//! while the leader lives, and so its repair manager ([`super::repair`]).
 
 use super::fire_control::FireEnv;
 use super::gun_convergence::{FormationState, LeaderNotification};
 use super::gun_groups::GunGroups;
+use super::pathfind::PathfindManager;
 use super::personality::Personality;
+use super::repair::RepairManager;
 use super::target_manager::{CombatEvent, TargetEnv, TargetList, TargetManager};
 use super::timer_table::{TimerTable, slot};
 use super::world::{AiCommand, AiRand, AiWorld, SpatialQueries};
@@ -125,6 +126,8 @@ pub struct SystemManager {
     pub events: Vec<CombatEvent>,
     /// The tractor record (+0x1498).
     pub tractor: TractorRecord,
+    /// `Repair` (+0x14A8).
+    pub repair: RepairManager,
     /// +0x14 the gun groups took the formation leader's personality
     /// (`Unknown14`).
     pub borrowed: bool,
@@ -134,7 +137,7 @@ impl SystemManager {
     /// The combat parts of `InitSystemManager(ship)`, in the reference's
     /// order: the timer table, the gun groups (their `rand()` draws: each
     /// gun's timing, then the scan phase), then the countermeasure
-    /// droppers (switched on) and the tractor record.
+    /// droppers (switched on), the tractor record and the hold's count.
     pub fn init<W: AiWorld + AiRand + ?Sized>(
         &mut self,
         world: &mut W,
@@ -148,10 +151,12 @@ impl SystemManager {
         self.guns.init(world, ship, p);
         self.guns.cm.bind(world, ship);
         self.tractor.init(&*world, ship);
+        self.repair.count(&*world, ship);
     }
 
     /// `NotifySystemManagerPersonalityChanged`: the gun groups (with their
-    /// draws), the timer thresholds and the force-attack flag.
+    /// draws), the timer thresholds, the repair manager and the
+    /// force-attack flag.
     pub fn personality_changed<W: AiWorld + AiRand + ?Sized>(
         &mut self,
         world: &mut W,
@@ -160,6 +165,7 @@ impl SystemManager {
     ) {
         self.refresh_guns(world, ship, p);
         self.timers.refresh_from_personality(p);
+        self.refresh_repair(&*world, ship, p);
         self.formation.force_attack = p.job.force_attack_formation != 0;
     }
 
@@ -201,11 +207,22 @@ impl SystemManager {
         }
     }
 
+    /// `RefreshRepairManagerFromPersonality`, which borrows as the gun
+    /// groups do.
+    fn refresh_repair<W: AiWorld + ?Sized>(&mut self, world: &W, ship: W::Handle, p: &Personality) {
+        if let Some(leader) = self.leader_personality(world, ship, p) {
+            self.borrowed = true;
+            self.repair.refresh_from_personality(&leader.repair);
+        } else {
+            self.repair.refresh_from_personality(&p.repair);
+        }
+    }
+
     /// The end of `UpdateSystemManager`: an AI wingman that borrowed its
     /// leader's personality and has lost the leader (gone, or hidden)
     /// drops `leader_makes_me_tougher` and refreshes from its own: the gun
-    /// groups (with their draws), the timer thresholds, the force-attack
-    /// flag. Returns the changed personality.
+    /// groups (with their draws), the timer thresholds, the repair manager,
+    /// the force-attack flag. Returns the changed personality.
     pub fn release_borrowed<W: AiWorld + AiRand + ?Sized>(
         &mut self,
         world: &mut W,
@@ -229,6 +246,7 @@ impl SystemManager {
         own.formation.leader_makes_me_tougher = 0;
         self.refresh_guns(world, ship, &own);
         self.timers.refresh_from_personality(&own);
+        self.refresh_repair(&*world, ship, &own);
         self.formation.force_attack = own.job.force_attack_formation != 0;
         Some(own)
     }
@@ -250,17 +268,19 @@ impl SystemManager {
         self.guns.cm.update(world, ship, p, dt);
     }
 
-    /// `UpdateSystemManager` after the thrust manager: the timer table and
-    /// the formation block. Returns the notifications to queue for the
+    /// `UpdateSystemManager` after the thrust manager: the timer table, the
+    /// repair manager and the formation block. Returns the notifications to queue for the
     /// leader.
     pub fn update_after_thrust<W: AiWorld + ?Sized>(
         &mut self,
         world: &mut W,
         ship: W::Handle,
         p: &Personality,
+        is_player: bool,
         dt: f32,
     ) -> Vec<LeaderNotification> {
         self.timers.update(&*world, ship, p, dt);
+        self.repair.update(world, ship, is_player, dt);
         self.formation.update(&*world, ship, p, &self.timers, dt)
     }
 
@@ -290,6 +310,7 @@ impl SystemManager {
         p: &Personality,
         content_callback: bool,
         directive: [i32; 3],
+        pathfind: &mut PathfindManager,
     ) {
         let leader = self
             .formation
@@ -303,8 +324,12 @@ impl SystemManager {
             directive,
             leader,
         };
-        self.targeting
-            .update_attack_target_override(&mut env, &mut self.targets, &mut self.events);
+        self.targeting.update_attack_target_override(
+            &mut env,
+            &mut self.targets,
+            &mut self.events,
+            pathfind,
+        );
     }
 
     /// `Targeting.GetScanResponse(Type)` (`IBehaviorManager::

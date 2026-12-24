@@ -87,6 +87,8 @@ pub struct LauncherFx {
     pub turret_voice: Option<SourceKey>,
     /// The gun companion's `turret_sound` (+0x84) the voice plays.
     pub turret_sound: Option<u32>,
+    /// `EquipDestroying` has come.
+    pub destroyed: bool,
 }
 
 /// One client bolt (`FClientBeamGameobj` over the world's bullet).
@@ -310,66 +312,27 @@ fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherIn
     })
 }
 
-/// `TryFire`'s part in the world: `CELauncher::Fire` at the target, and
-/// `ConsumeFireResources` of a shot that went off. `None` for no launcher.
-fn fire_launcher(
-    world: &mut World,
-    h: ObjHandle,
-    id: SubObjId,
-    target: Vector,
-) -> Option<FireResult> {
-    let result = world.launcher_fire(h, id, target)?;
-    if result == FireResult::Ok {
-        world.launcher_consume_fire_resources(h, id);
-    }
-    Some(result)
-}
-
-/// `FireBarrelAim`'s target: the barrels' average position plus their
-/// average direction scaled to 1e10 over its length.
-fn barrel_aim(world: &World, h: ObjHandle, id: SubObjId) -> Vector {
-    let (pos, dir) = world
-        .launcher_barrel_average(h, id)
-        .unwrap_or((Vector::ZERO, Vector::ZERO));
-    let length = ((e(dir.y) * e(dir.y) + e(dir.z) * e(dir.z)) + e(dir.x) * e(dir.x)).sqrt();
-    let scale = 1.0e10 / length;
-    let d = Vector::new(
-        r(e(dir.x) * scale),
-        r(e(dir.y) * scale),
-        r(e(dir.z) * scale),
-    );
-    Vector::new(
-        r(e(pos.x) + e(d.x)),
-        r(e(pos.y) + e(d.y)),
-        r(e(pos.z) + e(d.z)),
-    )
-}
-
-/// A shot of the player's counter-measure dropper at a missile that came
-/// for its ship (`FCliCmDropperFx::notify`, event 0x19): fired in the
-/// ship's update, before the dropper's own; the client's part follows
-/// ([`WeaponsFx::dropped`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dropped {
-    pub host: ObjHandle,
-    pub dropper: SubObjId,
-    /// `FireBarrelAim`'s target.
-    pub aim: Vector,
-    pub result: FireResult,
-}
-
-impl Dropped {
-    /// `CliShipFireWeapons({id}, 1, null, me)` as far as the world goes.
-    pub fn fire(world: &mut World, host: ObjHandle, dropper: SubObjId) -> Option<Self> {
-        let aim = barrel_aim(world, host, dropper);
-        let result = fire_launcher(world, host, dropper, aim)?;
-        Some(Self {
-            host,
-            dropper,
-            aim,
-            result,
-        })
-    }
+/// The ship's voice line for a launcher that is lost.
+fn destroyed_line(world: &World, h: ObjHandle, id: SubObjId) -> Option<&'static [u8]> {
+    let equip = world.get(h)?.equipped.as_deref()?.equipment.by_id(id)?;
+    let gun = match &equip.kind {
+        EquipKind::MineDropper(_) => return Some(b"mine_dropper_destroyed"),
+        EquipKind::CmDropper(_) => return Some(b"countermeasure_dropper_destroyed"),
+        EquipKind::Gun(g) => g,
+        _ => return None,
+    };
+    let arch = world.data().archetypes.equipment.get(&equip.arch_id);
+    let turret = arch.is_some_and(|a| {
+        use game_sim::data::archetype::equipment::EquipmentKind;
+        matches!(&a.kind, EquipmentKind::Gun(g) if g.auto_turret)
+    });
+    Some(if turret {
+        b"turret_destroyed"
+    } else if gun.launcher.projectile.is_some_and(|p| p.seeker != 0) {
+        b"launcher_destroyed"
+    } else {
+        b"gun_destroyed"
+    })
 }
 
 /// The launcher's client state, made on its first use with its sounds
@@ -414,6 +377,7 @@ fn make_launcher_state<'s>(
         let mut state = LauncherFx {
             dry_fire_sound,
             one_shot_sound,
+            destroyed: info.as_ref().is_some_and(|i| i.destroyed),
             ..LauncherFx::default()
         };
         let turret = companion.and_then(|c| c.turret_sound).unwrap_or(0);
@@ -771,22 +735,9 @@ impl WeaponsFx {
         id: SubObjId,
         target: Vector,
     ) -> bool {
-        fire_launcher(cx.world, h, id, target)
-            .is_some_and(|result| self.after_fire(cx, h, id, target, result))
-    }
-
-    /// The rest of `TryFire` once the launcher answered
-    /// ([`fire_launcher`]): the dry-fire sound, or the muzzle flash, the
-    /// ammunition out of the player's list and an unguided gun's bolts;
-    /// whether it fired.
-    fn after_fire(
-        &mut self,
-        cx: &mut FireCx<'_>,
-        h: ObjHandle,
-        id: SubObjId,
-        target: Vector,
-        result: FireResult,
-    ) -> bool {
+        let Some(result) = cx.world.launcher_fire(h, id, target) else {
+            return false;
+        };
         if result == FireResult::NoAmmo {
             // The player's own launcher seen from the cockpit plays its
             // dry-fire sound (`PlayClientSoundArch`, no key, no handle).
@@ -810,6 +761,7 @@ impl WeaponsFx {
             return false;
         }
         self.play_muzzle(cx, h, id);
+        cx.world.launcher_consume_fire_resources(h, id);
         // The player's ship firing a munition that requires ammo takes the
         // per-fire rounds out of its list's first item of the munition
         // (`FindPlayerNonMissionEquipbaseline`, `RemovePlayerEquipbaseline`).
@@ -844,8 +796,10 @@ impl WeaponsFx {
     /// The launchers' states follow the equipment (`Slot170`'s equip-FX
     /// rebuild at an object's creation, and a wrapper's `Update` answering
     /// false once its equipment is gone): every launcher of a registered
-    /// ship or solar gets its state, and a state whose launcher is destroyed
-    /// or gone, or whose object is, is ended (`~FCliLauncherFx`: the fire voice stopped and
+    /// ship or solar gets its state, and a state whose launcher or object is
+    /// gone, or whose launcher's end was announced
+    /// ([`Self::destroyed_events`], after which the wrapper has no
+    /// equipment), is ended (`~FCliLauncherFx`: the fire voice stopped and
     /// released, the muzzle effect detached, killed and released, the
     /// sound archetypes released; the turret voice stopped and released,
     /// D1414).
@@ -873,9 +827,9 @@ impl WeaponsFx {
         }
         let gone: Vec<_> = self
             .launchers
-            .keys()
-            .filter(|k| launcher_info(world, k.0, k.1).is_none_or(|l| l.destroyed))
-            .copied()
+            .iter()
+            .filter(|(k, state)| state.destroyed || launcher_info(world, k.0, k.1).is_none())
+            .map(|(&k, _)| k)
             .collect();
         for key in gone {
             if let Some(state) = self.launchers.remove(&key) {
@@ -910,6 +864,36 @@ impl WeaponsFx {
                     fx.stop(voice);
                     fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
                 }
+            }
+        }
+    }
+
+    /// `EquipDestroying` of a launcher, once (PT182): the live player's line
+    /// (`FCliGunFx::notify`: an automatic turret, a launcher of seeking
+    /// munitions or a gun; `FCliMineDropperFx`, `FCliCmDropperFx`), a gun's
+    /// turret voice stopped and its sound let go, and the muzzle flash
+    /// killed (`DropOnDestroying`). Its animation moves nothing (D1409).
+    pub fn destroyed_events(&mut self, cx: &mut crate::equip_fx::EquipFxCx<'_>) {
+        for (&(h, id), state) in &mut self.launchers {
+            if state.destroyed || !launcher_info(cx.world, h, id).is_some_and(|i| i.destroyed) {
+                continue;
+            }
+            state.destroyed = true;
+            if crate::equip_fx::host_is_live_player(cx, h)
+                && let Some(line) = destroyed_line(cx.world, h, id)
+            {
+                cx.voices.push((neuron_core::id::create_id(line), false));
+            }
+            if let Some(voice) = state.turret_voice {
+                cx.fx.stop(voice);
+                cx.fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
+                if let Some(sound) = state.turret_sound {
+                    cx.fx.release_arch(sound);
+                }
+            }
+            if let Some(muzzle) = state.muzzle.take() {
+                let host = host(cx.objects, cx.world);
+                crate::effect_spawn::end_muzzle_flash(cx.effects, muzzle, cx.options, &host, cx.fx);
             }
         }
     }
@@ -986,29 +970,28 @@ impl WeaponsFx {
         h: ObjHandle,
         id: SubObjId,
     ) -> Option<FireWeapon> {
-        let aim = barrel_aim(cx.world, h, id);
+        let (pos, dir) = cx
+            .world
+            .launcher_barrel_average(h, id)
+            .unwrap_or((Vector::ZERO, Vector::ZERO));
+        let length = ((e(dir.y) * e(dir.y) + e(dir.z) * e(dir.z)) + e(dir.x) * e(dir.x)).sqrt();
+        let scale = 1.0e10 / length;
+        let d = Vector::new(
+            r(e(dir.x) * scale),
+            r(e(dir.y) * scale),
+            r(e(dir.z) * scale),
+        );
+        let aim = Vector::new(
+            r(e(pos.x) + e(d.x)),
+            r(e(pos.y) + e(d.y)),
+            r(e(pos.z) + e(d.z)),
+        );
         if !self.try_fire(cx, h, id, aim) {
             return None;
         }
         let object_id = cx.world.get(h).map_or(0, |o| o.simple.id);
         Some(FireWeapon {
             object_id,
-            target: FireWeapon::target_from([aim.x, aim.y, aim.z]),
-            hardpoints: vec![id],
-        })
-    }
-
-    /// The rest of the player's counter-measure dropper's own shot at a
-    /// missile ([`Dropped`]), which its ship's update fired: the flash, the
-    /// ammunition, the sound and the message for the server.
-    pub fn dropped(&mut self, cx: &mut FireCx<'_>, shot: &Dropped) -> Option<FireWeapon> {
-        let (h, id, aim) = (shot.host, shot.dropper, shot.aim);
-        if !self.after_fire(cx, h, id, aim, shot.result) {
-            return None;
-        }
-        self.play_fire_sounds(cx, h, &[id]);
-        Some(FireWeapon {
-            object_id: cx.world.get(h).map_or(0, |o| o.simple.id),
             target: FireWeapon::target_from([aim.x, aim.y, aim.z]),
             hardpoints: vec![id],
         })

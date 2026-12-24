@@ -660,9 +660,7 @@ pub fn remove_cargo(cx: &mut Cx<'_>, h: ObjHandle, id: SubObjId, count: i32) {
 
 /// The cause of a repair kit's damage list (`EqObj::use_repair_kits`).
 pub const CAUSE_REPAIR_KIT: damage::DamageCause = 0x12;
-/// The cause of a shield battery's damage list
-/// (`EqObj::use_shield_batteries`).
-pub const CAUSE_SHIELD_BATTERY: damage::DamageCause = 0x13;
+pub use damage::CAUSE_SHIELD_BATTERY;
 
 const EQ_OBJ: &str = "Server\\Space\\EqObj.cpp";
 
