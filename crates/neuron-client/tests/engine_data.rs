@@ -20,6 +20,7 @@ use neuron_client::render::ff::state::PipelineProperty;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::text::rdl::{Justify, RdlNode};
 use neuron_client::window::DisplayMode;
 use neuron_core::image::format::PixelFormat;
 use neuron_core::scene::InstanceId;
@@ -197,6 +198,23 @@ fn the_engine_draws_frames_of_the_original_data() {
     let styles = engine.fonts().map_or(0, |f| f.styles.ids().count());
     assert!(fonts > 0, "fonts.ini gives fonts");
     assert!(styles > 0, "rich_fonts.ini gives styles");
+    // PT151: a style of `rich_fonts.ini` is the file's, not the client's
+    // compiled-in one of the same name: `STYLE_BUTTON` in font 6, and
+    // `STYLE_TITLE` centred.
+    let style = |id| {
+        let fonts = engine.fonts().expect("the fonts");
+        fonts.styles.get(id).nodes.clone()
+    };
+    let font = |nodes: &[RdlNode]| {
+        let mut fonts = nodes.iter().filter_map(|n| match n {
+            RdlNode::Attributes(a) => Some(a.attrs >> 3 & 0x1F),
+            _ => None,
+        });
+        fonts.next()
+    };
+    let (button, title) = (style(0x828B), style(0x1DF5));
+    assert_eq!((font(&button), font(&title)), (Some(6), Some(3)));
+    assert!(title.contains(&RdlNode::Justify(Justify::Center)));
     assert!(
         engine.cursors().ready && engine.cursors().cursors.len() > 1,
         "mouse.ini's cursors"
@@ -257,6 +275,12 @@ fn the_engine_draws_frames_of_the_original_data() {
         .load_archive(b"SHIPS\\CIVILIAN\\cv_ships.mat")
         .expect("the ship materials");
     assert!(library.materials.is_some());
+    // PT256: loaded again, whatever the letters' case, it gives the groups
+    // it has and makes none.
+    let again = engine
+        .load_archive(b"Ships\\Civilian\\CV_SHIPS.mat")
+        .expect("the ship materials");
+    assert_eq!(again, library);
     let ship = engine
         .create_model(b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp")
         .expect("the ship");
@@ -981,6 +1005,129 @@ fn the_material_cache_counts_its_entries_and_archetypes_load_by_path() {
         None,
         "its last reference went"
     );
+}
+
+/// PT256: an archive's textures, materials and meshes outlive another
+/// owner of the same names. [`Engine::load_archive`] reads a file once, so
+/// nothing would load them again: the libraries count their owners, and the
+/// material cache's entry over the same file, loaded after the archive or
+/// before it, gives only its own counts back. Its material animations go
+/// with the entry, by their names (`UnloadAnimationGroup`), and the
+/// archive's next load has them again.
+#[test]
+fn an_archives_libraries_outlive_a_cache_entry_of_the_same_names() {
+    /// The indexed textures (record, count, alive), the materials (count,
+    /// material held), the meshes (name, count) and the animations.
+    #[derive(Debug, PartialEq)]
+    struct Held {
+        textures: Vec<(u32, usize, i32, bool)>,
+        materials: Vec<(u32, u32, bool)>,
+        meshes: Vec<(Vec<u8>, i32)>,
+        animations: usize,
+    }
+    fn held(engine: &Engine<RecordingBackend>) -> Held {
+        let mut side = engine.render();
+        let stack = &mut side.stack;
+        let loader = stack.shading.textures.loader();
+        let textures = loader
+            .canonical()
+            .map(|(crc, r)| (crc, r, loader.records[r].ref_count, loader.records[r].alive))
+            .collect();
+        let animations = stack
+            .shading
+            .animations
+            .as_ref()
+            .map_or(0, |a| a.map().len());
+        let meshes = stack
+            .registry
+            .borrow()
+            .meshes()
+            .map(|m| (m.name.clone(), m.refs))
+            .collect();
+        let materials = stack
+            .with_batcher(|b, _| {
+                let library = b.library();
+                library
+                    .map()
+                    .iter()
+                    .map(|(&crc, e)| {
+                        let held = e.material.is_some_and(|m| library.materials().contains(m));
+                        (crc, e.refs, held)
+                    })
+                    .collect()
+            })
+            .expect("the batcher");
+        Held {
+            textures,
+            materials,
+            meshes,
+            animations,
+        }
+    }
+    /// An engine over the original data, if it is there.
+    fn plain_engine() -> Option<Engine<RecordingBackend>> {
+        let (Ok(engine_ini), Ok(client_ini)) = (
+            fs::read(outdir().join("NeuronComponents.ini")),
+            fs::read(outdir().join("OutpostFrontier.ini")),
+        ) else {
+            println!("outdir/ has no data: nothing to load");
+            return None;
+        };
+        let mode = DisplayMode {
+            width: 1024,
+            height: 768,
+            fullscreen: false,
+        };
+        let mut config = EngineConfig::new(outdir().join("data"), mode);
+        config.engine_ini = Some(engine_ini);
+        config.client_ini = Some(client_ini);
+        config.font_backend = Some(Box::new(FakeBackend::default()));
+        Some(Engine::new(config, RecordingBackend::default()).expect("the engine"))
+    }
+    let Some(mut engine) = plain_engine() else {
+        return;
+    };
+    // A file with all four libraries.
+    let path: &[u8] = b"BASES\\GENERIC\\ocean_grey_btm.3db";
+    let empty = held(&engine);
+    let load = engine.load_archive(path).expect("the ocean");
+    assert!(load.textures.is_some() && load.materials.is_some() && load.animations);
+    let alone = held(&engine);
+    assert!(alone.textures.len() > empty.textures.len());
+    assert!(alone.materials.len() > empty.materials.len());
+    assert_eq!(alone.meshes.len(), empty.meshes.len() + load.meshes);
+    assert!(alone.animations > empty.animations);
+
+    // The cache's entry after the archive.
+    let entry = engine
+        .instances()
+        .resolve_material_entry(path, true)
+        .expect("the entry");
+    let both = held(&engine);
+    assert_ne!(both, alone, "the entry has counts of its own");
+    assert_eq!(engine.instances().release_material_entry(entry), 0);
+    let after = held(&engine);
+    assert_eq!(after.animations, empty.animations, "gone by their names");
+    assert_eq!(after.textures, alone.textures);
+    assert_eq!(after.materials, alone.materials);
+    assert_eq!(after.meshes, alone.meshes);
+    for _ in 0..3 {
+        assert_eq!(engine.load_archive(path).expect("the ocean"), load);
+        assert_eq!(held(&engine), alone, "all of it is there, and no more");
+    }
+
+    // The entry before the archive.
+    let Some(mut engine) = plain_engine() else {
+        return;
+    };
+    let entry = engine
+        .instances()
+        .resolve_material_entry(path, true)
+        .expect("the entry");
+    engine.load_archive(path).expect("the ocean");
+    assert_eq!(engine.instances().release_material_entry(entry), 0);
+    engine.load_archive(path).expect("the ocean");
+    assert_eq!(held(&engine), alone, "the second owner keeps them");
 }
 
 /// The particle effects' client wiring over the original data: the mesh
@@ -3144,4 +3291,149 @@ fn a_rooms_character_draws_in_the_layer_walk() {
     assert!(body_first < dome_first, "on a lower layer: drawn before it");
     engine.set_room_scene(neuron_client::engine::RoomScene::default());
     engine.destroy_model(dome);
+}
+
+/// The waypoint's marker (`FClientSolarGameobj::Slot188`, PT277): the
+/// shipped nav point drawn over the scene's depth, once filled in the
+/// marker's colour and once as the outline, and as itself again without it.
+#[test]
+fn a_waypoint_marker_draws_filled_then_outlined_over_the_depth() {
+    use neuron_client::engine::ModelMarker;
+    use neuron_client::render::ff::device::DrawPacket;
+    use neuron_client::render::ff::draw::TopologyType;
+    use neuron_client::render::ff::state::Compare;
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.set_model_visible(ship, false);
+    let point = engine
+        .create_model(b"interface\\hud\\3dnavpoint.3db")
+        .expect("the nav point");
+    let draws = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        engine.device().backend.draws[before..].to_vec()
+    };
+    let own = draws(&mut engine);
+    let marker = ModelMarker {
+        color: [0xce, 0x5a, 0xff, 0xff],
+        outline: Some([0xff, 0x80, 0xff, 0xff]),
+        size: 4.0,
+    };
+    engine.set_model_marker(point, Some(marker));
+    // The triangles or lines, the depth state and the size of each draw.
+    let shape = |d: &DrawPacket| {
+        let lines = matches!(d.key.topology, TopologyType::Line);
+        (lines, d.key.depth, d.constants.world[0])
+    };
+    let over = Some((Compare::Always, true));
+    let both = draws(&mut engine);
+    assert_eq!(
+        both.iter().map(shape).collect::<Vec<_>>(),
+        [(false, over, 4.0), (true, over, 4.0)],
+        "the fill, then the outline"
+    );
+    assert_eq!(both[0].primitive_count, own[0].primitive_count);
+    // The outline off; a faded marker is blended.
+    engine.set_model_marker(
+        point,
+        Some(ModelMarker {
+            color: [0xce, 0x5a, 0xff, 0x40],
+            outline: None,
+            size: 1.0,
+        }),
+    );
+    let faded = draws(&mut engine);
+    assert_eq!(faded.len(), 1);
+    assert_eq!(faded[0].constants.world[0], 1.0);
+    assert!(faded[0].key.blend.is_some());
+    engine.set_model_marker(point, None);
+    let again = draws(&mut engine);
+    assert_eq!(
+        again.iter().map(shape).collect::<Vec<_>>(),
+        own.iter().map(shape).collect::<Vec<_>>()
+    );
+    assert_eq!(again[0].key.depth, Some((Compare::LessEqual, true)));
+}
+
+/// [`Far`] with so narrow a view that the planet fills it: the sphere's
+/// finest level.
+struct Close;
+
+impl Camera for Close {
+    fn position(&mut self) -> [f32; 3] {
+        Far.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        Far.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        Far.viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        Far.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        Far.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        Far.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        Far.z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        Far.aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        10_000.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        10_000.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        Far.classify_sphere(centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Far.view_transform()
+    }
+}
+
+/// `SolarSpheresApplyDetail` (PT276): a planet's sphere takes the detail
+/// slider's tessellation level and distance scale; a hull has no sphere.
+#[test]
+fn a_planets_sphere_takes_the_detail_slider() {
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    let planet = engine
+        .create_model_with_materials(
+            b"solar\\planets\\planet_crater\\planet_crater_800.sph",
+            &[b"solar\\planets\\planet_crater\\planet_crater.mat".to_vec()],
+        )
+        .expect("the planet");
+    engine.set_model_visible(ship, false);
+    let triangles = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Close);
+        engine.device().backend.draws[before..]
+            .iter()
+            .map(|d| d.primitive_count)
+            .sum::<u32>()
+    };
+    let new = triangles(&mut engine);
+    engine.set_model_sphere_detail(ship, 7, 3.0);
+    assert_eq!(triangles(&mut engine), new);
+    engine.set_model_sphere_detail(planet, 7, 3.0);
+    let coarse = triangles(&mut engine);
+    engine.set_model_sphere_detail(planet, 10, 1.0);
+    let fine = triangles(&mut engine);
+    println!("the planet: {new} triangles, {coarse} coarse, {fine} fine");
+    assert!(coarse < new && new < fine, "{coarse} {new} {fine}");
 }

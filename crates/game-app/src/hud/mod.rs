@@ -101,6 +101,9 @@ pub struct RenderScene<'a> {
     pub visited: Option<&'a std::collections::BTreeMap<u32, u8>>,
     /// `IsHudRadiationZoneWarningOn` ([`hazard::HazardWarning::radiation`]).
     pub radiation_warning: bool,
+    /// The connection's ping in milliseconds
+    /// ([`crate::remote::ClientEnd::ping_delay`]); `None` in single player.
+    pub ping: Option<u32>,
 }
 
 /// What the HUD's render hands the waypoint (`HUD_Waypoint::Render`)
@@ -203,6 +206,9 @@ pub fn render(
                 voices: 0,
             };
             waypoint::render(ui, window, &mut host, dt, f.cleared);
+            if !host.packets.is_empty() {
+                target::refresh_labels(ui);
+            }
             out.packets.append(&mut host.packets);
             out.voices += host.voices;
         }
@@ -244,8 +250,7 @@ impl std::fmt::Debug for HudFactory {
 /// The factories in chain order. The reference's chain is the order of
 /// the static constructors that register them; the section names are all
 /// different, so only the elements a section names are made, whatever the
-/// order. The elements not ported yet are missing: their sections answer
-/// "unknown INI entry".
+/// order.
 pub const FACTORIES: &[HudFactory] = &[
     HudFactory {
         section: core::SECTION,
@@ -509,6 +514,15 @@ pub fn on_event(
     {
         return Some(targetable_objects::on_event(ui, node, msg, record));
     }
+    if ui.widget::<core::HudCore>(node).is_some() {
+        if msg != core::EVENT || contact_list::mouse_pick_blocked(ui) {
+            return Some(false);
+        }
+        toggle_panels(ui, &mut |ui, panel| {
+            let _ = on_event(ui, panel, msg, record, wheel, strafe_held);
+        });
+        return Some(true);
+    }
     let is_target = ui.widget::<target::HudTarget>(node).is_some();
     let is_status = ui.widget::<status::HudStatus>(node).is_some();
     let is_list = ui.widget::<contact_list::HudContactList>(node).is_some();
@@ -544,6 +558,32 @@ pub fn on_event(
         ui.request(crate::client::ClientRequest::HudPanelCommands);
     }
     Some(taken)
+}
+
+/// `HUD_Core::OnEvent`'s command 0x6d (`USER_MINIMIZE_HUD`,
+/// `hud_status_core.cpp:253`): with the status and the target panel both
+/// closed both are sent it, which opens them; else each open one, which
+/// closes it. Then the NeuroNet bar's panel closes.
+fn toggle_panels(ui: &mut Ui, send: &mut dyn FnMut(&mut Ui, NodeId)) {
+    let registered: Vec<NodeId> = ui.registered().collect();
+    let status = registered.iter().copied().find_map(|id| {
+        let panel = ui.widget::<status::HudStatus>(id)?;
+        Some((id, panel.state.expanded))
+    });
+    let target = registered.iter().copied().find_map(|id| {
+        let panel = ui.widget::<target::HudTarget>(id)?;
+        Some((id, panel.expanded))
+    });
+    let both_closed = [status, target]
+        .into_iter()
+        .flatten()
+        .all(|(_, open)| !open);
+    for (panel, open) in [status, target].into_iter().flatten() {
+        if open || both_closed {
+            send(ui, panel);
+        }
+    }
+    crate::neuronet::main_button::on_modal_open(ui);
 }
 
 /// What the client hands the HUD each frame about the player
@@ -856,7 +896,7 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             let looks = contact_list::source::read_looks(world, ship, &rows, known);
             let system = target_view::caption_system(world, system);
             contact_list::set_looks(ui, window, looks, system, player.name);
-            contact_list::prune_labels(ui, window, |id| world.find(id).is_some());
+            contact_list::prune_labels(ui, window, |id| world.find_for_client(id).is_some());
         }
     }
     // The targetable objects' waypoints: the player's and the best path's
@@ -1053,7 +1093,7 @@ pub fn apply_panel_commands(
                 }
             }
             // The nanobots and shield batteries: the first entry of the
-            // archetype in the client's list used (`IObjAffect::use_item`)
+            // archetype in the client's list that no mission gave used (`IObjAffect::use_item`)
             // unless the hull or every shield is whole, with its UI sound.
             status::ShipCommand::UseRepair | status::ShipCommand::UseBattery => {
                 let repair = command == status::ShipCommand::UseRepair;
@@ -1062,7 +1102,7 @@ pub fn apply_panel_commands(
                 } else {
                     status::SHIELD_BATTERY_ARCH
                 });
-                let item = equipment.iter().find(|e| e.arch_id == arch);
+                let item = crate::receiver::player_equipment::first_non_mission(equipment, arch);
                 let request = match (item, ship) {
                     (Some(item), Some(ship)) => use_item(world, ship, item, repair),
                     _ => None,
@@ -1148,11 +1188,10 @@ pub fn apply_panel_commands(
         .and_then(|t| t.pending_sub_target.take());
     if let (Some((id, key)), Some(ship)) = (sub, ship)
         && !paused
-        && let Some(object) = world.find(id)
+        && let Some(object) = world.find_for_client(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(world, ship, Some(object), key).packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(world, ship, Some(object), key);
+        out.extend(targets(target::given(ui, change)));
         // The panel's next update reads the new sub-target, as the
         // reference's reads the ship's.
         if let Some(view) = ui
@@ -1195,15 +1234,13 @@ pub fn apply_panel_commands(
             }
         };
         if let Some(enemy) = picked {
-            out.extend(targets(
-                crate::player_target::set_target_with_guns(
-                    world,
-                    ship,
-                    Some(enemy),
-                    crate::player_target::SUBOBJ_ID_NONE,
-                )
-                .packets,
-            ));
+            let change = crate::player_target::set_target_with_guns(
+                world,
+                ship,
+                Some(enemy),
+                crate::player_target::SUBOBJ_ID_NONE,
+            );
+            out.extend(targets(target::given(ui, change)));
         }
     }
     // The target panel's `USER_SCAN_CARGO` (`HudTarget::OpenScanner`): a
@@ -1353,17 +1390,15 @@ pub fn apply_commands(
         .or_else(|| crate::neuronet::navmap::take_selection(ui));
     if let (Some(id), Some(ship)) = (selection, ship)
         && !paused
-        && let Some(target) = world.find(id)
+        && let Some(target) = world.find_for_client(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(
-                world,
-                ship,
-                Some(target),
-                crate::player_target::SUBOBJ_ID_NONE,
-            )
-            .packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(target),
+            crate::player_target::SUBOBJ_ID_NONE,
+        );
+        out.extend(targets(target::given(ui, change)));
     }
     // A click's pick (`HudTargetableObjects::OnEvent` 6): the select-target
     // command 0x1c with the picked object and its sub-object.
@@ -1372,11 +1407,10 @@ pub fn apply_commands(
         .and_then(|w| targetable_objects::take_pending_select(ui, w));
     if let (Some((id, sub)), Some(ship)) = (picked, ship)
         && !paused
-        && let Some(target) = world.find(id)
+        && let Some(target) = world.find_for_client(id)
     {
-        out.extend(targets(
-            crate::player_target::set_target_with_guns(world, ship, Some(target), sub).packets,
-        ));
+        let change = crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
+        out.extend(targets(target::given(ui, change)));
     }
     // The maneuver bar's commands and its throttle ramp, queued by its
     // handler and applied here after the dispatch (D2005), after the
@@ -1430,6 +1464,26 @@ pub fn apply_commands(
         )
     {
         common(&mut out, CommonMessage::SetTarget(p));
+    }
+    // The hostile target gone, the closest enemy in its place
+    // (`HudPostCommand(0x26, 0)` from the update).
+    let replace = ui
+        .find_by_name(target::NAME)
+        .and_then(|t| ui.widget_mut::<target::HudTarget>(t))
+        .is_some_and(|t| std::mem::take(&mut t.pending_replacement));
+    if replace
+        && let Some(ship) = ship
+        && let Some(enemy) = crate::player_target::pick_next_target(world, ship, client.objects)
+    {
+        let change = crate::player_target::set_target_with_guns(
+            world,
+            ship,
+            Some(enemy),
+            crate::player_target::SUBOBJ_ID_NONE,
+        );
+        out.extend(targets(target::given(ui, change)));
+        ui.services
+            .play_or_rewind_ui_sound_slot(target::TARGET_CHANGE_SOUND);
     }
     out
 }
@@ -1592,8 +1646,9 @@ pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
 /// every registration of the handler erased, its cancel entries removed),
 /// then `~WinControl`, which destroys and deletes every child and
 /// unregisters the window. `~HUD_Receiver` (a plain `Win3D`) first deletes
-/// its low-detail comm button's tree (`Win3DDeleteTree`), since `~Win3D`
-/// destroys its children without deleting them. The static texture is
+/// its low-detail comm button's tree (`Win3DDeleteTree`) and channel A's
+/// caption's (`~FCommChannel`), since `~Win3D` destroys its children
+/// without deleting them. The static texture is
 /// never loaded and the shape database never read in the port
 /// (`G_HudStaticTexture`, `G_HudShapeDB.Clear`): nothing to release.
 pub fn shutdown(
@@ -1611,11 +1666,11 @@ pub fn shutdown(
             events.unregister_all(window);
             events.remove_cancel(window, 0);
         }
-        if let Some(button) = ui
+        let own = ui
             .widget::<receiver::HudReceiver>(window)
-            .and_then(|r| r.low_end_comm_button)
-        {
-            ui.delete_tree(button);
+            .map(|r| [r.low_end_comm_button, r.caption]);
+        for child in own.into_iter().flatten().flatten() {
+            ui.delete_tree(child);
         }
         ui.delete(window);
     }

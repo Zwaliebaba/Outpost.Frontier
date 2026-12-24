@@ -273,6 +273,16 @@ pub enum ServerRequest {
         /// `Arg3`.
         arg: i32,
     },
+    /// `EqObj::slot_58(EquipId, Count, -1)` from the AI: a ship uses a
+    /// repair kit or a shield battery of its hold (PT177).
+    UseItem {
+        /// The ship.
+        ship: ObjHandle,
+        /// The stack's sub-object id.
+        equipment: crate::equip::SubObjId,
+        /// How many.
+        count: u32,
+    },
     /// `go_tradelane(Entrance, Exit, bFastExit, Speed)` (`Ship::
     /// go_tradelane`, IObjAffect slot 25) from the AI: the world made the
     /// ship's `LaneAction` (`CShip::go_tradelane`); the server's
@@ -358,6 +368,14 @@ pub enum AiChange {
         equip: crate::equip::SubObjId,
         /// `bActivate`.
         on: bool,
+    },
+    /// `send_tractor_objects(0, Info)` of `EqObj::slot_40`: the tractor
+    /// took the object.
+    Tractor {
+        /// The tractor.
+        equip: crate::equip::SubObjId,
+        /// The object's id.
+        target: u32,
     },
 }
 
@@ -679,8 +697,19 @@ impl World {
     /// loop and, with `server_physics`, the physics, then the global time
     /// (a harness that steps one system per frame).
     pub fn step(&mut self, system: u32, dt: f32) {
+        self.frame_anim(dt);
         self.step_with(system, dt, &mut NoServerHooks);
         self.update_global_time(f64::from(dt));
+    }
+
+    /// `Server_StepSystems`' `AnimDB::Update`: outside single player, once
+    /// per frame before any system is stepped, whatever number of systems
+    /// the frame steps (none too). It moves the doors and turns the joints
+    /// the last frame registered. Single player's client does it.
+    pub fn frame_anim(&mut self, dt: f32) {
+        if !self.config.single_player {
+            self.update_anim(dt);
+        }
     }
 
     /// `Timing::UpdateGlobalTime`: once per frame, whatever number of
@@ -692,15 +721,11 @@ impl World {
     }
 
     /// [`World::step`] with the server's hooks (decision record 0007,
-    /// point 2), without the global time, which a server advances once per
-    /// frame ([`World::update_global_time`]). Returns the number of
+    /// point 2), without the doors and joints and without the global time,
+    /// which a server advances once per frame ([`World::frame_anim`],
+    /// [`World::update_global_time`]). Returns the number of
     /// sub-steps (`StarSystem_Update`'s result).
     pub fn step_with(&mut self, system: u32, dt: f32, hooks: &mut dyn ServerHooks) -> u32 {
-        // `Server_StepSystems`: outside single player `AnimDB::Update`
-        // first, which turns the joints the last frame registered.
-        if !self.config.single_player {
-            self.update_anim(dt);
-        }
         let mut step = dt;
         if !self.config.single_player && f64::from(step) > 0.2 {
             step = 0.2;
@@ -900,7 +925,8 @@ impl World {
     }
 
     /// `CSimple::update_zones`: the smallest zone with a physical effect at
-    /// the object's position, its drag modifier and interference, and the
+    /// the object's position (on a multiplayer server a player's object at
+    /// its client's latest report), its drag modifier and interference, and the
     /// immersion.
     pub(crate) fn update_zones(&mut self, h: ObjHandle) {
         let Some(obj) = self.objects.get(h) else {
@@ -915,7 +941,26 @@ impl World {
             }
             return;
         };
-        let pos = obj.engine.position;
+        let mut pos = obj.engine.position;
+        // `IsMPServer() && OwnerPlayer != 0`: a multiplayer server takes the
+        // place a player's object has by its client's latest report, not
+        // where the dead reckoning puts it (PT254, PT270).
+        let served = !self.config.single_player && self.config.server_physics;
+        if served
+            && obj.simple.owner_player != 0
+            && let Some(reports) = self.rc_simulation(h)
+        {
+            if reports.sample_count() == 0 {
+                // No report yet: no zone; the immersion stays.
+                if let Some(o) = self.objects.get_mut(h) {
+                    o.simple.zone = None;
+                    o.simple.zone_drag = None;
+                    o.simple.zone_interference = 0.0;
+                }
+                return;
+            }
+            pos = reports.latest_update();
+        }
         let found = self
             .physical_zone_at(system, pos)
             .map(|(z, i)| (z.nickname, z.drag_modifier, z.interference, i));
@@ -1276,16 +1321,19 @@ impl World {
         }
         self.update_bay(h);
         // A target that cannot be targeted any more is dropped.
+        let players = self
+            .objects
+            .get(h)
+            .is_some_and(|o| o.simple.owner_player != 0);
         let target = self
             .objects
             .get(h)
             .and_then(|o| o.as_ship())
             .and_then(|s| s.target);
         if let Some(t) = target {
-            let keep = self
-                .objects
-                .get(t)
-                .is_some_and(|o| !o.dead && o.is_targetable());
+            let keep = self.objects.get(t).is_some_and(|o| {
+                (!o.dead || players && self.is_landing_for_client(t)) && o.is_targetable()
+            });
             if !keep {
                 // The lost target, when a ship, forgets this ship as a
                 // targeter (`notify_set_target(this, false)`).

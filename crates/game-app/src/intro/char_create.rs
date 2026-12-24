@@ -9,8 +9,9 @@
 //! ([`PageCharacterCreate::create_requested`],
 //! [`PageCharacterCreate::created`]).
 //!
-//! The name of a character the player has on this server is asked about
-//! before the new one takes its place (D1315).
+//! The server refuses a name in use. For the name of a character of the
+//! player's own the page asks whether the new one shall take its place;
+//! the client then deletes the old one first (D1315).
 //!
 //! The pilot's window is [`super::pilot_preview`]'s.
 
@@ -93,6 +94,14 @@ pub struct StartingPackage {
     pub description_ids: u32,
 }
 
+/// What the page asks the client for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateRequest {
+    pub name: Vec<u16>,
+    /// The player's own character of that name is deleted first (D1315).
+    pub replace: bool,
+}
+
 /// Where the page slides out to (`LeaveDirection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leave {
@@ -123,8 +132,8 @@ pub struct PageCharacterCreate {
     pub result: i32,
     /// The caller's pick, set before `Create`.
     pub pick: NewCharacter,
-    /// The name to create the character with, until the client takes it.
-    pub create_requested: Option<Vec<u16>>,
+    /// The character to create, until the client takes it.
+    pub create_requested: Option<CreateRequest>,
     /// `+0xd8`: -1 to 0 sliding in, 2 at rest, 0 to -0.9 leaving.
     pub slide_t: f64,
     /// The name whose character the player is asked to replace.
@@ -144,7 +153,8 @@ fn replace_question(name: &str) -> String {
 
 /// Whether the server keeps both names in one file: they differ in `A` to
 /// `Z` at most (`ComputeHashedCharacterID`).
-fn same_character(a: &[u16], b: &[u16]) -> bool {
+#[must_use]
+pub fn same_character(a: &[u16], b: &[u16]) -> bool {
     let lower = |c: &u16| u8::try_from(*c).map_or(*c, |c| u16::from(c.to_ascii_lowercase()));
     a.iter().map(lower).eq(b.iter().map(lower))
 }
@@ -232,7 +242,10 @@ impl PageCharacterCreate {
             return;
         }
         let Some(old) = self.pick.taken.iter().find(|t| same_character(t, &name)) else {
-            self.create_requested = Some(name);
+            self.create_requested = Some(CreateRequest {
+                name,
+                replace: false,
+            });
             return;
         };
         let question = replace_question(&String::from_utf16_lossy(old));
@@ -251,12 +264,15 @@ impl PageCharacterCreate {
         }
     }
 
-    /// The prompt's answer: yes creates the character, no goes back to the
-    /// name.
+    /// The prompt's answer: yes creates the character in the old one's
+    /// place, no goes back to the name.
     fn replace_answered(&mut self, ui: &mut Ui, yes: bool) {
         let name = self.asking.take();
         if yes {
-            self.create_requested = name;
+            self.create_requested = name.map(|name| CreateRequest {
+                name,
+                replace: true,
+            });
         }
         if let Some(w) = self.widgets {
             with_name(ui, w.name, |e, ui| e.activate(ui, w.name));

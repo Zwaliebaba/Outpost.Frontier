@@ -18,7 +18,7 @@
 //! 0x4e), and the buy button and the double click, which close the window
 //! and ask the client to open the ship dealer with the row's market order
 //! (`NavBarOpenDealer`, [`crate::base::nav_services::open_ship_dealer`]).
-//! Left for later: the 3D view's ship (D1143).
+//! The 3D view's ship is [`super::ship_view`]'s.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, load_ids};
 use neuron_client::ui::children::{
@@ -276,7 +276,7 @@ pub fn ship_trader_input(
             equipment: super::inventory::equipment_items(&inventory.loadout),
         });
     let loadout = market.map_or(0, |m| {
-        super::inventory::loadout_resale_value(&inventory.loadout, &[], m)
+        super::inventory::loadout_resale_value(&inventory.loadout, None, None, m)
     });
     ShipTraderInput {
         rows: market.map_or_else(Vec::new, |m| market_ship_rows(data, &m.market)),
@@ -1072,6 +1072,14 @@ impl NnShipTrader {
         });
     }
 
+    /// The ship and the addons of row `r`'s package (`RowPackages[Row]`),
+    /// wherever the sort put it.
+    fn row_ship(&self, r: usize) -> Option<(u32, ViewItems)> {
+        let good = self.row_good_ids[r];
+        let row = self.input.rows.iter().find(|s| s.good_id == good)?;
+        Some((row.ship_arch_id, row.addons.clone()))
+    }
+
     /// `NN_ShipTrader::SelectRow` (`row` 0..2, or -2 for the current ship).
     pub fn select_row(&mut self, ui: &mut Ui, row: i32) {
         self.selected = row;
@@ -1110,11 +1118,7 @@ impl NnShipTrader {
         if self.selected != -2 {
             let r = usize::try_from(row).unwrap_or(0).min(ROWS - 1);
             if self.row_packages[r] {
-                shown = self
-                    .input
-                    .rows
-                    .get(r)
-                    .map(|s| (s.ship_arch_id, s.addons.clone()));
+                shown = self.row_ship(r);
                 let name = self.row_name_ids[r].cast_unsigned() as usize;
                 prop(ui, self.view_name, Property::Other(0x1e, name, 0));
                 let class = CLASS_IDS[self.row_ship_classes[r] as usize & 3];
@@ -1330,9 +1334,12 @@ impl Widget for NnShipTrader {
         let position = ui.node(id).map_or(Vector::ZERO, |n| n.position);
         self.set_position(ui, id, position);
         self.base_feeling = self.input.base_feeling;
-        // `HudMessageQueueRequestRankRefresh` in single player.
+        // `HudMessageQueueRequestRankRefresh` in single player: the level is
+        // unknown until the answer comes ([`refresh_rank`]).
         if self.input.single_player {
             ui.request(crate::client::ClientRequest::RequestRankRefresh);
+            // The level is pending (-1) from here on, and locks no row.
+            self.input.rank_level = -1;
         }
         self.refresh_rows(ui);
         // The cancel handler, then `Win3D::Create`.
@@ -1488,6 +1495,21 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32) -> bool {
     true
 }
 
+/// The open windows read the client's rank level each frame, as `Update`
+/// reads `GetPlayerRankLevel`: the server's answer to `Create`'s request
+/// refreshes the rows.
+pub fn refresh_rank(ui: &mut Ui, level: i32) {
+    let windows: Vec<NodeId> = ui
+        .registered()
+        .filter(|&id| ui.widget::<NnShipTrader>(id).is_some())
+        .collect();
+    for id in windows {
+        if let Some(window) = ui.widget_mut::<NnShipTrader>(id) {
+            window.input.rank_level = level;
+        }
+    }
+}
+
 /// `WINFACTORY<NN_ShipTrader>`: the factory's window has no input, so its
 /// `Create` fails as the reference's does at a base without ships.
 pub fn register(factory: &mut Factory) {
@@ -1573,6 +1595,34 @@ mod tests {
         assert_eq!(window.row_required_levels[..2], [0, 5]);
     }
 
+    /// PT173: the view shows the ship of the row picked, also after a
+    /// locked row was sorted behind it.
+    #[test]
+    fn the_view_shows_the_sorted_rows_ship() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        neuron_client::ui::controls::register(&mut ui.factory);
+        super::super::register(&mut ui.factory);
+        let row = |good_id, min_level| ShipRow {
+            good_id,
+            package: true,
+            min_level,
+            ship_arch_id: 100 + good_id,
+            ..ShipRow::default()
+        };
+        let input = ShipTraderInput {
+            rows: vec![row(1, 5.0), row(2, 0.0)],
+            single_player: true,
+            ..ShipTraderInput::default()
+        };
+        let id = open(&mut ui, input).expect("the window");
+        refresh_rank(&mut ui, 1);
+        ui.with_widget(id, (), |w, ui| w.update(ui, id));
+        let w = ui.widget::<NnShipTrader>(id).unwrap();
+        assert_eq!(w.row_good_ids[..2], [2, 1]);
+        assert_eq!(w.row_ship(0).map(|(arch, _)| arch), Some(102));
+        assert_eq!(w.row_ship(1).map(|(arch, _)| arch), Some(101));
+    }
+
     /// The cancel stack's pushes and removals.
     #[derive(Default)]
     struct Cancels(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
@@ -1600,6 +1650,102 @@ mod tests {
             },
         )
         .expect("the window")
+    }
+
+    /// PT228: nothing is locked by level before the answer to the window's
+    /// request; then the rows above the level are, and go behind the others
+    /// with their required level. A selected row shows its own ship, and
+    /// the buy button only when it is not locked.
+    #[test]
+    fn the_levels_answer_locks_and_sorts_the_open_rows() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let row = |good_id: u32, min_level: f32| ShipRow {
+            good_id,
+            package: true,
+            price: 100,
+            min_level,
+            min_rep: -1.0,
+            ship_arch_id: 10 * good_id,
+            ..ShipRow::default()
+        };
+        let model = |arch: u32| {
+            let model = crate::neuronet::ship_hardpoints::ShipModel {
+                ship_arch_id: arch,
+                ..Default::default()
+            };
+            (arch, std::rc::Rc::new(model))
+        };
+        let input = ShipTraderInput {
+            rows: vec![row(1, 13.0), row(2, 0.0), row(3, 4.0)],
+            models: [10, 20, 30].map(model).into_iter().collect(),
+            rank_level: 0,
+            worth: 1000,
+            single_player: true,
+            ..ShipTraderInput::default()
+        };
+        let id = open(&mut ui, input).expect("the window");
+        let state = |ui: &Ui| {
+            let w = ui.widget::<NnShipTrader>(id).unwrap();
+            let rows = |a: [i32; ROWS]| a[..3].to_vec();
+            let goods = w.row_good_ids[..3].to_vec();
+            (
+                goods,
+                rows(w.row_status),
+                rows(w.row_required_levels),
+                rows(w.row_indices),
+            )
+        };
+        let unlocked = (vec![1, 2, 3], vec![0; 3], vec![13, 0, 4], vec![0, 1, 2]);
+        assert_eq!(state(&ui), unlocked);
+        // Not answered yet, then a level no one can have.
+        for level in [-1, 0x3e7] {
+            refresh_rank(&mut ui, level);
+            ui.update_all(0.01);
+            assert_eq!(state(&ui), unlocked, "{level}");
+        }
+        refresh_rank(&mut ui, 4);
+        ui.update_all(0.01);
+        let sorted = (vec![2, 3, 1], vec![0, 0, 1], vec![0, 4, 13], vec![1, 2, 0]);
+        assert_eq!(state(&ui), sorted);
+        for (row, arch) in [(0, 20), (1, 30), (2, 10)] {
+            ui.with_widget(id, (), |w, ui| {
+                let w = w.as_any_mut().downcast_mut::<NnShipTrader>().unwrap();
+                w.select_row(ui, row);
+            });
+            let w = ui.widget::<NnShipTrader>(id).unwrap();
+            let view = w.ship_view.and_then(|v| ui.widget::<ShipViewControl>(v));
+            assert_eq!(view.map(|v| v.ship_arch_id), Some(arch), "row {row}");
+            let buy = w.buy_button.and_then(|b| ui.node(b)).unwrap();
+            assert_eq!(buy.is(neuron_client::ui::tree::VISIBLE), row != 2);
+        }
+    }
+
+    /// In multiplayer the server knows no level (-1 all bits) and none is
+    /// asked for; no ship is locked by it.
+    #[test]
+    fn no_ship_is_locked_by_level_in_multiplayer() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let input = ShipTraderInput {
+            rows: vec![ShipRow {
+                good_id: 1,
+                package: true,
+                min_level: 13.0,
+                min_rep: -1.0,
+                ..ShipRow::default()
+            }],
+            ..ShipTraderInput::default()
+        };
+        let id = open(&mut ui, input).expect("the window");
+        for level in [-1, 0, 5] {
+            refresh_rank(&mut ui, level);
+            ui.update_all(0.01);
+            let w = ui.widget::<NnShipTrader>(id).unwrap();
+            assert_eq!((w.rank_level, w.row_status[0]), (level, 0));
+        }
+        let mut asked = 0;
+        ui.drain_requests(&mut |_, _| asked += 1);
+        assert_eq!(asked, 0);
     }
 
     /// `Create` asks for the rank in single player and pushes the cancel

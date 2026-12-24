@@ -450,7 +450,7 @@ impl ScrollControl {
     /// `NotifyValue`: the parent hears 0x3E with the value.
     pub fn notify_value(&self, ui: &mut Ui, id: NodeId) {
         let Some(parent) = ui.parent(id) else { return };
-        if ui.win_control(parent).is_none() {
+        if !ui.is_win_control(parent) {
             return;
         }
         ui.property(parent, Property::ScrollChanged(id, self.value));

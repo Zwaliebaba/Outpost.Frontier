@@ -24,6 +24,10 @@ use crate::object::{KindData, ObjHandle, ObjectKind};
 
 use super::{ControllerRef, TickList, World};
 
+/// The lists of the objects that are the client's in single player: it makes
+/// the solars and the asteroid fields as it enters a system.
+const CLIENT_LISTS: [TickList; 2] = [TickList::Solars, TickList::Asteroids];
+
 impl World {
     /// `CObject::get_mass`: the body's mass, or the archetype's without a
     /// body (a solar always reads its archetype's).
@@ -221,7 +225,10 @@ impl World {
             }
         }
         self.always_update.retain(|x| *x != h);
-        // `CSimple::disconnect(OwnerSystem)`.
+        // `CEqObj::disconnect(OwnerSystem)`: the manager hears that there is
+        // no system, and the first scanner's list goes.
+        self.connect_behavior_manager(h, 0);
+        self.scanner_clear_cache(h);
         if let Some(obj) = self.objects.get_mut(h) {
             obj.physical.system = 0;
             if obj.simple.system == Some(system) {
@@ -242,6 +249,15 @@ impl World {
     #[must_use]
     pub fn in_transit(&self, h: ObjHandle) -> bool {
         self.transit_parms(h).is_some()
+    }
+
+    /// `StarSystem::find_object`: the object with the id in the lists of
+    /// `system`, which an object in transit has left.
+    #[must_use]
+    pub fn find_in_system(&self, system: u32, id: u32) -> Option<ObjHandle> {
+        let h = self.find(id)?;
+        let there = self.get(h)?.physical.system == system;
+        (there && !self.in_transit(h)).then_some(h)
     }
 
     /// `Server_DestroyInTransit`'s `delete`: an object in transit leaves
@@ -283,7 +299,7 @@ impl World {
         obj.engine.position = position;
         obj.engine.orientation = orientation;
         obj.physical.system = system;
-        // `CSimple::connect(Sys)`.
+        // `CEqObj::connect(Sys)`; the manager below.
         obj.simple.system = Some(system);
         let kind = obj.kind;
         self.sync_instance(h);
@@ -306,7 +322,18 @@ impl World {
             .entry(TickList::of(kind))
             .or_default()
             .push(h);
+        self.connect_behavior_manager(h, system);
         true
+    }
+
+    /// `ConnectBehaviorManagerObjectDb` as far as the port has it
+    /// (`SetPathfindObjectDb`): the obstacle probe asks the physics of
+    /// `system`, 0 for none. The other parts of the manager ask the world
+    /// for the ship's system.
+    fn connect_behavior_manager(&mut self, h: ObjHandle, system: u32) {
+        if let Some(m) = self.behavior_managers.get_mut(&h) {
+            m.state.pathfind.avoidance.phys_system_id = system;
+        }
     }
 
     /// `StarSystem::unload`'s world part: every object in the system's
@@ -327,7 +354,7 @@ impl World {
             return 0;
         };
         let handles: Vec<ObjHandle> = sys.lists.values().flatten().copied().collect();
-        let count = handles.len();
+        let mut count = handles.len();
         let mut handed = false;
         for h in handles {
             if self.hand_over.remove(&h) {
@@ -337,7 +364,16 @@ impl World {
                 self.remove_object(h);
             }
         }
-        self.asteroid_fields.remove(&system);
+        // The rocks the server took off its list (a far cube's, a repeated
+        // rock id's) go with their cubes.
+        for field in self.asteroid_fields.remove(&system).unwrap_or_default() {
+            for h in field.cubes.into_values().flat_map(|c| c.objects) {
+                if self.objects.get(h).is_some() {
+                    self.remove_object(h);
+                    count += 1;
+                }
+            }
+        }
         self.systems.remove(&system);
         if handed {
             self.held_physics.insert(system);
@@ -345,6 +381,58 @@ impl World {
             self.physics.shutdown(system);
         }
         count
+    }
+
+    /// `StarSysLeave` in single player before a jump to another place of the
+    /// same system (`StarSysEnter` follows): the system's solars and its
+    /// rocks, which are the client's objects, go, and the entry makes them
+    /// anew. The server's ships and loot stay until its own unload
+    /// ([`World::unload_system_entered_anew`]).
+    pub fn leave_to_enter_anew(&mut self, system: u32) {
+        let Some(sys) = self.systems.get(&system) else {
+            return;
+        };
+        let mut handles: Vec<ObjHandle> = CLIENT_LISTS
+            .iter()
+            .filter_map(|list| sys.lists.get(list))
+            .flatten()
+            .copied()
+            .collect();
+        // The rocks the server took off its list, too.
+        let fields = self.asteroid_fields.remove(&system).unwrap_or_default();
+        let cubes = fields.into_iter().flat_map(|f| f.cubes.into_values());
+        handles.extend(cubes.flat_map(|c| c.objects));
+        for h in handles {
+            self.hand_over.remove(&h);
+            if self.objects.get(h).is_some() {
+                self.remove_object(h);
+            }
+        }
+    }
+
+    /// [`World::unload_system`] in single player for a system the client has
+    /// entered anew by then ([`World::leave_to_enter_anew`], PT293): the
+    /// reference's server deletes its wrappers, and the solars, the rocks
+    /// and the physics world the client has just made stay for the
+    /// server's load, which follows. Returns the number of objects removed.
+    pub fn unload_system_entered_anew(&mut self, system: u32) -> usize {
+        let Some(sys) = self.systems.get(&system) else {
+            return 0;
+        };
+        let handles: Vec<ObjHandle> = sys
+            .lists
+            .iter()
+            .filter(|(list, _)| !CLIENT_LISTS.contains(list))
+            .flat_map(|(_, handles)| handles.iter().copied())
+            .collect();
+        for &h in &handles {
+            if self.hand_over.remove(&h) {
+                self.hand_over_now(h);
+            } else {
+                self.remove_object(h);
+            }
+        }
+        handles.len()
     }
 
     /// Whether a system is loaded ([`World::load_system`]).

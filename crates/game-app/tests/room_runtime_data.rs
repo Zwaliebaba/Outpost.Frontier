@@ -447,6 +447,64 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
     assert!(runtime.ships.iter().all(|s| s.object.instance().is_none()));
 }
 
+/// PT256: a room's animations end with its runtime
+/// (`AnimScriptSetStopPlayback` in `~FRoomRuntime`), for every room that
+/// has some; entering it over and over keeps none.
+#[test]
+fn a_rooms_animations_end_with_it() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: None,
+        player_ship_archetype: 0,
+        player_equipment: &[],
+        player_collision_groups: &[],
+        surface: (1024, 768),
+        light_archs: None,
+        lods: None,
+    };
+    let mut engine = engine(&root, (1024, 768));
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let mut rand = neuron_core::rng::CrtRand::default();
+    let mut animated = 0;
+    // The first bases' rooms: each kind of room is among them.
+    for room in data
+        .bases
+        .bases
+        .iter()
+        .take(12)
+        .flat_map(|b| b.rooms.iter().flatten())
+    {
+        let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+        if room_data.animations.is_empty() {
+            continue;
+        }
+        let before = engine.animation().playback_count();
+        let mut runtime = room_runtime::create(
+            room.room_id,
+            room.base_id,
+            &room_data,
+            &inputs,
+            Some(&mut engine),
+            &mut reports,
+            &mut rand,
+        );
+        animated += engine.animation().playback_count() - before;
+        runtime.destroy(&mut engine);
+        assert!(runtime.animations.iter().all(Option::is_none));
+        assert_eq!(engine.animation().playback_count(), before);
+    }
+    assert!(animated > 0, "no room has an animation");
+}
+
 /// The owner's case (2026-12-03: the launch failed with a ship): Manhattan's
 /// cityscape with a player ship archetype. With `player_ship` enabled the
 /// player's pad holds the player's ship (the launch's `GfObjectShip`), and
@@ -1171,4 +1229,199 @@ fn the_launch_offset_is_the_hulls_mount_not_an_attached_items() {
         from_summary, tree_mount, hull
     );
     runtime.destroy(&mut engine);
+}
+
+/// PT226: the player's body stands on the floor of a trader's desk that is
+/// raised above the deck's (`Li01_08`, 1.1 m), put there by the bar
+/// (`PlacePlayerAtSetpoint`) and by a talk with the trader (its
+/// `special/p` mark): `SetFloat1C` gives the body its height, which
+/// `SetPosePos` does not.
+#[test]
+fn the_player_stands_on_the_traders_raised_floor() {
+    use game_app::base::character_object::{
+        CharacterCx, CharacterDesc, CharacterLod, CharacterObject, SharedCharacter,
+    };
+    use game_app::base::room_runtime::CharacterFind;
+    use game_app::base::scene_components::Frame;
+    use game_app::base::script_sequence::{NoHost, RoomSource, ScriptCx, ScriptManager};
+    use game_sim::protocol::base_props::CharacterProperties;
+    use game_sim::protocol::costume::Costume;
+    use neuron_client::engine::DeformablePlay;
+
+    struct Deck<'a>(&'a RoomData, SharedCharacter);
+    impl RoomSource for Deck<'_> {
+        fn room_data(&self, room: u32) -> Option<&RoomData> {
+            (room == 7).then_some(self.0)
+        }
+        fn room_character(
+            &self,
+            _: u32,
+            find: CharacterFind<'_>,
+            _: &mut Reports,
+        ) -> Option<SharedCharacter> {
+            (find == CharacterFind::Player).then(|| self.1.clone())
+        }
+    }
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ is missing: no rooms");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let mut reports = Reports::default();
+    let mut module = ScriptModule::new();
+    let deck = RoomData::read(
+        &host,
+        b"Universe\\Systems\\Li01\\Bases\\Rooms\\Li01_08_Deck.ini",
+        &mut module,
+        &mut reports,
+    );
+    let desk = deck
+        .setpoints
+        .iter()
+        .find(|p| p.name.as_deref() == Some(b"Player_Trader"))
+        .expect("the desk")
+        .frame;
+    assert!((desk.pos[1] - 1.102_445).abs() < 1e-5, "{desk:?}");
+
+    let mut engine = engine(&root, (1024, 768));
+    let costume = data.costumes.get_costume(
+        game_sim::data::costume::nickname_id(b"rellan"),
+        &mut reports,
+    );
+    let props = CharacterProperties {
+        costume: Costume {
+            parts: costume.part_ids,
+            accessories: costume.accessory_ids,
+        },
+        ..CharacterProperties::default()
+    };
+    let start = deck
+        .characters
+        .iter()
+        .find(|p| p.char_type == 1)
+        .expect("the player's placement")
+        .frame;
+    assert_eq!(start.pos[1], 0.0, "the deck's floor");
+    let player: SharedCharacter = std::rc::Rc::new(std::cell::RefCell::new(CharacterObject::load(
+        7,
+        &CharacterDesc {
+            props: &props,
+            placement: None,
+            script_spatial: true,
+            frame: start,
+        },
+        &mut CharacterCx {
+            game: &data,
+            engine: Some(&mut engine),
+            reports: &mut reports,
+            shared: &mut CharacterLod::default(),
+        },
+    )));
+    let body = player.borrow().lod.body.expect("a body");
+    let bone = player.borrow().root;
+    let height =
+        |engine: &Engine<RecordingBackend>| engine.scene_handle().instance_position(bone).y;
+
+    let mut manager = ScriptManager::default();
+    manager.bodies.begin(
+        Some(engine.scene_handle()),
+        true,
+        false,
+        Some(&data.costumes.animation_names),
+    );
+    // His idle, as his own script plays it.
+    let slot = (u32::MAX, 1);
+    let play = DeformablePlay {
+        time: 0.0,
+        blend: 0.0,
+        speed: 1.0,
+        scale: 1.0,
+        flags: 2,
+        twist: 0.0,
+    };
+    manager.bodies.start_motion(
+        slot,
+        body,
+        b"Sc_MLBODY_STND_IDLE_000LV_xa_04",
+        &play,
+        None,
+        None,
+    );
+    manager.bodies.advance(body, 0.0, None);
+    let floor = height(&engine);
+    manager.bodies.place_at(&player, &desk);
+    manager.bodies.advance(body, 0.0, None);
+    let at_desk = height(&engine);
+    println!("root bone y: deck {floor}, desk {at_desk}");
+    assert!((at_desk - floor - desk.pos[1]).abs() < 1e-4);
+
+    // Every dealer's desk of every base, the battleships' ship dealers 13 m
+    // below their decks among them.
+    let (mut desks, mut raised, mut lowered) = (0, 0, 0);
+    for base in &data.bases.bases {
+        for room in base.rooms.iter().flatten() {
+            let room = RoomData::read(&host, &room.file, &mut module, &mut reports);
+            for point in &room.setpoints {
+                let name = point.name.as_deref().unwrap_or_default();
+                if ![&b"Player_Trader"[..], b"Player_Equip", b"Player_Ship"]
+                    .iter()
+                    .any(|desk| name.eq_ignore_ascii_case(desk))
+                {
+                    continue;
+                }
+                let y = point.frame.pos[1];
+                manager.bodies.place_at(&player, &point.frame);
+                manager.bodies.advance(body, 0.0, None);
+                let stands = height(&engine) - floor;
+                assert!((stands - y).abs() < 1e-3, "{point:?}: {stands}");
+                desks += 1;
+                raised += i32::from(y > 1.0);
+                lowered += i32::from(y < -13.0);
+            }
+        }
+    }
+    println!("{desks} desks, {raised} raised, {lowered} lowered");
+    assert!(desks > 300 && raised == 14 && lowered == 17);
+
+    // Back on the deck; then a talk with the trader.
+    manager.bodies.place_at(&player, &start);
+    manager.bodies.stop_motion(slot);
+    let id = manager.create_sequence(Some(7), false);
+    let rooms = Deck(&deck, player.clone());
+    let mut cx = ScriptCx {
+        source: &host,
+        module: &mut module,
+        reports: &mut reports,
+        host: &mut NoHost,
+        game: Some(&data),
+        rooms: &rooms,
+        engine: Some(&mut engine),
+        rand: None,
+        light_archs: None,
+        lods: None,
+    };
+    let sequence = manager.sequence_mut(id).expect("listed");
+    sequence.set_name(Some(b"Zs/NPC/Trader/01/A/Stand"));
+    sequence.add_script(
+        b"scripts\\gcs\\GCS_MLStand_W01bB_01.thn",
+        0,
+        Frame::IDENTITY,
+        None,
+        &mut cx,
+    );
+    sequence.play(&mut cx);
+    manager.update(33, &mut cx);
+    manager.update(33, &mut cx);
+    let mark = player.borrow().height;
+    let talking = height(&engine);
+    println!("the talk: height {mark}, root bone y {talking}");
+    assert!(
+        (mark - 1.097_045).abs() < 1e-5,
+        "the trader's `P` mark: {mark}"
+    );
+    assert!((talking - floor - mark).abs() < 0.05, "{talking} {floor}");
 }

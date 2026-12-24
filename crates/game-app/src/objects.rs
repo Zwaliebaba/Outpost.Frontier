@@ -15,8 +15,8 @@
 //! - [`ObjectView`]: where an object's pose, radius, type and vibe are
 //!   read. In single player the shared [`World`] is the view (record 0002:
 //!   the client adds its own state beside the server's object rather than a
-//!   second object), through the handle the create message found. The
-//!   multiplayer view (the client's own simulation) is P5.10's.
+//!   second object), through the handle the create message found. On a
+//!   remote server it is the client's own world (P6.1).
 //!
 //! The game objects' own state (engine instances, effects, the remote
 //! physics simulation) is P5.4b's; [`ClientObject::remote_physics`] only
@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::equip_light::LightSeed;
 use game_sim::data::spatial::{self, BspPartition};
 use game_sim::data::zone::query::Sphere;
 use game_sim::object::{ObjHandle, ObjectKind, World};
@@ -202,6 +203,16 @@ pub trait ObjectView {
         None
     }
 
+    /// The parts of the object's model that went in place
+    /// (`DetachInstanceInPlace`, which destroys their instances): the name
+    /// CRC of each collision group destroyed with the health proxy's or a
+    /// loot fate, a fuse's `fate = disappear` among them, and of each lost
+    /// before the object was made (PT149). A group that came off as debris
+    /// is not one of them: its piece takes the part along.
+    fn vanished_parts(&self, _object: &ClientObject) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// `Slot178` (`CObject::get_physical_radius_r`): the physical sphere's
     /// radius and world centre, which `GameobjPickLod` classifies against
     /// the view and the draw lights the object with; `None` where the view
@@ -255,6 +266,16 @@ pub trait ObjectView {
     /// reference's items are child instances of the owner's tree
     /// (`CAttachedEquip::Connect`), drawn with it. None by default.
     fn equipment_models(&self, _object: &ClientObject) -> Vec<EquipmentModel> {
+        Vec::new()
+    }
+
+    /// The moving parts of the object's own model: each part of its compound
+    /// whose joint has parameters, by the part's name CRC, with them as the
+    /// world's animations left them (`GetJointParams(i, 0)`): the doors of a
+    /// dock or a cargo bay, a station's turning section, the lifeboat's pod
+    /// (PT150). The mounted items on the tree have their own
+    /// ([`Self::instance_joint_params`]).
+    fn moving_parts(&self, _object: &ClientObject) -> Vec<(u32, Vec<f32>)> {
         Vec::new()
     }
 
@@ -314,6 +335,19 @@ impl ObjectView for World {
             .find_ray_collisions(from, to, 6)
             .into_iter()
             .filter_map(|hit| {
+                // A station's moving part is an object of its own there, with
+                // its instance's place and sphere.
+                if self.free_part(hit.user_key).is_some() {
+                    let instance = self.instance_of_key(hit.user_key, hit.part_id)?;
+                    let (radius, _) = self.scene().instance_own_extent(Some(instance))?;
+                    let place = self.scene().instance_transform(Some(instance));
+                    return Some(crate::sun_effect::SunRayHit {
+                        object: 0,
+                        shield: false,
+                        position: place.translation,
+                        radius,
+                    });
+                }
                 let h = ObjHandle::from_key(hit.user_key);
                 let o = self.get(h)?;
                 let (radius, _) = self.centered_radius(h)?;
@@ -324,6 +358,24 @@ impl ObjectView for World {
                     radius,
                 })
             })
+            .collect()
+    }
+
+    fn vanished_parts(&self, object: &ClientObject) -> Vec<u32> {
+        use game_sim::equip::Fate;
+        use game_sim::object::damage::GroupState;
+        let Some(eq) = object
+            .handle
+            .and_then(|h| self.get(h))
+            .and_then(|o| o.equipped.as_deref())
+        else {
+            return Vec::new();
+        };
+        eq.arch_groups
+            .iter()
+            .filter(|g| g.separable && g.state == GroupState::Destroyed)
+            .filter(|g| matches!(g.fate, Fate::HealthProxy | Fate::Loot | Fate::LootSilent))
+            .map(|g| neuron_core::hash::name_crc32(&g.name))
             .collect()
     }
 
@@ -406,6 +458,39 @@ impl ObjectView for World {
                 })
             })
             .collect()
+    }
+
+    fn moving_parts(&self, object: &ClientObject) -> Vec<(u32, Vec<f32>)> {
+        let Some(root) = object
+            .handle
+            .and_then(|h| self.get(h))
+            .and_then(|o| o.engine.instance)
+        else {
+            return Vec::new();
+        };
+        let scene = self.scene();
+        let Some(compound) = scene.instance_compound(root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(parent) = stack.pop() {
+            let mut cursor = None;
+            while let Some(child) = scene.related_instance(Some(parent), 1, cursor) {
+                cursor = Some(child);
+                // A mounted item's instance is no part or its own compound's.
+                if scene.instance_compound(child) != Some(compound) {
+                    continue;
+                }
+                let (_, part) = scene.instance_name(Some(child));
+                let params = scene.joint_params(Some(child), 0).unwrap_or_default();
+                if !params.is_empty() {
+                    out.push((part, params));
+                }
+                stack.push(child);
+            }
+        }
+        out
     }
 
     fn instance_joint_params(&self, instance: InstanceId) -> Vec<Vec<f32>> {
@@ -628,7 +713,7 @@ pub struct ClientObjects {
     pub attitude_cache: AttitudeCache,
     /// The running lights each object's light wrappers made
     /// ([`ClientObjects::activate_lights`]).
-    pub light_seeds: BTreeMap<GameobjKey, Vec<crate::equip_light::LightSeed>>,
+    pub light_seeds: BTreeMap<GameobjKey, Vec<LightSeed>>,
     /// The objects `Slot15c(true)` marked ([`ClientObjects::mark_done`]).
     done: std::collections::BTreeSet<GameobjKey>,
 }
@@ -705,15 +790,17 @@ impl ClientObjects {
     /// hardpoint's frame on the instance it was found on, and
     /// `CliEquipLightInit` draws the blink period's jitter, then its phase
     /// (`client_equip_fx.cpp`); its seed is kept for the space effects
-    /// ([`crate::equip_light`]). The number of lights is returned.
+    /// ([`crate::equip_light`]). From then on the wrappers hear their items
+    /// ([`ClientObjects::follow_lights`]). The number of lights is returned.
     #[track_caller]
     pub fn activate_lights(
         &mut self,
-        world: &game_sim::object::World,
+        world: &mut game_sim::object::World,
         object: ObjHandle,
         key: GameobjKey,
     ) -> usize {
-        let lights: Vec<(u16, u32, Option<u32>, neuron_core::math::Transform)> = world
+        world.connect_client_lights(object);
+        let lights: Vec<LightSeed> = world
             .get(object)
             .and_then(|o| o.equipped.as_deref())
             .map(|eq| {
@@ -722,35 +809,36 @@ impl ClientObjects {
                     .into_iter()
                     .filter_map(|slot| eq.equipment.get(slot))
                     .filter(|e| e.is_active())
-                    .filter_map(|e| {
-                        let mount = e.mount.as_ref().filter(|m| m.connected)?;
-                        Some((
-                            e.id,
-                            e.arch_id,
-                            mount.instance.map(|i| i.index()),
-                            neuron_core::math::Transform::new(mount.orientation, mount.position),
-                        ))
-                    })
+                    .filter_map(LightSeed::at_mount)
                     .collect()
             })
             .unwrap_or_default();
         let count = lights.len();
-        for (equip, arch, instance, local) in lights {
-            let period_rand = self.rand.rand();
-            let phase_rand = self.rand.rand();
-            self.light_seeds
-                .entry(key)
-                .or_default()
-                .push(crate::equip_light::LightSeed {
-                    equip,
-                    arch,
-                    instance,
-                    local,
-                    period_rand,
-                    phase_rand,
-                });
+        for mut seed in lights {
+            seed.period_rand = self.rand.rand();
+            seed.phase_rand = self.rand.rand();
+            self.light_seeds.entry(key).or_default().push(seed);
         }
         count
+    }
+
+    /// `FCliLightEquipFx::notify` for the lights switched since the last
+    /// call ([`game_sim::object::World::take_light_switches`]): one that
+    /// goes off leaves the object's effects, one that goes on joins them at
+    /// the end. An object, or an item's part, that went since then takes
+    /// its lights along.
+    pub fn follow_lights(&mut self, world: &mut game_sim::object::World) {
+        for switch in world.take_light_switches() {
+            let key = world.get(switch.object).and_then(|o| {
+                let (key, object) = self.find(o.simple.id, 0)?;
+                (object.handle == Some(switch.object)).then_some(key)
+            });
+            let Some(key) = key else { continue };
+            let seeds = self.light_seeds.entry(key).or_default();
+            seeds.retain(|s| s.equip != switch.equip);
+            seeds.extend(switch.lit);
+            self.sweep_lights(world, key);
+        }
     }
 
     /// `FCliLightEquipFx::notify(EquipDestroying)`: the lights of `key`
@@ -1108,6 +1196,7 @@ impl ClientObjects {
             list.retain(|(k, _)| keep.contains(k));
         }
         self.attitude_cache.retain(keep);
+        self.light_seeds.retain(|k, _| keep.contains(k));
         self.done.retain(|k| keep.contains(k));
         self.large_solars.clear();
         self.free_spatial();

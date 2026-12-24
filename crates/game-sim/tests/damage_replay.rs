@@ -302,6 +302,8 @@ fn munition_hits_replay_the_oracle() {
     }
     print!("{summary}");
     let _ = std::fs::write(dir.join("rust-damage-replay.txt"), &summary);
+    assert!(checked > 0, "no munition hits in {}", dir.display());
+    assert!(collisions > 0, "no collision damages in {}", dir.display());
     assert_eq!(mismatched + collision_mismatched, 0, "{summary}");
 }
 

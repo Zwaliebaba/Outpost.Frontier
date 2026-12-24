@@ -270,6 +270,9 @@ pub fn remove_player(cx: &mut Cx<'_>, system: u32, session: u32) {
 /// `StarSystem::player_switched_out`: `remove_player`, the player's pending
 /// visits flushed, `SystemExit` to the bus when there is a destination,
 /// and in single player the system unloaded (`SystemUnloaded`, `unload`).
+/// The client has entered the destination by then: when that is the same
+/// system, the unload leaves the client's new objects ([`Unload::Entered`],
+/// PT293).
 pub fn player_switched_out(cx: &mut Cx<'_>, system: u32, session: u32, destination: u32) {
     remove_player(cx, system, session);
     if let Some(slot) = cx.logic.players.get_mut(session) {
@@ -287,13 +290,32 @@ pub fn player_switched_out(cx: &mut Cx<'_>, system: u32, session: u32, destinati
     }
     let loaded = system_mut(cx, system).is_some_and(|s| s.loaded);
     if cx.world.config().single_player && loaded {
-        shutdown(cx, system);
+        let how = if destination == system {
+            Unload::Entered
+        } else {
+            Unload::Whole
+        };
+        shutdown_as(cx, system, how);
     }
+}
+
+/// What a system's unload takes from the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unload {
+    /// Everything.
+    Whole,
+    /// Not what the client's entry has made
+    /// ([`game_sim::object::World::unload_system_entered_anew`]).
+    Entered,
 }
 
 /// `StarSystem::shutdown`: a loaded system's flag cleared, `SystemUnloaded`
 /// to the bus, then `unload`.
 pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
+    shutdown_as(cx, system, Unload::Whole);
+}
+
+fn shutdown_as(cx: &mut Cx<'_>, system: u32, how: Unload) {
     let Some(s) = system_mut(cx, system) else {
         return;
     };
@@ -305,7 +327,7 @@ pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
         ControllerId::BROADCAST,
         &mut ControllerMessage::SystemUnloaded { system },
     );
-    unload(cx, system);
+    unload(cx, system, how);
 }
 
 /// `StarSystem::unload`: every observer goes, then the world's lists,
@@ -313,12 +335,15 @@ pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
 /// `shutdown` it does not clear the loaded flag, as in the C++. In single
 /// player the C++ deletes only the server's wrappers and the client keeps
 /// its objects; the shared world loses them here (D613).
-fn unload(cx: &mut Cx<'_>, system: u32) {
+fn unload(cx: &mut Cx<'_>, system: u32, how: Unload) {
     if let Some(s) = system_mut(cx, system) {
         s.observers.clear();
     }
     cx.world.free_solar_partition(system);
-    cx.world.unload_system(system);
+    match how {
+        Unload::Whole => cx.world.unload_system(system),
+        Unload::Entered => cx.world.unload_system_entered_anew(system),
+    };
 }
 
 /// `StarSystem::queue_dock`: a ship joins the dock queue, which the next
@@ -760,12 +785,6 @@ pub struct MunitionHit {
     pub position: Vector,
 }
 
-/// `StarSystem::find_object`: the object with the id in the system's lists,
-/// which an object in transit has left.
-fn system_object(world: &World, system: u32, id: u32) -> Option<ObjHandle> {
-    crate::replication::find_in_system(world, system, id).filter(|&h| !world.in_transit(h))
-}
-
 /// `StarSystem::munition_collision(Info)` (`Server/server_classes.cpp:
 /// 9188`) for a client's report: the object hit and the shooter are the
 /// system's (`find_object`); a target that is missing or destroyed takes
@@ -776,10 +795,10 @@ fn system_object(world: &World, system: u32, id: u32) -> Option<ObjHandle> {
 /// rest. A munition archetype the data lacks, which the C++ reads through
 /// null, deals nothing (D932).
 pub fn munition_collision(cx: &mut Cx<'_>, system: u32, hit: &MunitionHit) {
-    let Some(target) = system_object(cx.world, system, hit.object) else {
+    let Some(target) = cx.world.find_in_system(system, hit.object) else {
         return;
     };
-    let shooter = system_object(cx.world, system, hit.shooter);
+    let shooter = cx.world.find_in_system(system, hit.shooter);
     if is_destroyed(cx, target) {
         return;
     }
@@ -812,7 +831,7 @@ pub fn collision_damage(
     target_sub: game_sim::equip::SubObjId,
     damage: f32,
 ) {
-    let source_object = system_object(cx.world, system, source);
+    let source_object = cx.world.find_in_system(system, source);
     if is_destroyed(cx, target) {
         return;
     }
@@ -833,7 +852,7 @@ pub fn collision_damage(
 /// system's object, unless destroyed or invincible (`is_invincible`, the
 /// protect flag), is destroyed (kind 1) by `killer`.
 pub fn badlands_collision(cx: &mut Cx<'_>, system: u32, object: u32, killer: u32) {
-    let Some(h) = system_object(cx.world, system, object) else {
+    let Some(h) = cx.world.find_in_system(system, object) else {
         return;
     };
     if is_destroyed(cx, h) || cx.logic.objects.get(h).is_some_and(|o| o.invincible) {
@@ -862,14 +881,16 @@ pub fn step_system(cx: &mut Cx<'_>, system: u32, dt: f32) -> u32 {
     iterations
 }
 
-/// `Server_StepSystems`: each distinct system of the active players, in
-/// session order, once; a system id with no entry is skipped. A
-/// multiplayer server's `AnimDB::Update` runs inside the world's step. The
+/// `Server_StepSystems` (`IServerImpl.cpp:4244`): on a multiplayer server
+/// `AnimDB::Update` first, once for the frame ([`World::frame_anim`]); then
+/// each distinct system of the active players, in session order, once; a
+/// system id with no entry is skipped. The
 /// frame loop advances the global time (`Timing::UpdateGlobalTime`,
 /// `World::update_global_time`), not this. With the harness's
 /// [`ServerWorld::step_system`] set, that system alone is stepped.
 pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
     initialize(cx);
+    cx.world.frame_anim(dt);
     // The harness's system alone (`GOracleSimHooks.StepSystemId`).
     let forced = cx.logic.server_world.step_system;
     if forced != 0 {

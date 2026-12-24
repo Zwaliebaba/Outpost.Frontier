@@ -2275,7 +2275,7 @@ pub fn ship_switched_in(
 /// player's slot ([`crate::saves::auto_save`]); in single player the ship
 /// is marked for the client, which keeps it past the server's destroy, and
 /// with the player's own ship its dock, past the system's unload
-/// ([`World::hold_for_client`], O64; D2043).
+/// ([`World::hold_landing_for_client`], O64; D2043).
 pub fn object_landed(cx: &mut Cx<'_>, system: u32, index: usize, id: u32, dock: u32, base: u32) {
     let Some(player) = observer(cx, system, index).map(|v| v.player) else {
         return;
@@ -2306,11 +2306,11 @@ pub fn object_landed(cx: &mut Cx<'_>, system: u32, index: usize, id: u32, dock: 
     // server let go of it: an NPC's is destroyed right after this, with no
     // destroy packet, and the player's goes with the unload of the system
     // that follows, its dock too. The world hands them over to the client
-    // there (`World::hold_for_client`, O64; D2043, PT127).
+    // there (`World::hold_landing_for_client`, O64; D2043, PT127).
     let landing = [Some(id), (id == own_ship).then_some(dock)];
     for object in landing.into_iter().flatten() {
         if let Some(h) = cx.world.find(object) {
-            cx.world.hold_for_client(h);
+            cx.world.hold_landing_for_client(h);
         }
     }
 }
@@ -2736,7 +2736,7 @@ pub fn notify_go_tradelane(
 /// `TradelaneExit` and the lane left, except that the ship itself also
 /// hears the event when nobody owns it, a destroyed ship does not, and the
 /// event is the "left the lane" form (no exit ring, speed or fast exit);
-/// then `STOPTRADELANE` (the ship, the rings).
+/// then `STOPTRADELANE` (the ship alone).
 pub fn stop_tradelane(cx: &mut Cx<'_>, system: u32, ship_id: u32, entrance: u32, exit: u32) {
     let event = LaneEvent {
         ship: ship_id,
@@ -2744,24 +2744,20 @@ pub fn stop_tradelane(cx: &mut Cx<'_>, system: u32, ship_id: u32, entrance: u32,
         ..LaneEvent::default()
     };
     let skip = lane_ships_left(cx, system, &event, exit);
-    // In single player the players hear the stop with no rings, as
-    // rpclocal marshals it: `MarshalStopTradelane`
-    // (`rpclocal/rpc_payload_ch1.cpp`) writes the ship id and leaves both
-    // ring fields 0, so the client's `SendCommonStopTradeLane` reads 0/0.
+    // The players hear the stop with no rings: rpclocal's
+    // `MarshalStopTradelane` (`rpclocal/rpc_payload_ch1.cpp`) and the
+    // dedicated server's `CClientImpl::SendCommonStopTradeLane`
+    // (`RemoteClient/ClientImpl.cpp:112`, PT274) write the ship id and leave
+    // both ring fields 0, so the client's `SendCommonStopTradeLane` reads 0/0.
     // The bus and the ships' behaviours keep the rings (`Cnd_TLExited` on
     // a ring fires). The player's behaviour takes its lane order from this
     // message (`TradeLaneIClientStopTradelane`), so a following player's
     // order is cleared as in the reference (PT57).
-    let (ring1, ring2) = if single_player(cx.world) {
-        (0, 0)
-    } else {
-        (entrance, exit)
-    };
     for player in players_seeing(cx, system, ship_id, Some(skip)) {
         let message = StopTradeLane {
             ship_id,
-            tradelane_ring1: ring1,
-            tradelane_ring2: ring2,
+            tradelane_ring1: 0,
+            tradelane_ring2: 0,
         };
         send_common(cx.logic, player, message);
     }

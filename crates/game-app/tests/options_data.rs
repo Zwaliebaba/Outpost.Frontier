@@ -30,6 +30,7 @@ use game_app::oracle::json::OracleJson;
 use game_app::oracle::tree::{FlatNode, flatten_from, node_fields};
 use game_app::perf_options::PerfOptions;
 use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
+use neuron_client::ui::controls::scroll::UiScroll;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::tooltip::Rollover;
 use neuron_client::ui::message::{ButtonAction, KeyMods, MouseButton};
@@ -656,6 +657,30 @@ fn the_audio_sliders_preview_and_a_release_stops_the_preview() {
         Property::ChildButtonUp(c.opt_scroll[1].unwrap()),
     );
     assert!(log.borrow().is_empty());
+}
+
+/// A row the list locks during a game (`option = ..., slider, true`): its
+/// slider is grey and takes no mouse there (`SetOptionRowGreyed`), and is
+/// free on the main menu's page. The shipped list locks no slider it shows.
+#[test]
+fn a_locked_rows_slider_is_grey_during_a_game_only() {
+    let Some((mut ui, mut nav, mut host, win, _)) = at_rest() else {
+        return;
+    };
+    // The voice's volume, row 1 of the audio page.
+    state_mut(&mut ui, win).lists.audio[1].byte15 = true;
+    let slider = state(&ui, win).c.opt_scroll[1].unwrap();
+    let locked = |ui: &Ui| {
+        let s = ui.widget::<UiScroll>(slider).unwrap();
+        (s.custom_color_on, !s.active)
+    };
+    go_to_page(&mut ui, &mut nav, &mut host, win, 3);
+    assert_eq!(locked(&ui), (false, false), "the main menu's page");
+    state_mut(&mut ui, win).in_game = true;
+    go_to_page(&mut ui, &mut nav, &mut host, win, 1);
+    assert_eq!(locked(&ui), (false, false), "another page's row");
+    go_to_page(&mut ui, &mut nav, &mut host, win, 3);
+    assert_eq!(locked(&ui), (true, true), "during a game");
 }
 
 #[test]

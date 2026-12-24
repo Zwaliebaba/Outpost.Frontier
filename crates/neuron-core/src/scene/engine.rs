@@ -27,10 +27,10 @@
 //! reference's engine-owned `IInstanceTransform`).
 //! [`Engine::update_instance`] composes world transforms down the tree.
 //!
-//! Instances and archetypes are arena slots named by ids where the
-//! reference uses pointers. The root-instance map is keyed by the id, so
-//! [`Engine::find_mapped_instance`] walks the roots in creation order
-//! rather than by address (divergence register).
+//! Instances and archetypes are named by ids, never given twice
+//! ([`Slots`]), where the reference uses pointers. The root-instance map is
+//! keyed by the id, so [`Engine::find_mapped_instance`] walks the roots in
+//! creation order rather than by address (divergence register).
 //!
 //! [`joint`]: super::joint
 
@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diag::{DumpFlags, dump};
 use crate::hash::{c_str, name_crc32};
 use crate::math::{Matrix, Transform, Vector, inverse_transform, mul_transform, transform_xform};
+use crate::util::slots::Slots;
 use crate::vfs::{FileSystem, FindToken, FsDesc, VfsError};
 
 use super::joint::{JointKind, JointPayload, RECORD_HEADER_BYTES, RECORD_NAME_BYTES, joint_local};
@@ -282,9 +283,9 @@ const ANONYMOUS_LIMIT: u32 = u32::MAX;
 /// The engine.
 #[derive(Default)]
 pub struct Engine {
-    archetypes: Vec<Option<Archetype>>,
+    archetypes: Slots<Archetype>,
     by_crc: BTreeMap<u32, ArchetypeId>,
-    instances: Vec<Option<Instance>>,
+    instances: Slots<Instance>,
     roots: BTreeSet<InstanceId>,
     components: Vec<Box<dyn EngineComponent>>,
     search_path: Option<Box<SearchPathFn>>,
@@ -294,8 +295,8 @@ pub struct Engine {
 impl core::fmt::Debug for Engine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Engine")
-            .field("archetypes", &self.archetypes.len())
-            .field("instances", &self.instances.len())
+            .field("archetypes", &self.archetypes.given())
+            .field("instances", &self.instances.given())
             .field("components", &self.components)
             .finish_non_exhaustive()
     }
@@ -357,26 +358,24 @@ impl Engine {
     pub fn archetypes(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
         self.archetypes
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((ArchetypeId(i as u32), a.as_ref()?)))
+            .map(|(i, a)| (ArchetypeId(i as u32), a))
     }
 
     /// Every instance that exists, in id order.
     pub fn instances(&self) -> impl Iterator<Item = (InstanceId, &Instance)> {
         self.instances
             .iter()
-            .enumerate()
-            .filter_map(|(i, a)| Some((InstanceId(i as u32), a.as_ref()?)))
+            .map(|(i, a)| (InstanceId(i as u32), a))
     }
 
     /// The archetype `id`, while it exists.
     #[must_use]
     pub fn archetype(&self, id: ArchetypeId) -> Option<&Archetype> {
-        self.archetypes.get(id.0 as usize)?.as_ref()
+        self.archetypes.get(id.0 as usize)
     }
 
     fn archetype_mut(&mut self, id: ArchetypeId) -> Option<&mut Archetype> {
-        self.archetypes.get_mut(id.0 as usize)?.as_mut()
+        self.archetypes.get_mut(id.0 as usize)
     }
 
     /// `FindArchetype` without its reference: the archetype with name CRC
@@ -430,7 +429,7 @@ impl Engine {
         for component in &mut self.components {
             component.destroy_archetype(id);
         }
-        if let Some(archetype) = self.archetypes[id.0 as usize].take() {
+        if let Some(archetype) = self.archetypes.take(id.0 as usize) {
             if self.by_crc.get(&archetype.crc) == Some(&id) {
                 self.by_crc.remove(&archetype.crc);
             } else {
@@ -463,14 +462,14 @@ impl Engine {
                 }
             }
         };
-        let id = ArchetypeId(u32::try_from(self.archetypes.len()).unwrap_or(u32::MAX));
-        self.archetypes.push(Some(Archetype {
+        let index = self.archetypes.push(Archetype {
             name,
             crc,
             ref_count: 0,
             children: Vec::new(),
             constraints: Vec::new(),
-        }));
+        });
+        let id = ArchetypeId(u32::try_from(index).unwrap_or(u32::MAX));
         self.by_crc.entry(crc).or_insert(id);
         self.add_ref_handle(id);
         id
@@ -676,12 +675,12 @@ impl Engine {
     /// The instance `id`, while it exists.
     #[must_use]
     pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
-        self.instances.get(id.0 as usize)?.as_ref()
+        self.instances.get(id.0 as usize)
     }
 
     /// The instance `id`, while it exists.
     pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
-        self.instances.get_mut(id.0 as usize)?.as_mut()
+        self.instances.get_mut(id.0 as usize)
     }
 
     fn get(&self, id: InstanceId) -> &Instance {
@@ -694,10 +693,15 @@ impl Engine {
             .unwrap_or_else(|| unreachable!("live instance"))
     }
 
+    /// The pages held of the instances and of the archetypes.
+    #[cfg(test)]
+    pub(super) fn held_pages(&self) -> [usize; 2] {
+        [self.instances.pages(), self.archetypes.pages()]
+    }
+
     fn alloc_instance(&mut self, archetype: ArchetypeId) -> InstanceId {
-        let id = InstanceId(u32::try_from(self.instances.len()).unwrap_or(u32::MAX));
-        self.instances.push(Some(Instance::new(archetype)));
-        id
+        let index = self.instances.push(Instance::new(archetype));
+        InstanceId(u32::try_from(index).unwrap_or(u32::MAX))
     }
 
     /// The roots of instance trees the engine keeps (`Instances`), in id
@@ -910,7 +914,7 @@ impl Engine {
             component.destroy_instance(id);
         }
         self.roots.remove(&id);
-        let Some(instance) = self.instances[id.0 as usize].take() else {
+        let Some(instance) = self.instances.take(id.0 as usize) else {
             return;
         };
         self.release_handle(instance.archetype);
@@ -923,6 +927,13 @@ impl Engine {
     #[must_use]
     pub fn instance_archetype(&self, id: InstanceId) -> Option<ArchetypeId> {
         Some(self.instance(id)?.archetype)
+    }
+
+    /// The compound an instance is a part of, its root part included;
+    /// `None` for an instance that is not a part.
+    #[must_use]
+    pub fn instance_compound(&self, id: InstanceId) -> Option<ArchetypeId> {
+        Some(self.instance(id)?.part?.0)
     }
 
     /// `GetInstanceName`: the part's object name and its CRC, `None` and 0
@@ -1380,6 +1391,28 @@ impl Engine {
         self.compute_extent(id, flags & 1 == 0)
     }
 
+    /// `GetInstanceExtent(instance, 0)` on a shared scene: what
+    /// [`Engine::instance_extent`] answers, a stale extent computed again
+    /// without being kept. `None` for a missing instance.
+    #[must_use]
+    pub fn subtree_extent(&self, id: Option<InstanceId>) -> Option<(f32, Vector)> {
+        let id = id.filter(|&id| self.instance(id).is_some())?;
+        Some(self.peek_extent(id))
+    }
+
+    fn peek_extent(&self, id: InstanceId) -> (f32, Vector) {
+        let instance = self.get(id);
+        if instance.extent > 0.0 {
+            return (instance.extent, instance.extent_vec);
+        }
+        let spheres: Vec<_> = self
+            .children_of(id)
+            .into_iter()
+            .map(|at| self.peek_extent(at))
+            .collect();
+        self.enclose(id, &spheres)
+    }
+
     /// `EngineComputeInstanceExtent`.
     fn compute_extent(&mut self, id: InstanceId, recursive: bool) -> (f32, Vector) {
         let instance = self.get(id);
@@ -1389,6 +1422,35 @@ impl Engine {
         if instance.extent > 0.0 {
             return (instance.extent, instance.extent_vec);
         }
+        // The reference computes every child's extent a second time for
+        // the radius; the cached result is the same.
+        let spheres: Vec<_> = self
+            .children_of(id)
+            .into_iter()
+            .map(|at| self.compute_extent(at, true))
+            .collect();
+        let (radius, centre) = self.enclose(id, &spheres);
+        let instance = self.get_mut(id);
+        instance.extent = radius;
+        instance.extent_vec = centre;
+        (radius, centre)
+    }
+
+    /// The children of `id` in their order.
+    fn children_of(&self, id: InstanceId) -> Vec<InstanceId> {
+        let mut children = Vec::new();
+        let mut child = self.get(id).first_child;
+        while let Some(at) = child {
+            children.push(at);
+            child = self.get(at).next_sibling;
+        }
+        children
+    }
+
+    /// The sphere around an instance's own one and its children's
+    /// (`spheres`, in the children's order and spaces), in its space.
+    fn enclose(&self, id: InstanceId, spheres: &[(f32, Vector)]) -> (f32, Vector) {
+        let instance = self.get(id);
         let world = instance.transform.matrix;
         let own_r = instance.transform.extra;
         let own_world = transform_xform(&world, instance.transform.extra_vec).to_words();
@@ -1397,16 +1459,9 @@ impl Engine {
             core::array::from_fn(|a| r(f64::from(own_world[a]) - f64::from(own_r)));
         let mut max_v: [f32; 3] =
             core::array::from_fn(|a| r(f64::from(own_world[a]) + f64::from(own_r)));
-        let mut children = Vec::new();
-        let mut child = self.get(id).first_child;
-        while let Some(at) = child {
-            children.push(at);
-            child = self.get(at).next_sibling;
-        }
-        let mut child_spheres = Vec::with_capacity(children.len());
-        for &at in &children {
+        let mut child_spheres = Vec::with_capacity(spheres.len());
+        for (at, &(child_r, child_local)) in self.children_of(id).into_iter().zip(spheres) {
             let child_xf = self.get(at).transform.matrix;
-            let (child_r, child_local) = self.compute_extent(at, true);
             let child_world = transform_xform(&child_xf, child_local).to_words();
             for a in 0..3 {
                 let lo = r(f64::from(child_world[a]) - f64::from(child_r));
@@ -1433,22 +1488,16 @@ impl Engine {
         if own_sphere > f64::from(radius) {
             radius = r(own_sphere);
         }
-        // The reference computes every child's extent a second time here;
-        // the cached result is the same.
-        for &at in &children {
-            let child_xf = self.get(at).transform.matrix;
-            let (child_r, child_local) = self.compute_extent(at, true);
-            let child_world = transform_xform(&child_xf, child_local).to_words();
-            let child_sphere = r(distance(&child_world, &centre) + f64::from(child_r));
+        for (child_r, child_world) in &child_spheres {
+            let child_sphere = r(distance(child_world, &centre) + f64::from(*child_r));
             if child_sphere > radius {
                 radius = child_sphere;
             }
         }
-        let local_centre = inverse_transform(&world, Vector::from_words(centre));
-        let instance = self.get_mut(id);
-        instance.extent = radius;
-        instance.extent_vec = local_centre;
-        (radius, local_centre)
+        (
+            radius,
+            inverse_transform(&world, Vector::from_words(centre)),
+        )
     }
 }
 

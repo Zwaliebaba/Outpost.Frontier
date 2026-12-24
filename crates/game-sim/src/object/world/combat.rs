@@ -724,13 +724,9 @@ impl World {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(events.len());
         for ev in events {
-            let (a, b) = (
-                ObjHandle::from_key(ev.object_a),
-                ObjHandle::from_key(ev.object_b),
-            );
             let (Some((a, sub_a)), Some((b, sub_b))) = (
-                self.part_sub_obj(a, ev.part_id_a),
-                self.part_sub_obj(b, ev.part_id_b),
+                self.part_sub_obj(ev.object_a, ev.part_id_a),
+                self.part_sub_obj(ev.object_b, ev.part_id_b),
             ) else {
                 continue;
             };
@@ -812,11 +808,15 @@ impl World {
     }
 
     /// `StarSystem_ResolveCollisionSide` (`Server/IServerImpl.cpp:3610`):
-    /// the object and the sub-object of a body's part. An equipped object
+    /// the object and the sub-object of a body's part. A solar's free part
+    /// stands for the solar (`GetRoot`, PT229). An equipped object
     /// hit anywhere but on its shield gives the hit to its first shield
     /// while that shield is functioning (`:3667-3678`).
-    fn part_sub_obj(&self, h: ObjHandle, part_id: u32) -> Option<(ObjHandle, SubObjId)> {
-        let o = self.objects.get(h)?;
+    fn part_sub_obj(&self, key: u64, part_id: u32) -> Option<(ObjHandle, SubObjId)> {
+        let h = ObjHandle::from_key(key);
+        let o = self
+            .objects
+            .get(self.free_part(key).map_or(h, |(owner, _)| owner))?;
         if o.is(class::BEAM) {
             return Some((h, SUBOBJ_ID_ROOT));
         }
@@ -829,8 +829,8 @@ impl World {
         {
             (owner, equip)
         } else {
-            let instance = o.part_to_inst(part_id).or(o.engine.instance);
-            let root = self.root_object(h);
+            let instance = self.instance_of_key(key, part_id);
+            let root = self.root_of_key(key);
             (root, self.inst_to_sub_obj_id(root, instance))
         };
         if neuron_core::id::sub_object::is_shield_equip_id(sub) {
@@ -984,7 +984,9 @@ impl World {
         point: Vector,
         hooks: &mut dyn ServerHooks,
     ) {
-        let shooter_object = self.find(shooter);
+        // `find_object` in the target's system (PT273).
+        let system = self.get(target).map_or(0, |o| o.physical.system);
+        let shooter_object = self.find_in_system(system, shooter);
         self.munition_collision_from(target, shooter, shooter_object, munition, sub, point, hooks);
     }
 
@@ -1233,7 +1235,7 @@ impl World {
             };
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             let Some(eq) = o.equipped.as_deref_mut() else {
@@ -1258,7 +1260,11 @@ impl World {
                 let max = equip.arch.hit_pts;
                 let crate::equip::Equip { kind, events, .. } = equip;
                 if let EquipKind::Shield(s) = kind {
-                    s.set_hit_points(entry.hit_pts, status, now, events);
+                    if owned.cause == damage::CAUSE_SHIELD_BATTERY {
+                        s.battery_boost(entry.hit_pts, status, now, events);
+                    } else {
+                        s.set_hit_points(entry.hit_pts, status, now, events);
+                    }
                 } else if let EquipKind::Cargo(c) = kind
                     && stack_rule
                     && c.count > 1
@@ -1328,7 +1334,7 @@ impl World {
         for entry in entries {
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             if let KindData::Loot(l) = &mut o.data {
@@ -1355,13 +1361,10 @@ impl World {
                 match kind {
                     EquipKind::Shield(s) => {
                         if battery {
-                            // `CEShield::ShieldBatteryBoost`.
-                            if !(s.max_hit_pts > 0.0) {
-                                continue;
-                            }
-                            s.offline_end_time = 0.0;
+                            s.battery_boost(entry.hit_pts, status, now, events);
+                        } else {
+                            s.set_hit_points(entry.hit_pts, status, now, events);
                         }
-                        s.set_hit_points(entry.hit_pts, status, now, events);
                     }
                     EquipKind::Cargo(c) if c.count > 1 && entry.hit_pts == 0.0 => {
                         c.remove_from_stack(1, max);
@@ -1718,16 +1721,7 @@ impl World {
                 }
             }
         }
-        let mut none = Vec::new();
-        for id in self.group_ids(h) {
-            let killed = self
-                .group(h, id)
-                .is_some_and(|g| g.state == GroupState::Killed);
-            if killed {
-                self.destroy_lower_groups(h, id, &mut none);
-                none.extend(self.destroy_group_state(h, id));
-            }
-        }
+        self.destroy_dead_groups(h);
         out
     }
 
@@ -1909,8 +1903,9 @@ impl World {
 
     /// `CArchGroupManager::DestroyGroups(List)` (`common_carchgroup.cpp:
     /// 834-866`): each entry for a group with a fate kills that group with
-    /// it unless it is dead already, then every killed group destroys its
-    /// lower groups and itself. The separations, in order.
+    /// it unless it is dead already, then every killed group ends the
+    /// owner's animations (`flush_animations`), destroys its lower groups
+    /// and itself. The separations, in order.
     pub(crate) fn destroy_groups(
         &mut self,
         h: ObjHandle,
@@ -1939,11 +1934,21 @@ impl World {
                 }
             }
         }
+        out.extend(self.destroy_dead_groups(h));
+        out
+    }
+
+    /// `CArchGroupManager::DestroyDeadGroups` (`common_carchgroup.cpp:
+    /// 818-834`): every killed group destroys its lower groups and itself.
+    /// The separations, in order.
+    pub(crate) fn destroy_dead_groups(&mut self, h: ObjHandle) -> Vec<GroupSeparation> {
+        let mut out = Vec::new();
         for id in self.group_ids(h) {
             let killed = self
                 .group(h, id)
                 .is_some_and(|g| g.state == GroupState::Killed);
             if killed {
+                self.flush_bay_animation(h);
                 self.destroy_lower_groups(h, id, &mut out);
                 out.extend(self.destroy_group_state(h, id));
             }
@@ -2521,7 +2526,10 @@ impl World {
     }
 
     /// The sphere of an object's body (centre of mass and the core's
-    /// radius), or its position and centred radius without one.
+    /// radius); without one, the sphere around its instance tree
+    /// (`get_physical_radius_r`, `common_cobject.cpp:548`: the extent
+    /// placed by the object's own frame), and without an instance either,
+    /// the object's own radius at its position.
     pub(crate) fn body_sphere(&self, h: ObjHandle) -> (f32, Vector) {
         let Some(o) = self.objects.get(h) else {
             return (0.0, Vector::ZERO);
@@ -2531,15 +2539,20 @@ impl World {
         {
             return (core.upper_limit_radius, center);
         }
+        if let Some((radius, centre)) = self.scene.subtree_extent(o.engine.instance) {
+            let frame = neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+            return (radius, neuron_core::math::transform_xform(&frame, centre));
+        }
         (o.engine.radius, o.engine.position)
     }
 
     /// Whether the blast's sphere query can find `h`: not while its body's
     /// collisions are off (`PhysicsWorld::in_queries`), as for a missile
     /// that has had its contact in the step whose collisions set off the
-    /// blast. An object without a body is measured by its engine sphere.
+    /// blast, and not an object without a body, which the physics does not
+    /// know.
     fn blast_finds(&self, h: ObjHandle) -> bool {
-        self.body(h).is_none_or(|(system, body)| {
+        self.body(h).is_some_and(|(system, body)| {
             self.physics
                 .world(system)
                 .is_none_or(|w| w.in_queries(body))
@@ -2733,12 +2746,15 @@ impl World {
                     .is_some_and(|o| !o.dead && (o.equipped.is_some() || takes_blast(o.kind)))
             })
             .collect();
-        let inflictor_owner = self
-            .find(inflictor)
+        // `find_object(Blast.InflictorId)` in the blast's own system: whoever
+        // has left it owns the damage no more, and the PvP gate does not
+        // hold it (PT273).
+        let source = self.find_in_system(system, inflictor);
+        let inflictor_owner = source
             .and_then(|i| self.objects.get(i))
             .map_or(0, |o| o.simple.owner_player);
         for h in candidates {
-            if hooks.pvp_blocked(self, self.find(inflictor), h) {
+            if hooks.pvp_blocked(self, source, h) {
                 continue;
             }
             if self.objects.get(h).is_some_and(|o| o.equipped.is_none()) {

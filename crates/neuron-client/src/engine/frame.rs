@@ -293,7 +293,7 @@ pub struct FrameReport {
     /// game: every space effect is the walk's).
     pub unowned_effects: usize,
     /// Model instance trees drawn (the backdrop and star sphere included).
-    /// The scene owner's backdrop fans drawn ([`SceneEffects::backdrop_fans`]).
+    /// The scene owner's fans drawn ([`super::SceneDrain`]).
     pub backdrop_fans: usize,
     pub models: usize,
     /// Room objects drawn ([`Engine::set_room_scene`]).
@@ -587,7 +587,7 @@ impl<B: Backend + 'static> Engine<B> {
                 meshes: Some(&mut self.fx_meshes),
             };
             // The space effects' own walk steps theirs.
-            for live in self.effects.iter_mut().flatten() {
+            for live in self.effects.iter_mut().map(|(_, live)| live) {
                 if live.owner != FxOwner::Engine || scene.is_some() {
                     continue;
                 }
@@ -677,19 +677,6 @@ impl<B: Backend + 'static> Engine<B> {
                     report.models += 1;
                 }
             }
-            // The owner's backdrop fans (the suns' billboards).
-            if let Some(scene) = scene.as_deref_mut() {
-                let fans = scene.backdrop_fans(camera);
-                if !fans.is_empty() {
-                    let shading = &mut services.stack.shading;
-                    let mut pipe = FfPipeline {
-                        device: &mut shading.device,
-                        handles: &shading.handles,
-                    };
-                    draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &fans);
-                    report.backdrop_fans += fans.len();
-                }
-            }
             // `DrawScene`'s drain: the models in their buckets with the
             // owner's fans queued among them, each bucket sorted far to near
             // by its keys, the owner's field stages between them
@@ -714,8 +701,7 @@ impl<B: Backend + 'static> Engine<B> {
             for q in &drain.panels {
                 buckets.push((q.pass, q.key, DrainEntry::Panels(&q.strip)));
             }
-            for (index, model) in self.models.iter().enumerate() {
-                let Some(model) = model else { continue };
+            for (index, model) in self.models.iter() {
                 let id = super::ModelId(index);
                 if model.hidden || self.backdrop == Some(id) || self.starspheres.contains(&id) {
                     continue;
@@ -941,11 +927,25 @@ impl<B: Backend + 'static> Engine<B> {
                             continue;
                         }
                     };
-                    let Some(model) = self.models[index].as_ref() else {
+                    let Some(model) = self.models.get(index) else {
                         continue;
                     };
                     if let Some(lighting) = &model.lighting {
                         apply_model_lighting(&mut self.lights, services.stack, lighting, &view);
+                    }
+                    if let Some(marker) = &model.marker {
+                        let rank = super::marker::draw_marker(
+                            &mut services,
+                            &mut clipped,
+                            self.appearance.as_ref(),
+                            model.root.index() as usize,
+                            marker,
+                        );
+                        if rank >= 3 {
+                            services.stack.flush_all(1);
+                        }
+                        report.models += 1;
+                        continue;
                     }
                     // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
                     // render manager's rank 3 and up flushes the batcher, so
@@ -1377,14 +1377,12 @@ impl<B: Backend + 'static> Engine<B> {
         let engine_owned = self
             .effects
             .iter()
-            .flatten()
-            .filter(|live| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
+            .filter(|(_, live)| matches!(live.owner, FxOwner::Engine | FxOwner::Script))
             .count();
         let script_owned = self
             .effects
             .iter()
-            .flatten()
-            .filter(|live| live.owner == FxOwner::Script)
+            .filter(|(_, live)| live.owner == FxOwner::Script)
             .count();
         if scene.is_some() {
             report.unowned_effects = engine_owned;
@@ -1403,7 +1401,7 @@ impl<B: Backend + 'static> Engine<B> {
                 data: self.data.as_ref(),
                 meshes: Some(&mut self.fx_meshes),
             };
-            for live in self.effects.iter_mut().flatten() {
+            for live in self.effects.iter_mut().map(|(_, live)| live) {
                 if live.owner != FxOwner::Engine {
                     continue;
                 }
@@ -1415,7 +1413,7 @@ impl<B: Backend + 'static> Engine<B> {
             // (`Slot15`) or with them outside the view
             // (`MiscUtilSphereInView`).
             for id in &self.room_effects {
-                let Some(live) = self.effects.get_mut(id.0).and_then(Option::as_mut) else {
+                let Some(live) = self.effects.get_mut(id.0) else {
                     continue;
                 };
                 let mut sphere = [0.0; 4];
@@ -1794,12 +1792,9 @@ fn draw_fan_run<B: Backend>(
     run: &super::FanRun,
 ) {
     if let super::FanFog::Linear(fog) = run.fog {
-        pipe.set_render_state(RS_FOGTABLEMODE, 0);
-        pipe.set_render_state(RS_FOGVERTEXMODE, 3);
-        pipe.set_render_state(RS_FOGCOLOR, fog.color);
-        pipe.set_render_state(RS_FOGSTART, fog.start.to_bits());
-        pipe.set_render_state(RS_FOGEND, fog.end.to_bits());
-        pipe.set_render_state(RS_FOGENABLE, 1);
+        set_table_fog(Some(fog), &mut |state, value| {
+            pipe.set_render_state(state, value);
+        });
     }
     if !run.fans.is_empty() {
         let saved_ref = pipe.render_state(RS_ALPHAREF);
@@ -1982,24 +1977,19 @@ fn draw_exclusion_shell<B: Backend + 'static>(
 }
 
 /// `NebulaDrawCloudsPanels`' draw of the field fans: the fog given
-/// (`FogApplyColorAndRange`: linear vertex fog of its colour and range) or
-/// none around [`draw_puffs`], then the fog off (`Win3DDisable(0xb60)`).
+/// ([`set_table_fog`]) or none around [`draw_puffs`], then the fog off (`Win3DDisable(0xb60)`).
 fn draw_field_fans<B: Backend>(
     layer: &mut Win3dLayer,
     pipe: &mut FfPipeline<'_, B>,
     fans: &[super::SceneFan],
     fog: Option<super::light::ModelFog>,
 ) {
-    match fog {
-        Some(fog) => {
-            pipe.set_render_state(RS_FOGTABLEMODE, 0);
-            pipe.set_render_state(RS_FOGVERTEXMODE, 3);
-            pipe.set_render_state(RS_FOGCOLOR, fog.color);
-            pipe.set_render_state(RS_FOGSTART, fog.start.to_bits());
-            pipe.set_render_state(RS_FOGEND, fog.end.to_bits());
-            pipe.set_render_state(RS_FOGENABLE, 1);
-        }
-        None => layer.disable(pipe, capability::FOG),
+    if fog.is_some() {
+        set_table_fog(fog, &mut |state, value| {
+            pipe.set_render_state(state, value);
+        });
+    } else {
+        layer.disable(pipe, capability::FOG);
     }
     draw_puffs(layer, pipe, fans);
     layer.disable(pipe, capability::FOG);
@@ -2039,9 +2029,10 @@ fn draw_puffs<B: Backend>(
     layer.set_depth_write(pipe, 1);
 }
 
-/// A field's fog as its ambient pass leaves it (`StarSysApplyObjectLighting`):
-/// linear table fog (`FOGTABLEMODE` 3, `FOGVERTEXMODE` 0, as the
-/// reference's trace has it on a device with W-fog), or none.
+/// `FogApplyColorAndRange` on a device with W-fog, as the reference's trace
+/// has it: linear table fog (`FOGTABLEMODE` 3, `FOGVERTEXMODE` 0), by each
+/// pixel's depth; or no fog. Models, asteroid fields, the nebulae's fans
+/// and the effects all take it (PT243).
 pub(super) fn set_table_fog(fog: Option<super::light::ModelFog>, set: &mut dyn FnMut(u32, u32)) {
     let Some(fog) = fog else {
         set(RS_FOGENABLE, 0);
@@ -2230,17 +2221,7 @@ pub(super) fn apply_model_lighting<B: Backend + 'static>(
     }
     let mut set = |state, value| MaterialServices::set_render_state(stack, state, value);
     set(RS_AMBIENT, lighting.ambient);
-    match lighting.fog {
-        Some(fog) => {
-            set(RS_FOGTABLEMODE, 0);
-            set(RS_FOGVERTEXMODE, 3);
-            set(RS_FOGCOLOR, fog.color);
-            set(RS_FOGSTART, fog.start.to_bits());
-            set(RS_FOGEND, fog.end.to_bits());
-            set(RS_FOGENABLE, 1);
-        }
-        None => set(RS_FOGENABLE, 0),
-    }
+    set_table_fog(lighting.fog, &mut set);
 }
 
 pub(super) fn apply_camera<B: Backend>(
@@ -2650,6 +2631,11 @@ mod field_fan_tests {
             for d in draws {
                 let bolts = d.constants.alpha_test.is_some_and(|(_, r)| r == 70);
                 assert_eq!(d.constants.fog.is_some(), bolts, "the fog");
+                // By each pixel's depth (PT243): linear in the table mode.
+                if let Some(fog) = &d.constants.fog {
+                    use crate::render::ff::state::FogMode;
+                    assert_eq!((fog.table, fog.vertex), (FogMode::Linear, FogMode::None));
+                }
             }
         }
         std::fs::remove_dir_all(&dir).ok();

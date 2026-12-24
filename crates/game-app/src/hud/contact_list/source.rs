@@ -416,7 +416,10 @@ pub fn read_looks(
         if looks.contains_key(&id) {
             continue;
         }
-        let Some(h) = world.find(id).filter(|&h| world.get(h).is_some()) else {
+        let Some(h) = world
+            .find_for_client(id)
+            .filter(|&h| world.get(h).is_some())
+        else {
             continue;
         };
         let colour = crate::hud::reputation::hud_reputation_colour(world, ship, Some(h));

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::audio::listener::Listener;
-use crate::audio::mixer::{Emitter, Spatial, VoiceId};
+use crate::audio::mixer::{Emitter, EmitterCone, Spatial, VoiceId};
 
 /// A device that keeps what the mixer last set on each voice.
 #[derive(Default)]
@@ -11,6 +11,8 @@ struct Device {
     voices: BTreeMap<VoiceId, (i32, i32, bool)>,
     samples: BTreeMap<ArchetypeId, usize>,
     streams: Option<Streams>,
+    /// The emitters last given to 3D voices.
+    emitters: BTreeMap<VoiceId, Emitter>,
     /// The manager's device did not start.
     failed: bool,
 }
@@ -41,7 +43,9 @@ impl VoiceBackend for Device {
     fn stop(&mut self, voice: VoiceId) {
         self.voices.get_mut(&voice).unwrap().2 = false;
     }
-    fn set_emitter(&mut self, _: VoiceId, _: &Listener, _: &Emitter) {}
+    fn set_emitter(&mut self, voice: VoiceId, _: &Listener, emitter: &Emitter) {
+        self.emitters.insert(voice, *emitter);
+    }
 }
 
 impl SoundDevice for Device {
@@ -250,6 +254,72 @@ fn streamed_archetypes_and_ducking() {
     assert_eq!(sound.ducking_db(), 0.0);
 }
 
+/// A 3D source's cone reaches the device with its direction in the world:
+/// the source's own, or turned by the instance it is attached to
+/// (`FSpatialSource::GetConeOrientation`).
+#[test]
+fn a_cone_points_as_its_instance_does() {
+    let mut mixer = Mixer::new();
+    mixer.max_channels = 4;
+    let mut device = Device::default();
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let hum = sound.sound(b"hum").unwrap();
+    let key = sound.create_source(true);
+    sound.source_mut(key).unwrap().set_looping(true);
+    assert!(sound.start(&mut env(&mut mixer, &mut device, 0), key, hum, 0));
+    #[allow(clippy::cast_precision_loss)]
+    let scale = mixer.listener.coord_scale as f32;
+    let mut cone = |sound: &mut ClientSound, now| {
+        let e = &mut env(&mut mixer, &mut device, now);
+        sound.tick(e, None, 0.1, &NoAttachments);
+        assert_eq!(device.emitters.len(), 1);
+        device.emitters.values().next().unwrap().cone
+    };
+    // No angles set: heard alike all round.
+    assert_eq!(cone(&mut sound, 0), None);
+    let source = sound.source_mut(key).unwrap();
+    source.set_cone(60.9, 180.0);
+    source.set_cone_outside_volume(-3.0);
+    let expected = EmitterCone {
+        inside: 60,
+        outside: 180,
+        direction: [0.0, 0.0, scale],
+        outside_volume: -300,
+    };
+    assert_eq!(cone(&mut sound, 100), Some(expected));
+    // Attached, the constructor's +z turns with the instance.
+    sound.source_mut(key).unwrap().set_pose(7, [0.0; 3]);
+    #[rustfmt::skip]
+    let turned = [
+        0.0, 0.0, 1.0,
+        0.0, 1.0, 0.0,
+        -1.0, 0.0, 0.0,
+        5.0, 0.0, 0.0,
+    ];
+    let frame = InstanceFrame {
+        transform: turned,
+        velocity: [0.0; 3],
+    };
+    sound.set_instance_frame(7, Some(frame));
+    let along_x = EmitterCone {
+        direction: [1.0, 0.0, 0.0],
+        ..expected
+    };
+    assert_eq!(cone(&mut sound, 200), Some(along_x));
+    // A direction of the source's own (`CliThrusterSound`).
+    let source = sound.source_mut(key).unwrap();
+    source.set_pose(-1, [0.0; 3]);
+    source.set_cone_direction([0.0, 1.0, 0.0]);
+    source.set_cone_outside_volume(-200.0);
+    let up = EmitterCone {
+        direction: [0.0, 1.0, 0.0],
+        outside_volume: -10000,
+        ..expected
+    };
+    assert_eq!(cone(&mut sound, 300), Some(up));
+}
+
 /// A streamer that keeps its streams' state.
 #[derive(Default)]
 struct Streams {
@@ -257,13 +327,14 @@ struct Streams {
     streams: BTreeMap<u32, Stream>,
 }
 
-/// A stream's bytes, looping, started, volume and destroyed.
+/// A stream's bytes, looping, started, volume, pan and destroyed.
 #[derive(Clone, Debug, PartialEq)]
 struct Stream {
     bytes: usize,
     looping: bool,
     started: bool,
     volume: i32,
+    pan: i32,
     destroyed: bool,
 }
 
@@ -275,6 +346,7 @@ impl streamed::ClientStreamer for Streams {
             looping,
             started: false,
             volume: 0,
+            pan: 0,
             destroyed: false,
         };
         self.streams.insert(self.next, stream);
@@ -292,7 +364,9 @@ impl streamed::ClientStreamer for Streams {
     fn set_volume(&mut self, stream: u32, volume: i32) {
         self.streams.get_mut(&stream).unwrap().volume = volume;
     }
-    fn set_pan(&mut self, _: u32, _: i32) {}
+    fn set_pan(&mut self, stream: u32, pan: i32) {
+        self.streams.get_mut(&stream).unwrap().pan = pan;
+    }
     fn status(&mut self, stream: u32) -> u32 {
         let s = &self.streams[&stream];
         if s.destroyed {
@@ -426,6 +500,74 @@ fn background_fades_and_no_streamer() {
     assert_eq!(streamed::stream_volume(-96.5), -9999);
     assert_eq!(streamed::stream_volume(0.5), 0);
     assert_eq!(streamed::stream_volume(-12.345), -1234);
+}
+
+/// Every source's first start of an archetype is kept once the oracle asks,
+/// also on a machine without sound, where the game asks again each frame.
+#[test]
+fn a_sources_starts_are_kept_for_the_oracle() {
+    let mut mixer = Mixer::new();
+    let mut device = Device {
+        failed: true,
+        ..Device::default()
+    };
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let (hum, click) = (sound.sound(b"hum").unwrap(), sound.sound(b"click").unwrap());
+    let e = &mut env(&mut mixer, &mut device, 0);
+    let _ = sound.play(e, click, None, false);
+    assert!(sound.take_source_starts().is_empty(), "none was asked for");
+    let key = sound.create_source(true);
+    sound.source_mut(key).unwrap().set_looping(true);
+    for _ in 0..3 {
+        assert!(!sound.start(e, key, hum, 0));
+    }
+    let _ = sound.play(e, click, None, false);
+    let of = |arch: ArchRef, spatial| SourceStart {
+        arch: arch.identity(),
+        spatial,
+        looping: spatial,
+        offset: 0,
+    };
+    assert_eq!(
+        sound.take_source_starts(),
+        [of(hum, true), of(click, false)]
+    );
+    assert!(!sound.start(e, key, hum, 0));
+    assert!(sound.take_source_starts().is_empty(), "asked again");
+}
+
+/// PT157: a volume set on a streamed source ends its fade and reaches the
+/// stream at once (`FStreamedSource::SetAttenuation`), as a script's does
+/// on the room's music that still fades in; so does a pan.
+#[test]
+fn a_set_volume_ends_a_streams_fade() {
+    use streamed::Background::Music;
+    let (mut mixer, mut device, mut sound) = streaming();
+    let a = neuron_core::id::create_id(b"music_a");
+    assert!(sound.set_background(&mut env(&mut mixer, &mut device, 0), Music, a, 1, -1.0));
+    let key = sound.background(Music).unwrap();
+    let e = &mut env(&mut mixer, &mut device, 0);
+    sound.tick(e, None, 1.0, &NoAttachments);
+    sound.set_attenuation(e, key, -20.0);
+    sound.set_pan(e, key, -2500.7);
+    let heard = stream(&device, 1);
+    assert_eq!((heard.volume, heard.pan), (-2000, -2500));
+    for _ in 0..4 {
+        let e = &mut env(&mut mixer, &mut device, 0);
+        sound.tick(e, None, 1.0, &NoAttachments);
+    }
+    assert_eq!(sound.source(key).unwrap().attenuation_db, -20.0);
+    assert_eq!(stream(&device, 1).volume, -2000, "the fade is over");
+    // Beyond the limits, and on a source that is gone.
+    let e = &mut env(&mut mixer, &mut device, 0);
+    sound.set_attenuation(e, key, 6.0);
+    sound.set_pan(e, key, 20000.0);
+    sound.stop_all_except(e, None);
+    sound.set_attenuation(e, key, -20.0);
+    sound.set_pan(e, key, 0.0);
+    let heard = stream(&device, 1);
+    assert_eq!((heard.volume, heard.pan), (0, 10000));
 }
 
 /// `PauseAllClientSounds` and `ResumePausedClientSounds`: a paused source

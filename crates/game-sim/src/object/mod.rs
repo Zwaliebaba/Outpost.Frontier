@@ -242,15 +242,18 @@ pub struct Physical {
 /// part took from its owner, kept on the owner (D122).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FreePart {
-    /// The part's body; its key is [`free_part_key`]'s.
+    /// The part's body.
     pub body: BodyHandle,
+    /// Its key ([`free_part_key`]).
+    pub key: u64,
     /// The part map of the part's object: its own part first, then the
     /// fixed parts below it.
     pub part_map: Vec<PartMapEntry>,
 }
 
 /// The generation the body keys of free parts carry: no object handle has
-/// it, so a free part's key resolves to no object.
+/// it, so a free part's key is no object's; [`world::World::free_part`]
+/// finds the part.
 pub const FREE_PART_GENERATION: u32 = u32::MAX;
 
 /// The body key of the `serial`-th free part.
@@ -472,6 +475,19 @@ pub struct Object {
 }
 
 impl Object {
+    /// `set_hit_pts` (the virtual `CSimple::set_hit_pts`): the hull's hit
+    /// points; a container that is its own contents, as a gun or a shield
+    /// adrift is, gives them to the contents too (`CLoot::set_hit_pts`,
+    /// `common_cloot.cpp:129`; PT260).
+    pub fn set_hit_pts(&mut self, hit_pts: f32) {
+        if let KindData::Loot(l) = &mut self.data
+            && l.contents_arch == self.archetype
+        {
+            l.contents_hit_pts = hit_pts;
+        }
+        self.simple.hit_pts = hit_pts;
+    }
+
     /// `is_targetable` (the virtual `CSimple::is_targetable`,
     /// `common_csimple.cpp:250`): bit 0 of +0xa0; an equipped object
     /// (`CEqObj::is_targetable`, `common_ceqobj.cpp:540`) also answers false

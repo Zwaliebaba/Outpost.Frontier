@@ -6,7 +6,9 @@
 
 use neuron_client::audio::client::source::ArchRef;
 use neuron_client::audio::client::streamed::Background;
-use neuron_client::audio::client::{ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey};
+use neuron_client::audio::client::{
+    ClientSound, InstanceFrame, PlayKey, SoundEnv, SourceKey, SourceStart,
+};
 use neuron_core::scene::InstanceId;
 
 use crate::oracle::audio::AudioLog;
@@ -28,6 +30,15 @@ pub trait SoundCalls {
     /// `StopAllClientSoundsExceptArch` with the `[Sound]` of `keep` (0:
     /// none, `StopAllClientSounds`).
     fn stop_all_except(&mut self, keep: u32);
+    /// `PreloadClientSoundArchesByCategory(mask)`: the `[Sound]`s whose
+    /// `persistent` category is in `mask` (1 space, 2 the bases) loaded,
+    /// each that is not. Not logged: the reference's `audio.jsonl` has no
+    /// hook in it. Nothing by default.
+    fn preload_category(&mut self, _mask: u32) {}
+    /// `UnloadClientSoundArchesByCategory(mask)`: the same walk's release,
+    /// of those that are not loaded, as the reference tests it, so that a
+    /// loaded one stays for the run. Not logged. Nothing by default.
+    fn unload_category(&mut self, _mask: u32) {}
     /// `PauseAllClientSounds`: every playing source paused (the local
     /// server tick's first pause in single player).
     fn pause_all(&mut self) {}
@@ -111,6 +122,12 @@ pub trait SoundCalls {
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         neuron_client::audio::client::config::SoundConfig::default()
     }
+    /// The sources' starts since the last call, for the oracle's
+    /// `sources.jsonl` ([`neuron_client::audio::client::ClientSound::
+    /// take_source_starts`]).
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        Vec::new()
+    }
     /// The source's `Stop` and `Release`.
     fn release_source(&mut self, _key: SourceKey) {}
     /// `SetClientSoundSourceType(source, category)`: the source's mix
@@ -152,6 +169,8 @@ pub struct Silent {
     pub music_fade_time: f32,
     /// The last `SetClientAudioMode`.
     pub audio_mode: i32,
+    /// The `persistent` categories preloaded and not unloaded since.
+    pub categories: u32,
 }
 
 impl SoundCalls for Silent {
@@ -166,6 +185,12 @@ impl SoundCalls for Silent {
     fn push_ducking(&mut self) {}
     fn pop_ducking(&mut self) {}
     fn stop_all_except(&mut self, _: u32) {}
+    fn preload_category(&mut self, mask: u32) {
+        self.categories |= mask;
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.categories &= !mask;
+    }
     fn snap_audio_fade(&mut self, _: f32) {}
     fn set_audio_fade(&mut self, _: f32, _: f32) {}
     fn music_fade_time(&self) -> f32 {
@@ -234,6 +259,12 @@ pub trait SoundSources {
     /// default.
     fn set_cone(&mut self, source: SourceKey, inner: f32, outer: f32, outside: f32) {
         let _ = (source, inner, outer, outside);
+    }
+    /// The cone's direction, in the attached instance's frame when attached:
+    /// the answer of a source class with its own `GetConeOrientation`.
+    /// Nothing by default.
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        let _ = (source, direction);
     }
 }
 
@@ -389,9 +420,7 @@ impl SoundSources for SoundLayer<'_, '_> {
         source_attach(self.sound, source)
     }
     fn set_attenuation(&mut self, source: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, source, db);
     }
     fn set_pitch(&mut self, source: SourceKey, pitch: f32) {
         if let Some(s) = self.sound.source_mut(source) {
@@ -402,6 +431,11 @@ impl SoundSources for SoundLayer<'_, '_> {
         if let Some(s) = self.sound.source_mut(source) {
             s.set_cone(inner, outer);
             s.set_cone_outside_volume(outside);
+        }
+    }
+    fn set_cone_direction(&mut self, source: SourceKey, direction: [f32; 3]) {
+        if let Some(s) = self.sound.source_mut(source) {
+            s.set_cone_direction(direction);
         }
     }
     fn set_start_offset(&mut self, source: SourceKey, offset: i32) {
@@ -571,9 +605,7 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         }
     }
     fn set_source_db(&mut self, source: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, source, db);
     }
     fn play_keyed(&mut self, sound_id: u32, flags: u8, offset: u32) -> Option<SourceKey> {
         let arch = self.sound.sound_by_id(sound_id)?;
@@ -683,10 +715,9 @@ impl ScriptSoundCalls for SoundLayer<'_, '_> {
         }
     }
     fn refresh(&mut self, source: SourceKey, attenuation: f32, pan: f32, position: [f32; 3]) {
-        if let Some(s) = self.sound.source_mut(source) {
-            s.set_attenuation(attenuation);
-            s.set_pan(pan);
-        }
+        self.sound
+            .set_attenuation(&mut self.env, source, attenuation);
+        self.sound.set_pan(&mut self.env, source, pan);
         self.set_source_position(source, position);
     }
     fn set_source_position(&mut self, source: SourceKey, position: [f32; 3]) {
@@ -727,6 +758,12 @@ impl SoundCalls for SoundLayer<'_, '_> {
     }
     fn pop_ducking(&mut self) {
         self.sound.pop_ducking();
+    }
+    fn preload_category(&mut self, mask: u32) {
+        self.sound.preload_category(&mut self.env, mask);
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.sound.unload_category(&mut self.env, mask);
     }
     fn stop_all_except(&mut self, keep: u32) {
         let keep = (keep != 0).then_some(ArchRef::Sound(keep));
@@ -826,14 +863,13 @@ impl SoundCalls for SoundLayer<'_, '_> {
         self.sound.source(key).map_or(0, |s| s.duration_ms())
     }
     fn set_source_attenuation(&mut self, key: SourceKey, db: f32) {
-        if let Some(s) = self.sound.source_mut(key) {
-            s.set_attenuation(db);
-        }
+        self.sound.set_attenuation(&mut self.env, key, db);
     }
     fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
-        if let Some(s) = self.sound.source_mut(key) {
-            s.set_pan(pan);
-        }
+        self.sound.set_pan(&mut self.env, key, pan);
+    }
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        self.sound.take_source_starts()
     }
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         self.sound.config
@@ -912,6 +948,9 @@ impl SoundCalls for Logged<'_> {
     fn set_source_pan(&mut self, key: SourceKey, pan: f32) {
         self.inner.set_source_pan(key, pan);
     }
+    fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        self.inner.take_source_starts()
+    }
     fn sound_config(&self) -> neuron_client::audio::client::config::SoundConfig {
         self.inner.sound_config()
     }
@@ -924,6 +963,12 @@ impl SoundCalls for Logged<'_> {
         self.inner.pop_ducking();
         let m = "PopClientSoundDucking";
         self.log.call(self.frame, m, &[], &[], None);
+    }
+    fn preload_category(&mut self, mask: u32) {
+        self.inner.preload_category(mask);
+    }
+    fn unload_category(&mut self, mask: u32) {
+        self.inner.unload_category(mask);
     }
     fn stop_all_except(&mut self, keep: u32) {
         self.inner.stop_all_except(keep);
@@ -1057,6 +1102,9 @@ mod tests {
         }
         fn to_local(&self, _: i32, w: [f32; 3]) -> [f32; 3] {
             [w[0] - 10.0, w[1], w[2]]
+        }
+        fn direction_to_world(&self, _: i32, l: [f32; 3]) -> [f32; 3] {
+            l
         }
         fn velocity(&self, _: i32) -> [f32; 3] {
             [0.0; 3]

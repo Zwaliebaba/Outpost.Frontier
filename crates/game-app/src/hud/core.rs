@@ -9,7 +9,7 @@
 //! interface update ([`CoreInput`], [`set_input`]). The bars' quads are
 //! flushed with the frame's other screen quads after the interface draw,
 //! not inside `Draw` with the depth test forced to `ALWAYS` (D2038). The
-//! event (`OnEvent` 0x6d) comes with the HUD's input.
+//! event (`OnEvent` 0x6d) is served by `hud::on_event`.
 
 use neuron_client::text::font::quad::ScreenQuadRecord;
 use neuron_client::ui::children::{

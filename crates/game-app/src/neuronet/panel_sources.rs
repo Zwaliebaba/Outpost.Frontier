@@ -270,6 +270,8 @@ impl PanelSources {
         });
         inputs.navmap.route = player.and_then(|p| p.best_paths.first().cloned());
         inputs.navmap.multiplayer = !frame.single_player;
+        inputs.navmap.best_path_answer =
+            player.map_or((0, 0), |p| (p.best_path_answers, p.nav_map_no_best_path));
         inputs.navmap.route_generation = player.map_or(0, |p| p.best_paths.route_generation);
         // The focus request the map opens on (`G_NavMapRequestedSystem`),
         // with its system's name and whether the map names it.
@@ -932,7 +934,7 @@ fn cargo_space_occupied(
 
 /// Of each archetype in `records`, the count of the item
 /// `find_matching_cargo(arch, 0, 1.0f)` finds: a combinable good's first
-/// item (no record is a mission item); otherwise the unmounted item whose
+/// item, a mission's left out; otherwise the unmounted item whose
 /// health is closest to 1 (the first of equal ones; the difference is
 /// compared unrounded with the best so far, which starts at 2 and is
 /// stored as a float).
@@ -940,18 +942,21 @@ fn carried_counts(
     data: &game_sim::data::config::GameData,
     records: &[game_sim::protocol::records::EquipRecord],
 ) -> std::collections::BTreeMap<u32, i32> {
+    use crate::receiver::player_equipment::is_mission;
     let mut out = std::collections::BTreeMap::new();
     for arch in records.iter().map(|r| r.arch_id) {
         if out.contains_key(&arch) {
             continue;
         }
         let found = if data.goods.arch_is_combinable(arch) {
-            records.iter().find(|r| r.arch_id == arch && r.count >= 0)
+            records
+                .iter()
+                .find(|r| r.arch_id == arch && !is_mission(r) && r.count >= 0)
         } else {
             let mut best = None;
             let mut best_diff = 2.0f32;
             for r in records {
-                if r.arch_id != arch || r.equipped != 0 {
+                if r.arch_id != arch || is_mission(r) || r.equipped != 0 {
                     continue;
                 }
                 let diff = 1.0 - f64::from(r.health);
@@ -986,7 +991,7 @@ fn launcher_ammo(data: &game_sim::data::config::GameData, arch_id: u32) -> Optio
 }
 
 /// The player's list as the inventory's rows read it: each record's
-/// archetype view, count, health and equipped byte (no mission flag), and
+/// archetype view, count, health and equipped byte and mission flag, and
 /// whether a launcher of the list fires it (`NnListHasLauncherFor`: the
 /// launcher's projectile resolves to an equipment archetype of that id).
 /// A good's addon list (`GoodInfo::AddonLow`, the ship package's items)
@@ -1015,6 +1020,7 @@ pub(crate) fn addon_rows(
             has_launcher: fired.contains(&a.arch_id),
             ammo: launcher_ammo(data, a.arch_id),
             hardpoint: crate::base::equip_visuals::LoadoutItem::from_desc(a, data).hardpoint,
+            owner: super::inventory::RowOwner::None,
         })
         .collect()
 }
@@ -1037,10 +1043,11 @@ fn loadout_rows(
             count: r.count,
             health: r.health,
             equipped: r.equipped != 0,
-            mission: false,
+            mission: crate::receiver::player_equipment::is_mission(r),
             has_launcher: fired.contains(&r.arch_id),
             ammo: launcher_ammo(data, r.arch_id),
             hardpoint: crate::base::equip_visuals::LoadoutItem::from_record(r).hardpoint,
+            owner: super::inventory::RowOwner::None,
         })
         .collect()
 }

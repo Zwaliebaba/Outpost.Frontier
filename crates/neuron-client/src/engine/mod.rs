@@ -51,6 +51,7 @@ mod instances;
 pub mod light;
 pub mod lights;
 pub mod loading_frame;
+mod marker;
 pub mod options;
 pub mod order;
 mod room_flares;
@@ -68,6 +69,7 @@ pub use instances::{EngineInstances, MaterialEntry, SceneHandle};
 pub mod windows;
 
 use std::cell::{RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -77,6 +79,7 @@ use neuron_core::fx_data::{self as fx, AleFile, NodeClass};
 use neuron_core::ini::{EngineIni, EngineIniError, IniReader, NoIncludes};
 use neuron_core::math::Transform;
 use neuron_core::scene::{Animation, ArchetypeId, Engine as SceneEngine, Hardpoints, InstanceId};
+use neuron_core::util::slots::Slots;
 use neuron_core::vfs::{FileSystem, FsDesc, Host, UtfFileSystem};
 
 use crate::audio::config::{AudioConfig, CLIENT_STARTUP_FLAGS, stream_buffer_seconds};
@@ -119,6 +122,7 @@ pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
 pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport, InterfaceLook};
+pub use marker::ModelMarker;
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -353,6 +357,8 @@ struct Model {
     draw_flags: u32,
     /// The level bound right before its draw.
     lod_bind: Option<LodBind>,
+    /// Drawn as the waypoint marker instead ([`Engine::set_model_marker`]).
+    marker: Option<ModelMarker>,
 }
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
@@ -667,7 +673,7 @@ pub struct Engine<B: Backend + 'static> {
     /// What the deformable models' caller sinks received, oldest first.
     deformable_events: Vec<DeformableEvent>,
     appearance: Option<Appearance>,
-    effects: Vec<Option<LiveEffect>>,
+    effects: Slots<LiveEffect>,
     /// The scene scripts' effects of the current room in draw order
     /// ([`Engine::set_room_effects`]).
     room_effects: Vec<EffectId>,
@@ -711,7 +717,7 @@ pub struct Engine<B: Backend + 'static> {
     pub options: options::GameOptions,
     /// The engine lights' registered list.
     pub lights: lights::EngineLights,
-    models: Vec<Option<Model>>,
+    models: Slots<Model>,
     /// The asteroid fields' merged cube meshes ([`Engine::create_field_mesh`]).
     field_meshes: Vec<Option<field_mesh::FieldMesh>>,
     /// The room's objects the frame draws after the models
@@ -727,6 +733,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The scene passes' far planes ([`Engine::set_scene_planes`]).
     scene_planes: Option<ScenePlanes>,
     loaded: Rc<RefCell<Loaded>>,
+    /// What [`Engine::load_archive`] loaded, by the archive's lower-cased
+    /// path, with its material animations' group: all of it is in `loaded`.
+    archives: BTreeMap<Vec<u8>, (ArchiveLoad, Option<GroupId>)>,
     material_cache: instances::SharedMaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
@@ -1012,7 +1021,7 @@ impl<B: Backend + 'static> Engine<B> {
             }
         }
         log(Stage::EngineInitialize);
-        let effects = Vec::new();
+        let effects = Slots::new();
         log(Stage::Effects);
         let scripts = Vec::new();
         log(Stage::SceneScripts);
@@ -1055,6 +1064,10 @@ impl<B: Backend + 'static> Engine<B> {
         log(Stage::Input);
         particles.create_vertex_buffer(&mut render.borrow_mut().stack);
         log(Stage::ParticleVertexBuffer);
+        // `InitializeEngine`: `ChatRegisterTextStyles`, then
+        // `LoadClientIniData`, which loads the fonts, so a style that
+        // `rich_fonts.ini` names is the file's (PT151).
+        fonts.register_chat_styles();
         for (rich, path) in &client.fonts {
             match data.read_file(path) {
                 Ok(file) if *rich => fonts.load_rich_fonts(&file.data),
@@ -1064,9 +1077,6 @@ impl<B: Backend + 'static> Engine<B> {
                 Err(_) => notices.push(format!("{}: not loaded", lossy(path))),
             }
         }
-        // `InitializeEngine`: once `DataConfig::startup` has loaded the
-        // fonts, `ChatRegisterTextStyles`.
-        fonts.register_chat_styles();
         log(Stage::Fonts);
         let mut ui = Ui::new(Surface::new(surface_width, surface_height));
         ui.fonts = Some(fonts);
@@ -1223,7 +1233,7 @@ impl<B: Backend + 'static> Engine<B> {
             ime: Some(ime),
             options: options::GameOptions::default(),
             lights: lights::EngineLights::default(),
-            models: Vec::new(),
+            models: Slots::new(),
             field_meshes: Vec::new(),
             room_scene: std::cell::RefCell::new(RoomScene::default()),
             deformables,
@@ -1232,6 +1242,7 @@ impl<B: Backend + 'static> Engine<B> {
             starspheres: Vec::new(),
             scene_planes: None,
             loaded,
+            archives: BTreeMap::new(),
             material_cache,
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
@@ -1491,14 +1502,37 @@ impl<B: Backend + 'static> Engine<B> {
     /// archetype's files: its `Texture library` into the texture library,
     /// its `Material library` into the material library (verified and
     /// resolved), its material animations and its `VMeshLibrary` into the
-    /// shared registry. The groups are freed at the teardown.
+    /// shared registry. The groups are freed at the teardown, so an
+    /// archive that is loaded again gives what it has: only its materials
+    /// are verified and resolved once more (`ResolveMaterialEntry` on an
+    /// entry the cache has) and its material animations read again, which
+    /// another archive's unload takes out of the map by their names.
     ///
     /// # Errors
     ///
     /// The archive does not open.
     pub fn load_archive(&mut self, path: &[u8]) -> Result<ArchiveLoad, EngineError> {
-        let fs = self.open_archive(path)?;
-        Ok(self.load_libraries(fs))
+        let mut fs = self.open_archive(path)?;
+        let key = path.to_ascii_lowercase();
+        let Some((load, animations)) = self.archives.get_mut(&key) else {
+            let load = self.load_libraries(fs);
+            let animations = self.loaded.borrow().animations.last().copied();
+            let animations = animations.filter(|_| load.animations);
+            self.archives.insert(key, (load, animations));
+            return Ok(load);
+        };
+        let load = *load;
+        let mut side = self.render.borrow_mut();
+        let stack = &mut side.stack;
+        if let (Some(library), Some(old)) = (stack.shading.animations.as_mut(), *animations) {
+            let mut loaded = self.loaded.borrow_mut();
+            loaded.animations.retain(|g| *g != old);
+            library.unload_group(old);
+            *animations = library.load_group(&mut fs);
+            loaded.animations.extend(*animations);
+        }
+        apply_materials(stack, load.materials);
+        Ok(load)
     }
 
     /// [`Engine::load_archive`] over an open archive.
@@ -1570,7 +1604,7 @@ impl<B: Backend + 'static> Engine<B> {
             self.scene.borrow_mut().release_handle(archetype);
             return Err(EngineError::Scene(lossy(path)));
         };
-        self.models.push(Some(Model {
+        let id = self.models.push(Model {
             root,
             archetype,
             hidden: false,
@@ -1580,8 +1614,9 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
-        }));
-        Ok(ModelId(self.models.len() - 1))
+            marker: None,
+        });
+        Ok(ModelId(id))
     }
 
     /// [`Engine::create_model`] after the archetype's extra material files
@@ -1607,7 +1642,7 @@ impl<B: Backend + 'static> Engine<B> {
         };
         match self.create_model(path) {
             Ok(id) => {
-                if let Some(Some(m)) = self.models.get_mut(id.0) {
+                if let Some(m) = self.models.get_mut(id.0) {
                     m.materials = entries;
                 }
                 Ok(id)
@@ -1626,7 +1661,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// `UpdateInstance`, so its parts' world transforms follow the root
     /// (without the update they keep the pose they were made with).
     pub fn set_model_transform(&mut self, model: ModelId, transform: &Transform) {
-        if let Some(Some(m)) = self.models.get(model.0) {
+        if let Some(m) = self.models.get(model.0) {
             let mut scene = self.scene.borrow_mut();
             scene.set_instance_matrix(Some(m.root), transform);
             scene.update_instance(Some(m.root), 0);
@@ -1640,7 +1675,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// the tree and the list. The parts' world transforms follow at the
     /// model's next [`Self::set_model_transform`].
     pub fn set_model_joint_params(&mut self, model: ModelId, params: &[Vec<f32>]) {
-        let Some(Some(m)) = self.models.get(model.0) else {
+        let Some(m) = self.models.get(model.0) else {
             return;
         };
         let root = Some(m.root);
@@ -1657,6 +1692,42 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// `SetJointParams(part, 0, params)` on each part of the model named by
+    /// its CRC; a name the model has no part of is passed over. The parts'
+    /// world transforms follow at the model's next
+    /// [`Self::set_model_transform`].
+    pub fn set_model_part_joints(&mut self, model: ModelId, parts: &[(u32, Vec<f32>)]) {
+        let Some(m) = self.models.get(model.0) else {
+            return;
+        };
+        let root = Some(m.root);
+        let mut scene = self.scene.borrow_mut();
+        let mut cursor = scene.related_instance(root, 0, None);
+        while let Some(node) = cursor {
+            let (_, name) = scene.instance_name(Some(node));
+            if let Some((_, params)) = parts.iter().find(|(part, _)| *part == name) {
+                scene.set_joint_params(Some(node), 0, params);
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+    }
+
+    /// The world transform of the model's part of the CRC `part`; `None`
+    /// without the model or the part.
+    #[must_use]
+    pub fn model_part_transform(&self, model: ModelId, part: u32) -> Option<Transform> {
+        let root = Some(self.models.get(model.0)?.root);
+        let scene = self.scene.borrow();
+        let mut cursor = scene.related_instance(root, 0, None);
+        while let Some(node) = cursor {
+            if scene.instance_name(Some(node)).1 == part {
+                return Some(scene.instance_transform(Some(node)));
+            }
+            cursor = scene.related_instance(root, 0, Some(node));
+        }
+        None
+    }
+
     /// `FindHardpoint_PS(model's root, name)`: the hardpoint on the model's
     /// root instance or the first of its descendants (depth first) that
     /// has it, in the root's space; `None` without it (or without the
@@ -1664,7 +1735,7 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn model_hardpoint_ps(&self, model: ModelId, name: &[u8]) -> Option<Transform> {
         use neuron_core::math::{Vector, mul_transform, transpose_transform};
-        let root = self.models.get(model.0)?.as_ref()?.root;
+        let root = self.models.get(model.0)?.root;
         let crc = neuron_core::hash::name_crc32(name);
         let scene = self.scene.borrow();
         let hardpoints = scene.component::<Hardpoints>()?;
@@ -1706,7 +1777,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// the model is gone or has no such part.
     pub fn detach_model_part(&mut self, model: ModelId, part: u32) -> Option<ModelId> {
         let (root, archetype, materials) = {
-            let m = self.models.get(model.0)?.as_ref()?;
+            let m = self.models.get(model.0)?;
             (m.root, m.archetype, m.materials.clone())
         };
         let found = {
@@ -1736,7 +1807,7 @@ impl<B: Backend + 'static> Engine<B> {
         for &entry in &materials {
             self.add_material_entry_ref(entry);
         }
-        self.models.push(Some(Model {
+        let id = self.models.push(Model {
             root: found,
             archetype,
             hidden: false,
@@ -1746,8 +1817,9 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
-        }));
-        Some(ModelId(self.models.len() - 1))
+            marker: None,
+        });
+        Some(ModelId(id))
     }
 
     /// `EquippedObjSubmitDraw`'s cloak (`CloakPercent` above 0): the
@@ -1762,7 +1834,7 @@ impl<B: Backend + 'static> Engine<B> {
             .appearance
             .as_ref()
             .and_then(|a| a.override_material(3).ok());
-        let Some(Some(m)) = self.models.get_mut(model.0) else {
+        let Some(m) = self.models.get_mut(model.0) else {
             return;
         };
         let id = m.root.index().cast_signed();
@@ -1788,9 +1860,18 @@ impl<B: Backend + 'static> Engine<B> {
     /// `bind`. The binding is made at the draw: the bound level is the mesh
     /// archetype's, which other models share, and their draws change it.
     pub fn set_model_draw(&mut self, model: ModelId, flags: u32, bind: Option<LodBind>) {
-        if let Some(Some(m)) = self.models.get_mut(model.0) {
+        if let Some(m) = self.models.get_mut(model.0) {
             m.draw_flags = flags;
             m.lod_bind = bind;
+        }
+    }
+
+    /// `FClientSolarGameobj::Slot188`'s waypoint branch: with `Some` the
+    /// model is drawn as the marker ([`ModelMarker`]) in place of its own
+    /// draw, at its place in its pass; `None` draws it as itself.
+    pub fn set_model_marker(&mut self, model: ModelId, marker: Option<ModelMarker>) {
+        if let Some(m) = self.models.get_mut(model.0) {
+            m.marker = marker;
         }
     }
 
@@ -1807,7 +1888,7 @@ impl<B: Backend + 'static> Engine<B> {
             .appearance
             .as_ref()
             .and_then(|a| a.override_material(4).ok());
-        let Some(Some(m)) = self.models.get_mut(model.0) else {
+        let Some(m) = self.models.get_mut(model.0) else {
             return;
         };
         match (name, envmap) {
@@ -1841,10 +1922,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// The scene instance at a model's root.
     #[must_use]
     pub fn model_root(&self, model: ModelId) -> Option<InstanceId> {
-        self.models
-            .get(model.0)
-            .and_then(Option::as_ref)
-            .map(|m| m.root)
+        self.models.get(model.0).map(|m| m.root)
     }
 
     /// Draws `model` as the backdrop (`DrawBackdrop`) or the star sphere
@@ -1870,7 +1948,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// distance; each pass is drawn far to near); `None` draws it after the
     /// passes, in model order.
     pub fn set_model_pass(&mut self, model: ModelId, pass: Option<(ModelPass, f32)>) {
-        if let Some(Some(m)) = self.models.get_mut(model.0) {
+        if let Some(m) = self.models.get_mut(model.0) {
             m.pass = pass;
         }
     }
@@ -1887,7 +1965,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// `EngineLightSetAmbientRgbBytes` and `EngineLightApplyList`); `None`
     /// draws it with the state the models before it left.
     pub fn set_model_lighting(&mut self, model: ModelId, lighting: Option<light::ModelLighting>) {
-        if let Some(Some(m)) = self.models.get_mut(model.0) {
+        if let Some(m) = self.models.get_mut(model.0) {
             m.lighting = lighting;
         }
     }
@@ -1931,7 +2009,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// (`EnumerateArchetypeChildren`).
     #[must_use]
     pub fn model_lod_parts(&self, model: ModelId) -> Vec<(Vec<u8>, i32, i32)> {
-        let Some(Some(m)) = self.models.get(model.0) else {
+        let Some(m) = self.models.get(model.0) else {
             return Vec::new();
         };
         self.archetype_lod_parts(m.archetype)
@@ -2036,6 +2114,27 @@ impl<B: Backend + 'static> Engine<B> {
         side.manager
             .set_archetype_lod_range(handle, level, near, far);
         side.manager.set_archetype_root_selection(handle, flags);
+    }
+
+    /// `SolarSpheresApplyDetail`'s calls on a planet's sphere: the largest
+    /// tessellation level and the distance scale of its levels. Nothing for
+    /// a model whose root is no sphere, or whose archetype has no level
+    /// picked (`IEngine::QueryInstance` fails).
+    pub fn set_model_sphere_detail(&mut self, model: ModelId, max_level: i32, lod_scale: f32) {
+        let Some(root) = self.model_root(model) else {
+            return;
+        };
+        let instance = root.index() as usize;
+        let mut side = self.render.borrow_mut();
+        let RenderSide { stack, manager, .. } = &mut *side;
+        let picked = manager.instance_current_lod(stack, instance);
+        if picked.is_err() || picked == manager.instance_lod_count(stack, instance) {
+            return;
+        }
+        if let Some(sphere) = manager.find_sphere_instance(instance) {
+            sphere.set_max_level(max_level);
+            sphere.set_lod_scale(lod_scale);
+        }
     }
 
     /// `CliAsteroidMergeCubeMesh`: every rock's model is made (with its
@@ -2154,7 +2253,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// Whether the frame draws `model` (a hidden model keeps its instance
     /// tree and its place).
     pub fn set_model_visible(&mut self, model: ModelId, visible: bool) {
-        if let Some(Some(m)) = self.models.get_mut(model.0) {
+        if let Some(m) = self.models.get_mut(model.0) {
             m.hidden = !visible;
         }
     }
@@ -2186,7 +2285,7 @@ impl<B: Backend + 'static> Engine<B> {
 
     /// Destroys a model: its instance tree and its archetype reference.
     pub fn destroy_model(&mut self, model: ModelId) {
-        let Some(m) = self.models.get_mut(model.0).and_then(Option::take) else {
+        let Some(m) = self.models.take(model.0) else {
             return;
         };
         if self.backdrop == Some(model) {
@@ -2263,9 +2362,8 @@ impl<B: Backend + 'static> Engine<B> {
         let parent = self.particles.create_node(NodeClass::Node);
         match self.particles.create_effect(parent, hash, &mut services) {
             Ok(effect) => {
-                self.effects
-                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Engine)));
-                Ok(EffectId(self.effects.len() - 1))
+                let live = LiveEffect::new(parent, effect, FxOwner::Engine);
+                Ok(EffectId(self.effects.push(live)))
             }
             Err(e) => {
                 self.particles.release(parent, &mut services);
@@ -2304,9 +2402,8 @@ impl<B: Backend + 'static> Engine<B> {
             .create_effect(parent, effect_crc, &mut services)
         {
             Ok(effect) => {
-                self.effects
-                    .push(Some(LiveEffect::new(parent, effect, FxOwner::Script)));
-                Ok(EffectId(self.effects.len() - 1))
+                let live = LiveEffect::new(parent, effect, FxOwner::Script);
+                Ok(EffectId(self.effects.push(live)))
             }
             Err(e) => {
                 self.particles.release(parent, &mut services);
@@ -2323,7 +2420,7 @@ impl<B: Backend + 'static> Engine<B> {
         slot: u32,
         transform: &[f32; 12],
     ) {
-        if let Some(Some(live)) = self.effects.get(effect.0) {
+        if let Some(live) = self.effects.get(effect.0) {
             live.effect
                 .set_transform(&mut self.particles, slot, transform);
         }
@@ -2335,7 +2432,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// at each of its entity updates, sub-steps and the closing zero step
     /// included, so the frame does not.
     pub fn tick_effect(&mut self, effect: EffectId, dt: f32) {
-        let Some(Some(live)) = self.effects.get_mut(effect.0) else {
+        let Some(live) = self.effects.get_mut(effect.0) else {
             return;
         };
         let mut side = self.render.borrow_mut();
@@ -2353,7 +2450,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// `IFxEffect::Slot13(flags)` on an effect: its live nodes of the named
     /// families submitted (1 stops its emitters).
     pub fn dispatch_effect(&mut self, effect: EffectId, flags: u32) {
-        let Some(Some(live)) = self.effects.get_mut(effect.0) else {
+        let Some(live) = self.effects.get_mut(effect.0) else {
             return;
         };
         let mut side = self.render.borrow_mut();
@@ -2373,15 +2470,15 @@ impl<B: Backend + 'static> Engine<B> {
     #[must_use]
     pub fn effect_finished(&self, effect: EffectId, flags: u32) -> bool {
         match self.effects.get(effect.0) {
-            Some(Some(live)) => live.effect.finished(&self.particles, flags),
-            _ => true,
+            Some(live) => live.effect.finished(&self.particles, flags),
+            None => true,
         }
     }
 
     /// An effect's outer time (`IFxEffect::Slot6`, a script particle
     /// system's `sparam`).
     pub fn set_effect_outer_time(&mut self, effect: EffectId, value: f32) {
-        if let Some(Some(live)) = self.effects.get_mut(effect.0) {
+        if let Some(live) = self.effects.get_mut(effect.0) {
             live.effect.set_outer_time(&mut self.particles, value);
         }
     }
@@ -2389,10 +2486,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// The effect, for its `IFxEffect` calls.
     #[must_use]
     pub fn effect(&self, effect: EffectId) -> Option<&Effect> {
-        self.effects
-            .get(effect.0)
-            .and_then(Option::as_ref)
-            .map(|l| &l.effect)
+        self.effects.get(effect.0).map(|l| &l.effect)
     }
 
     /// Stops and releases an effect and its folder, as the client's
@@ -2400,7 +2494,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// submitted, its records released), the effect's `Release`, then the
     /// folder detached and released.
     pub fn destroy_effect(&mut self, effect: EffectId) {
-        let Some(live) = self.effects.get_mut(effect.0).and_then(Option::take) else {
+        let Some(live) = self.effects.take(effect.0) else {
             return;
         };
         {
@@ -2707,7 +2801,7 @@ impl<B: Backend + 'static> Engine<B> {
                 data: None,
                 meshes: Some(&mut self.fx_meshes),
             };
-            for live in std::mem::take(&mut self.effects).into_iter().flatten() {
+            for live in self.effects.take_all() {
                 cleanup_effect(&mut self.particles, live, &mut services);
             }
         }
@@ -2731,10 +2825,10 @@ impl<B: Backend + 'static> Engine<B> {
             self.deform.destroy(instance, &mut services);
         }
         self.deform_host.borrow_mut().set_current(None);
-        for id in 0..self.models.len() {
+        for id in 0..self.models.given() {
             self.destroy_model(ModelId(id));
         }
-        self.models.clear();
+        self.models = Slots::new();
         log(Stage::SceneEngine);
         *self.animation.borrow_mut() = Animation::new();
         log(Stage::Animation);
@@ -2868,14 +2962,19 @@ fn load_libraries<B: Backend + 'static>(
     // `ResolveMaterialEntryFromFs` orders them (`client_cliobj.cpp`): a
     // material's verify binds the animation of its name
     // (`CreateAnimationInstance`), which must be loaded by then (D2033).
-    if let Some(group) = out.materials {
+    apply_materials(stack, out.materials);
+    out
+}
+
+/// `ApplyVerifyGroup` and `ResolveTexturesGroup` on an archive's materials.
+fn apply_materials<B: Backend + 'static>(stack: &mut RenderStack<B>, group: Option<u32>) {
+    if let Some(group) = group {
         stack.with_batcher(|b, s| {
             b.library_mut().apply_verify_group(s, group.cast_signed());
             b.library_mut()
                 .resolve_textures_group(s, group.cast_signed(), 0.0);
         });
     }
-    out
 }
 
 /// Applies the extent writes the scene engine could not take while it was

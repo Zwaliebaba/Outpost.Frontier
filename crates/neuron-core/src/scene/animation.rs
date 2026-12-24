@@ -24,6 +24,7 @@ use crate::anim::{AnimScript, Channel, ScriptEntry, Track};
 use crate::diag::{DumpFlags, dump};
 use crate::hash::name_crc32;
 use crate::math::{Matrix, Vector, matrix_to_quaternion};
+use crate::util::slots::Slots;
 
 use super::engine::{Engine, InstanceId};
 use super::mixer::{self, BindKey, Channels, MixerMap, NodeKind};
@@ -62,36 +63,30 @@ impl Playback {
 /// The typed channels by id (the reference's channel set).
 #[derive(Debug, Default)]
 pub struct ChannelSet {
-    slots: Vec<Option<TypedChannel>>,
+    slots: Slots<TypedChannel>,
 }
 
 impl ChannelSet {
     fn insert(&mut self, typed: TypedChannel) -> TypedId {
-        self.slots.push(Some(typed));
-        TypedId(u32::try_from(self.slots.len() - 1).unwrap_or(u32::MAX))
+        TypedId(u32::try_from(self.slots.push(typed)).unwrap_or(u32::MAX))
     }
 
     fn remove(&mut self, id: TypedId) -> Option<TypedChannel> {
-        self.slots.get_mut(id.0 as usize)?.take()
+        self.slots.take(id.0 as usize)
     }
 
     fn ids(&self) -> Vec<TypedId> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_some())
-            .map(|(i, _)| TypedId(i as u32))
-            .collect()
+        self.slots.iter().map(|(i, _)| TypedId(i as u32)).collect()
     }
 }
 
 impl Channels for ChannelSet {
     fn get(&self, id: TypedId) -> Option<&TypedChannel> {
-        self.slots.get(id.0 as usize)?.as_ref()
+        self.slots.get(id.0 as usize)
     }
 
     fn get_mut(&mut self, id: TypedId) -> Option<&mut TypedChannel> {
-        self.slots.get_mut(id.0 as usize)?.as_mut()
+        self.slots.get_mut(id.0 as usize)
     }
 }
 

@@ -27,8 +27,8 @@
 //!   steps say when each starts and stops, and
 //!   [`Jumps::shake_amplitude`] how much the jump shakes the camera.
 //!
-//! Another ship's hand-over, the targets' drop and the player's behaviour
-//! event are not here yet (D1425).
+//! Another ship's hand-over to this connection as its jump begins is not
+//! here yet (D1425).
 
 use std::collections::BTreeMap;
 
@@ -470,6 +470,9 @@ pub enum JumpStep {
     /// State 2: the ship's `Action_JumpOut` comes off its list
     /// ([`World::end_jump_out`]).
     EnterTunnel { ship: ObjHandle },
+    /// Any other ship than the player's leaves the client there
+    /// (`Slot15c(true)`; PT257): its id.
+    Leave { ship: u32 },
     /// State 1 on the player's ship: the player camera
     /// (`RequestSpaceCameraMode("player")`).
     PlayerCamera,
@@ -601,14 +604,6 @@ impl Jumps {
         self.ships.get(&ship).map(ShipJump::shake_amplitude)
     }
 
-    /// Each jump's update; `handle` finds a ship's world object and
-    /// `player` is the player's ship id. The steps the state changes ask
-    /// for come back in ship order; a finished jump is dropped.
-    ///
-    /// The player's tunnel follows the states (2 entering it, 3 at the jump
-    /// in, 0 at the end) and, in states 2 and 3, updates with the clamped
-    /// step from `rand` and carries the ship along its path
-    /// ([`JumpStep::Beam`]); its draw's light switch follows the update.
     /// The tunnel of `player`'s jump while it is in the tunnel (jump states
     /// 2 and 3): what `SpaceObjDrawPass`'s jump arm draws
     /// (`JumpShipEffectDrawTunnel`).
@@ -666,19 +661,32 @@ impl Jumps {
         }
     }
 
+    /// Each jump's update, for the ships in `order`, the client's list of
+    /// them; `handle` finds a ship's world object and `player` is the
+    /// player's ship id. The steps the state changes ask for come back in
+    /// that order; a finished jump is dropped.
+    ///
+    /// The player's tunnel follows the states (2 entering it, 3 at the jump
+    /// in, 0 at the end) and, in states 2 and 3, updates with the clamped
+    /// step from `rand` and carries the ship along its path
+    /// ([`JumpStep::Beam`]); its draw's light switch follows the update.
     #[track_caller]
     pub fn update(
         &mut self,
         rand: &mut neuron_core::rng::CrtRand,
         dt: f32,
         player: u32,
+        order: &[u32],
         handle: &dyn Fn(u32) -> Option<ObjHandle>,
     ) -> Vec<JumpStep> {
         let mut out = std::mem::take(&mut self.queued);
         let mut done = Vec::new();
         let tunnels = &mut self.tunnels;
         let effects = self.ship_desc;
-        for (&id, jump) in &mut self.ships {
+        for &id in order {
+            let Some(jump) = self.ships.get_mut(&id) else {
+                continue;
+            };
             jump.tick(dt);
             // In the tunnel, once, when no more than the fade time of the
             // tunnel-out time remains.
@@ -749,6 +757,7 @@ impl Jumps {
                     // (`Slot15c(true)`); its jump goes with it.
                     if id != player {
                         done.push(id);
+                        out.push(JumpStep::Leave { ship: id });
                         out.push(JumpStep::Effect(JumpFx::End { ship: id }));
                     }
                 }
@@ -898,7 +907,7 @@ mod tests {
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut steps = Vec::new();
         for _ in 0..30 {
-            steps.extend(jumps.update(&mut rand, 0.05, 7, &handle));
+            steps.extend(jumps.update(&mut rand, 0.05, 7, &[7, 8], &handle));
         }
         assert_eq!(
             steps,
@@ -922,7 +931,7 @@ mod tests {
         assert!(jumps.begin_in(7, true, exit));
         let mut steps = Vec::new();
         for _ in 0..60 {
-            steps.extend(jumps.update(&mut rand, 0.05, 7, &handle));
+            steps.extend(jumps.update(&mut rand, 0.05, 7, &[7, 8], &handle));
         }
         assert_eq!(
             steps,
@@ -1016,7 +1025,7 @@ mod tests {
         let handle = |id: u32| (id == 7).then_some(ship);
         let mut beams = 0;
         for _ in 0..12 {
-            for step in jumps.update(&mut rand, 0.05, 7, &handle) {
+            for step in jumps.update(&mut rand, 0.05, 7, &[7, 8], &handle) {
                 if let JumpStep::Beam { ship: s, .. } = step {
                     assert_eq!(s, ship);
                     beams += 1;
@@ -1064,7 +1073,7 @@ mod tests {
         };
         let mut other = Vec::new();
         for _ in 0..3 {
-            other.extend(effects(jumps.update(&mut rand, 0.05, 7, &handle)));
+            other.extend(effects(jumps.update(&mut rand, 0.05, 7, &[7, 8], &handle)));
         }
         assert_eq!(
             other,
@@ -1078,15 +1087,21 @@ mod tests {
         // starts it.
         assert!(jumps.begin_in(7, true, gate));
         assert_eq!(
-            effects(jumps.update(&mut rand, 0.05, 7, &handle)),
+            effects(jumps.update(&mut rand, 0.05, 7, &[7, 8], &handle)),
             [JumpFx::JumpIn { ship: 7, effect: 0 }]
         );
-        assert_eq!(effects(jumps.update(&mut rand, 0.03, 7, &handle)), []);
         assert_eq!(
-            effects(jumps.update(&mut rand, 0.03, 7, &handle)),
+            effects(jumps.update(&mut rand, 0.03, 7, &[7, 8], &handle)),
+            []
+        );
+        assert_eq!(
+            effects(jumps.update(&mut rand, 0.03, 7, &[7, 8], &handle)),
             [JumpFx::StopTunnel { ship: 7 }]
         );
-        assert_eq!(effects(jumps.update(&mut rand, 0.03, 7, &handle)), []);
+        assert_eq!(
+            effects(jumps.update(&mut rand, 0.03, 7, &[7, 8], &handle)),
+            []
+        );
         // A new jump over one under way ends its effects first.
         jumps.begin_out(&mut rand, 7, true, 0, 0x40, 99, Some(gate));
         assert_eq!(jumps.queued[0], JumpStep::Effect(JumpFx::End { ship: 7 }));

@@ -1006,9 +1006,7 @@ fn restore(m: &mut ManagerState, r: &ManagerRecord, t: &AiTick, graphs: &StateGr
         m.flags_1c8 = flags;
     }
     if let Some(sys) = &r.sys {
-        let clamp = m.sys.targeting.enemy_clamp;
         m.sys.targeting = sys.targeting.clone();
-        m.sys.targeting.enemy_clamp = clamp;
         m.sys.timers = sys.timers.clone();
         let player = m.sys.guns.cm.player;
         m.sys.guns = sys.guns.clone();
@@ -1101,8 +1099,7 @@ fn state_diff(m: &ManagerState, face: Option<&FaceRecord>, theirs: &ManagerRecor
         out.push(format!("flags_1c8 oracle {flags} rust {}", m.flags_1c8));
     }
     if let Some(sys) = &theirs.sys {
-        let mut targeting = m.sys.targeting.clone();
-        targeting.enemy_clamp = sys.targeting.enemy_clamp;
+        let targeting = m.sys.targeting.clone();
         let mut guns = m.sys.guns.clone();
         guns.cm.player = sys.guns.cm.player;
         let ours = SysRecord {
@@ -2532,6 +2529,14 @@ fn behavior_ticks_against_the_oracle() {
     }
     print!("{summary}");
     let _ = fs::write(dir.join("rust-behavior-replay.txt"), &summary);
+    for (what, compared) in [
+        ("behaviour ticks", totals.compared),
+        ("combat states", totals.state_compared),
+        ("dock, launch and lane fields", totals.beh_compared),
+        ("zone probes", totals.zone_compared),
+    ] {
+        assert!(compared > 0, "no {what} in {}", dir.display());
+    }
     assert_eq!(totals.mismatched, 0, "{summary}");
     assert_eq!(totals.state_mismatched, 0, "{summary}");
     assert_eq!(totals.unanswered, 0, "{summary}");

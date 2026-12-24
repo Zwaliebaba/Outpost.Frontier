@@ -14,7 +14,7 @@
 use neuron_core::num::trunc_to_i32_via_i64;
 
 use super::config::SILENCE_DB;
-use crate::audio::mixer::{ArchetypeId, NO_ARCHETYPE, SoundSource};
+use crate::audio::mixer::{ArchetypeId, NO_ARCHETYPE, SoundSource, SourceCone};
 
 /// A client archetype: a `[Sound]` (its nickname id) or a line of a voice
 /// profile (`Archetype::ISound`'s two implementations).
@@ -134,6 +134,8 @@ pub struct SourceView {
     pub position: [f32; 3],
     /// The world velocity of a positioned source.
     pub velocity: [f32; 3],
+    /// The world direction of a positioned source's cone.
+    pub cone_direction: [f32; 3],
 }
 
 impl Default for SourceView {
@@ -153,6 +155,7 @@ impl Default for SourceView {
             clock: 0,
             position: [0.0; 3],
             velocity: [0.0; 3],
+            cone_direction: [0.0; 3],
         }
     }
 }
@@ -192,6 +195,8 @@ pub struct ClientSource {
     pub streamed: Option<super::streamed::Streamed>,
     /// The answers of this manager call.
     pub view: SourceView,
+    /// The archetype last asked for, for the oracle's record of starts.
+    pub(super) asked: Option<u32>,
 }
 
 impl ClientSource {
@@ -213,6 +218,7 @@ impl ClientSource {
             spatial: spatial.then(Spatial3d::default),
             streamed: None,
             view: SourceView::default(),
+            asked: None,
         }
     }
 
@@ -300,6 +306,16 @@ impl ClientSource {
         if let Some(s) = self.spatial.as_mut() {
             s.attach = attach;
             s.block[..3].copy_from_slice(&position);
+        }
+    }
+
+    /// The cone's direction (`Spatial[3..5]`), in the attached instance's
+    /// frame when there is one. The reference writes it only in the
+    /// constructor; a source class of its own answers another
+    /// (`CliThrusterSound::GetConeOrientation`), which its owner sets here.
+    pub fn set_cone_direction(&mut self, direction: [f32; 3]) {
+        if let Some(s) = self.spatial.as_mut() {
+            s.block[3..6].copy_from_slice(&direction);
         }
     }
 
@@ -511,5 +527,18 @@ impl SoundSource for ClientSource {
 
     fn velocity(&self) -> Option<[f32; 3]> {
         self.spatial.map(|_| self.view.velocity)
+    }
+
+    /// The cone, set when the inner angle is above 0 or the outer below 360
+    /// (`SourceHasCone`).
+    fn cone(&self) -> Option<SourceCone> {
+        let b = self.spatial?.block;
+        let angle = |a: f32| trunc_to_i32_via_i64(f64::from(a)).cast_unsigned();
+        (b[9] > 0.0 || b[10] < 360.0).then(|| SourceCone {
+            inside: angle(b[9]),
+            outside: angle(b[10]),
+            direction: self.view.cone_direction,
+            outside_db: b[11],
+        })
     }
 }

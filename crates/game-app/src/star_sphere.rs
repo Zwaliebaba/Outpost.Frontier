@@ -7,9 +7,9 @@
 //! `StarGlowDrawBillboard`), drawn without depth after the star sphere.
 //!
 //! The lens glow's corona, the spines, the lens flare and the fades are
-//! [`crate::sun_effect`]'s. Not yet ported (D1427): the in-nebula draw
-//! through the field controller's factors (`DrawBillboard(cam, A, B)` from
-//! `DrainMeshAndAsteroids`).
+//! [`crate::sun_effect`]'s; the draw inside a nebula with the field
+//! controller's factors (`DrawBillboard(cam, A, B)` from
+//! `DrainMeshAndAsteroids`) is [`crate::space_effects`]'s.
 
 use neuron_client::engine::{FanVertex, SceneFan, StarShape};
 use neuron_core::ini::IniReader;

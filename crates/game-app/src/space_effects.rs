@@ -7,9 +7,11 @@
 //! places, composes, updates and draws each effect in one pass, between
 //! the particle system's `BeginDraw` and `EndDraw`; the beams are walked
 //! after it into one vertex batch, flushed with the `code_beam` texture.
-//! The space camera's `DrawScene` around the call (its lights, fog and
-//! near and far planes, the jump tunnel's two typed calls) is P5.4's and
-//! not ported (D1405).
+//! Of the space camera's `DrawScene` around the call the port has the fog,
+//! the far plane and the jump tunnel's two typed calls; what it leaves out
+//! is D1405's.
+
+use std::collections::HashMap;
 
 use neuron_client::engine::{
     FanFog, FanRun, QueuedFans, SceneDrain, SceneDraw, SceneEffects, SceneFan,
@@ -81,8 +83,8 @@ pub struct SpaceEffects {
     /// object's watch: the effects spawned on it that it owns.
     pub object_lists: std::collections::BTreeMap<u32, crate::effect_spawn::EffectList>,
     /// The suns to draw as billboards this frame
-    /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
-    /// engine's backdrop pass.
+    /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn at
+    /// their solars' nodes ([`Self::drain`]).
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
     /// Their `DrawBillboard` alpha and scale
     /// ([`crate::space_scene::SpaceScene::star_factors`]).
@@ -770,10 +772,50 @@ impl SpaceEffects {
         }
     }
 
+    /// The lights after the seeds of the objects: one whose owner or
+    /// wrapper is gone, or that was switched off, is dropped, and one is
+    /// made for each new seed, at the end and in the seeds' order. A
+    /// system's solars have thousands of them, so a new seed is looked for
+    /// among its owner's lights only (PT146).
+    fn follow_light_seeds(&mut self, objects: &ClientObjects) {
+        use crate::equip_light::EquipLight;
+        let seeds = &objects.light_seeds;
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
+            .into_iter()
+            .partition(|l| seeds.get(&l.owner).is_some_and(|s| s.contains(&l.seed)));
+        self.equip_lights = kept;
+        for mut light in gone {
+            light.drop_game_light(&mut self.game_lights);
+        }
+        // No two lights have one seed: as many lights as seeds are all.
+        if self.equip_lights.len() == seeds.values().map(Vec::len).sum::<usize>() {
+            return;
+        }
+        let Some(db) = self.light_db.clone() else {
+            return;
+        };
+        let mut lit: HashMap<_, Vec<_>> = HashMap::new();
+        for light in &self.equip_lights {
+            lit.entry(light.owner).or_default().push(light.seed);
+        }
+        for (&key, seeds) in seeds {
+            let lit = lit.entry(key).or_default();
+            for seed in seeds {
+                if lit.contains(seed) {
+                    continue;
+                }
+                lit.push(*seed);
+                let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
+                let mut light = EquipLight::new(key, *seed, arch);
+                light.make_game_light(self.player == Some(key), &mut self.game_lights);
+                self.equip_lights.push(light);
+            }
+        }
+    }
+
     /// The running lights' part of the frame. The lights follow the
-    /// objects' light wrappers (one made for each new seed, one whose
-    /// owner or wrapper is gone dropped). Each light of an owner the frame
-    /// swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
+    /// objects' light wrappers ([`SpaceEffects::follow_light_seeds`]). Each
+    /// light of an owner the frame swept ticks its blink by the walk's clamped `dt` (`TickDraw`) and,
     /// with the `FLASHLIGHTS` option at 1, draws its flare with the
     /// "shine" texture (`BuildGeometry`, `CliEquipLightDrawFlare`) at its
     /// world frame (its instance's transform times the hardpoint's), faded
@@ -785,35 +827,7 @@ impl SpaceEffects {
         view: &dyn ObjectView,
         fog: Option<neuron_client::engine::light::ModelFog>,
     ) {
-        use crate::equip_light::EquipLight;
-        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.equip_lights)
-            .into_iter()
-            .partition(|l| {
-                objects
-                    .light_seeds
-                    .get(&l.owner)
-                    .is_some_and(|seeds| seeds.iter().any(|s| s.equip == l.equip))
-            });
-        self.equip_lights = kept;
-        for mut light in gone {
-            light.drop_game_light(&mut self.game_lights);
-        }
-        if let Some(db) = self.light_db.clone() {
-            for (&key, seeds) in &objects.light_seeds {
-                for seed in seeds {
-                    if !self
-                        .equip_lights
-                        .iter()
-                        .any(|l| l.owner == key && l.equip == seed.equip)
-                    {
-                        let arch = db.records.get(&seed.arch).copied().unwrap_or_default();
-                        let mut light = EquipLight::new(key, *seed, arch);
-                        light.make_game_light(self.player == Some(key), &mut self.game_lights);
-                        self.equip_lights.push(light);
-                    }
-                }
-            }
-        }
+        self.follow_light_seeds(objects);
         if self.swept.is_empty() {
             return;
         }
@@ -834,12 +848,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             let camera = scene.camera();
             let mut batch = light.flare(&world, camera, shine, self.flare_notes.as_mut());
             if let (Some(batch), Some(fog)) = (batch.as_mut(), fog.as_ref()) {
@@ -863,12 +878,13 @@ impl SpaceEffects {
                 continue;
             };
             let parent = light
+                .seed
                 .instance
                 .and_then(|i| {
                     view.instance_transform(neuron_core::scene::InstanceId::from_index(i))
                 })
                 .unwrap_or(Transform::IDENTITY);
-            let world = neuron_core::math::mul_transform(&parent, &light.local);
+            let world = neuron_core::math::mul_transform(&parent, &light.seed.local);
             self.game_lights.set_world(id, &world);
         }
     }
@@ -910,23 +926,12 @@ impl SpaceEffects {
             .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some())
     }
 
-    /// The suns' billboards for the backdrop pass: outside every field.
-    /// In one `DrawScene` draws them after its fog overlay
-    /// ([`Self::drain`]).
-    fn backdrop_stars(
-        &self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        if self.in_field() {
-            return Vec::new();
-        }
-        self.star_fans(camera)
-    }
-
-    /// The suns' own draws in a field (`FClientSolarGameobj::Slot188`'s
-    /// `DrawSimple`, whole and at full strength), each at its solar's node:
-    /// partly inside a nebula a far sun is drawn in the far bucket, under
-    /// the fog overlay, and again by the star list after it.
+    /// The suns' own draws (`FClientSolarGameobj::Slot188`'s `DrawSimple`,
+    /// whole and at full strength), each at its solar's node: without a
+    /// depth test the glow covers what its bucket and those before drew
+    /// farther away, and what is nearer covers it (PT239). Partly inside a
+    /// nebula a far sun is drawn in the far bucket, under the fog overlay,
+    /// and again by the star list after it.
     fn own_stars(
         &self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -952,7 +957,7 @@ impl SpaceEffects {
 
     /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
     /// exteriors, the asteroid fields' band pieces, the planet rings'
-    /// pieces, and in a field the suns' own draws, the fog overlay and the
+    /// pieces, the suns' own draws, and in a field the fog overlay and the
     /// star list's suns.
     pub fn drain(
         &mut self,
@@ -960,9 +965,7 @@ impl SpaceEffects {
     ) -> SceneDrain {
         let in_field = self.in_field();
         let (mut queued, shell, bolts) = self.exteriors(camera);
-        if in_field {
-            queued.extend(self.own_stars(camera));
-        }
+        queued.extend(self.own_stars(camera));
         queued.extend(self.band_pieces.iter().cloned());
         SceneDrain {
             in_field,
@@ -1137,12 +1140,6 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         self.draw_frame(scene, &FreeStanding);
     }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        self.backdrop_stars(camera)
-    }
     fn scene_drain(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -1199,12 +1196,6 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     #[cfg(feature = "volumetric-nebula")]
     fn volumes_refused(&mut self) {
         self.effects.volumes_refused = true;
-    }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        self.effects.backdrop_stars(camera)
     }
     fn scene_drain(
         &mut self,
@@ -1421,15 +1412,6 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         match self {
             Frame::Free(effects) => SceneEffects::<B>::volumes_refused(*effects),
             Frame::Objects(space) => SceneEffects::<B>::volumes_refused(space),
-        }
-    }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        match self {
-            Frame::Free(effects) => effects.backdrop_stars(camera),
-            Frame::Objects(space) => space.effects.backdrop_stars(camera),
         }
     }
     fn scene_drain(
@@ -1684,6 +1666,82 @@ impl crate::environment::dust::DustEffects for DustFx<'_> {
 mod tests {
     use super::*;
 
+    /// The lights as they were followed before PT146, one search through
+    /// all of them for each seed: the same lights in the same order, over
+    /// seeds that come, go and are switched off and on.
+    #[test]
+    fn the_lights_follow_their_seeds_in_the_same_order() {
+        use crate::equip_light::{EquipLight, LightSeed};
+        use crate::objects::GameobjKey;
+        use neuron_core::rng::CrtRand;
+        let mut rand = CrtRand::default();
+        let mut pick = |n: usize| usize::try_from(rand.rand()).unwrap_or(0) % n;
+        let mut effects = SpaceEffects {
+            light_db: Some(std::rc::Rc::default()),
+            ..SpaceEffects::default()
+        };
+        let mut objects = ClientObjects::default();
+        let mut slow: Vec<EquipLight> = Vec::new();
+        let mut keys: Vec<GameobjKey> = Vec::new();
+        let ship = |id| crate::objects::ClientObject {
+            id,
+            kind: crate::objects::ClientObjectKind::Ship,
+            archetype: 0,
+            handle: None,
+            remote_physics: false,
+        };
+        for round in 0..200 {
+            if round % 3 == 0 {
+                keys.push(objects.register(ship(round), &()));
+            }
+            let key = keys[pick(keys.len())];
+            let seeds = objects.light_seeds.entry(key).or_default();
+            match pick(5) {
+                0 if !seeds.is_empty() => {
+                    seeds.remove(pick(seeds.len()));
+                }
+                1 => {
+                    objects.light_seeds.remove(&key);
+                }
+                2 if !seeds.is_empty() => {
+                    // Off and on again: at the end, with new draws.
+                    let mut again = seeds.remove(0);
+                    again.period_rand += 1;
+                    seeds.push(again);
+                }
+                _ => {
+                    for equip in 0..4 {
+                        seeds.push(LightSeed {
+                            equip,
+                            arch: 0,
+                            instance: None,
+                            local: Transform::IDENTITY,
+                            // Now and then one seed twice.
+                            period_rand: i32::try_from(pick(3)).unwrap_or(0),
+                            phase_rand: 0,
+                        });
+                    }
+                }
+            }
+            slow.retain(|l| {
+                let seeds = objects.light_seeds.get(&l.owner);
+                seeds.is_some_and(|s| s.contains(&l.seed))
+            });
+            for (&key, seeds) in &objects.light_seeds {
+                for seed in seeds {
+                    if !slow.iter().any(|l| l.owner == key && l.seed == *seed) {
+                        slow.push(EquipLight::new(key, *seed, Default::default()));
+                    }
+                }
+            }
+            effects.follow_light_seeds(&objects);
+            let lights =
+                |l: &[EquipLight]| -> Vec<_> { l.iter().map(|l| (l.owner, l.seed)).collect() };
+            assert_eq!(lights(&effects.equip_lights), lights(&slow), "{round}");
+        }
+        assert!(slow.len() > 100, "{}", slow.len());
+    }
+
     /// `GameobjSweepEffectList` on a swept object's list: its live particle
     /// effect gets the head flag and is linked; a dead one and an unswept
     /// object's are left alone.
@@ -1813,9 +1871,9 @@ mod tests {
         assert_eq!(face_b, 4.0);
         assert!(!notes[0].in_view, "no anchors");
 
-        // A far sun: outside the field its solar's draw alone, in the
-        // backdrop; partly inside, at its node under the overlay and again
-        // by the star list, with the controller's factors.
+        // A far sun: outside the field its solar's draw alone, at its node
+        // (PT239); partly inside, there under the overlay and again by the
+        // star list, with the controller's factors.
         let shape = neuron_client::engine::StarShape {
             texture: 1,
             has_alpha: false,
@@ -1842,7 +1900,9 @@ mod tests {
             SceneEffects::<RecordingBackend>::scene_drain(&mut Frame::Free(effects), &mut camera)
         };
         let drain = frame(&mut effects, 0);
-        assert!(drain.queued.is_empty() && drain.stars.is_empty());
+        assert!(drain.stars.is_empty());
+        assert_eq!(drain.queued.len(), 1);
+        assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));
         let drain = frame(&mut effects, 1);
         assert_eq!(drain.queued.len(), 1);
         assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));

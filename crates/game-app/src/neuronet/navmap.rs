@@ -14,13 +14,12 @@
 //! between the waypoints and the best path with the "clear all" button),
 //! over what the window's owner gives it ([`NavMapInput`]).
 //!
-//! Left for later (D1170): the map itself (its meshes, items, jump links,
-//! trade lanes, zones, terrain and labels, `LoadMapResources`,
-//! `BuildSystemItems` and `PlaceItems`, the universe view), the draw, the
-//! mouse (the objective rows' scroll and clicks among it), the hover tips,
-//! the zoom and the transitions, the mission filter's zones, the
-//! route-changed refresh and the slide's sound. The briefing's mode (its text, its continue button and event
-//! 0xf) is ported.
+//! The map itself (its items, links, zones, terrain and labels, the views
+//! and their transitions) is [`map`]'s; the mouse, the object tools, the
+//! hover tips and the briefing's mode are here.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
@@ -28,14 +27,14 @@ use neuron_client::ui::children::{
     create_static_control, create_text_control, create_ui_scroll, create_wire_button_control,
     create_wire_static_control,
 };
-use neuron_client::ui::control::{WinControl, base, cursor_ray_inline};
+use neuron_client::ui::control::{WinControl, base, cursor_ray_inline, ray_hits_box};
 use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
-use neuron_core::math::Vector;
+use neuron_core::math::{Transform, Vector};
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::news::fmt_sprintf;
@@ -74,6 +73,8 @@ const ZONE_KEY: u32 = 0x8000_0000;
 const GROUP_KEY: u32 = 0x4000_0000;
 /// `kNavMapGroupPollSeconds`.
 const GROUP_POLL_SECONDS: f32 = 30.0;
+/// `kNavMapNoBestPathSeconds`.
+const NO_BEST_PATH_SECONDS: f32 = 8.0;
 /// `ShowInfoCard`'s title style.
 const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
@@ -333,6 +334,9 @@ pub struct NavMapInput {
     /// `G_bNavMapRouteChanged` as the count of its raises
     /// ([`crate::best_path::BestPaths::route_generation`]).
     pub route_generation: u32,
+    /// The server's best-path answers so far, and the last one's no-path
+    /// byte (`G_bNavMapNoBestPath`).
+    pub best_path_answer: (u32, u8),
     /// The objects of the player's system as `BuildSystemItems` reads them
     /// (read once per system by the client), `None` without the system.
     pub system: Option<std::rc::Rc<NavMapSystem>>,
@@ -716,7 +720,8 @@ pub struct NavMapWaypoint {
 }
 
 /// The state the reference keeps in file statics (`G_NavMapFilterMode`,
-/// `G_NavMapZoneFilter`, `G_bNavMapShowLabels`): they outlive a window.
+/// `G_NavMapZoneFilter`, `G_bNavMapShowLabels`): they outlive a window,
+/// which keeps the owner's copy ([`SharedNavMapStatics`]) current.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NavMapStatics {
     pub filter_mode: i32,
@@ -733,6 +738,10 @@ impl Default for NavMapStatics {
         }
     }
 }
+
+/// The owner's copy of the statics, which every window starts from and
+/// writes its changes to.
+pub type SharedNavMapStatics = Rc<Cell<NavMapStatics>>;
 
 /// The window's controls (`+0x3a8..` in the reference).
 #[derive(Clone, Debug, Default)]
@@ -1179,13 +1188,13 @@ impl Controls {
             0x55b,
         );
         hide(ui, c.friendly_filter, true);
-        // The object tools (each mesh's rotation scaled by 1.7 on its
-        // engine instance: D1170).
+        // The object tools, each mesh's rotation scaled by 1.7
+        // (`ScaleToolButtonMesh`).
         let tool_half = v(0.02, 0.02, 0.0);
         let zoom_position = v(0.25, 0.298, 0.0);
         let waypoint_position = v(-0.68, 0.228, 0.0);
         let tool = |ui: &mut Ui, name: &[u8], file: &str, position: Vector, tooltip: i32| {
-            button(
+            let tool = button(
                 ui,
                 id,
                 name,
@@ -1194,7 +1203,14 @@ impl Controls {
                 position,
                 tool_half,
                 tooltip,
-            )
+            );
+            if let Some(mesh) = tool
+                .and_then(|t| ui.win_control_mut(t))
+                .and_then(|w| w.mesh.as_mut())
+            {
+                map::scale_rotation(&mut **mesh, 1.7);
+            }
+            tool
         };
         c.in_zoom = tool(ui, b"NavMapInZoom", "NAV_zoomin.cmp", zoom_position, 0x4d5);
         c.out_zoom = tool(
@@ -1637,6 +1653,7 @@ pub struct NeuroNetNavMap {
     pub control: WinControl,
     pub input: NavMapInput,
     pub statics: NavMapStatics,
+    shared_statics: SharedNavMapStatics,
     pub c: Controls,
     /// `ViewMode`: 0 the universe, 1 a system, 2 zoomed in.
     pub view_mode: i32,
@@ -1693,6 +1710,9 @@ pub struct NeuroNetNavMap {
     pub best_path_objectives: bool,
     /// `ObjectiveFirstRow`.
     pub objective_first_row: i32,
+    /// `HoveredObjective`: the objective row under the cursor, drawn over
+    /// the others.
+    pub hovered_objective: Option<usize>,
     /// `bSidePanelsOpen`.
     pub side_panels_open: bool,
     /// `bObjectToolsShown`.
@@ -1704,6 +1724,10 @@ pub struct NeuroNetNavMap {
     pub route_seen: u32,
     /// `GroupPollTimer`.
     pub group_poll_timer: f32,
+    /// `+0xc6c`: how long the "no best path" text still shows.
+    pub no_best_path_timer: f32,
+    /// The best-path answers the map has taken.
+    pub answers_seen: u32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
     /// The map: its meshes, items, markers and camera (PT22).
@@ -1711,15 +1735,22 @@ pub struct NeuroNetNavMap {
 }
 
 impl NeuroNetNavMap {
-    fn new(input: NavMapInput, statics: NavMapStatics) -> Self {
+    fn new(input: NavMapInput, statics: SharedNavMapStatics) -> Self {
         Self {
+            answers_seen: input.best_path_answer.0,
             input,
-            statics,
+            statics: statics.get(),
+            shared_statics: statics,
             view_mode: 1,
             best_path_objectives: true,
             last_waypoint_count: -1,
             ..Self::default()
         }
+    }
+
+    /// The statics as the window changed them, for the next window.
+    fn keep_statics(&self) {
+        self.shared_statics.set(self.statics);
     }
 
     /// `IServer::RequestGroupPositions` with one zero word, on a remote
@@ -1875,6 +1906,20 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// Whether a system is on the best path and on the player's waypoints,
+    /// the player's own always (`AddJumpLink`'s tests of a link's ends).
+    fn link_ends(&self) -> impl Fn(u32) -> (bool, bool) + 'static {
+        let player = self.input.player_system;
+        let route = self.input.route_systems.clone();
+        let waypoints: Vec<u32> = self.input.waypoints.iter().map(|w| w.system).collect();
+        move |system| {
+            (
+                system == player || route.contains(&system),
+                system == player || waypoints.contains(&system),
+            )
+        }
+    }
+
     /// `EnterUniverseView` (`nn_navmap_view.cpp:374`): view 0, the base
     /// list's and legend's filter mode back to 0 (the info card's to its
     /// saved one), the items cleared and the stars built with the jump
@@ -1891,16 +1936,7 @@ impl NeuroNetNavMap {
         self.map.clear_items(ui);
         self.system_items_pending = false;
         if let Some(universe) = self.input.universe.clone() {
-            let player = self.input.player_system;
-            let route_systems = self.input.route_systems.clone();
-            let waypoint_systems: Vec<u32> =
-                self.input.waypoints.iter().map(|w| w.system).collect();
-            let on_path = |system: u32| {
-                (
-                    system == player || route_systems.contains(&system),
-                    system == player || waypoint_systems.contains(&system),
-                )
-            };
+            let on_path = self.link_ends();
             self.map
                 .build_universe_items(ui, &universe, &self.input.universe_visits, &on_path);
         }
@@ -2003,6 +2039,24 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `Update`'s "no best path" text (`nn_navmap_update.cpp:1869`): an
+    /// answer without a path shows it for 8 s.
+    fn show_no_best_path(&mut self, ui: &mut Ui) {
+        let (answers, no_path) = self.input.best_path_answer;
+        if std::mem::replace(&mut self.answers_seen, answers) != answers && no_path != 0 {
+            hide(ui, self.c.no_best_path_text, false);
+            self.no_best_path_timer = NO_BEST_PATH_SECONDS;
+        }
+        if self.no_best_path_timer > 0.0 {
+            let left = f64::from(self.no_best_path_timer) - ui.frame_time;
+            self.no_best_path_timer = left as f32;
+            if left <= 0.0 {
+                hide(ui, self.c.no_best_path_text, true);
+                self.no_best_path_timer = 0.0;
+            }
+        }
+    }
+
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
     /// rows of the player's waypoints (`bBestPathObjectives` clear, the
     /// rows in the idle colour) or of the first route's records, shown
@@ -2058,9 +2112,7 @@ impl NeuroNetNavMap {
     /// system view: the rows follow the player's waypoints while there are
     /// some and no best path with a text, else the best path; and on a new
     /// waypoint count the "clear all waypoints" button (hidden without
-    /// waypoints or over the best path) and the rows again. The map's
-    /// waypoint and best-path markers, the mission zones they refresh and
-    /// `BuildJumpLinks` (the universe view's) are D1170's. A changed route
+    /// waypoints or over the best path) and the rows again. A changed route
     /// (`G_bNavMapRouteChanged`) refreshes the rows and the mission info.
     fn follow_objectives(&mut self, ui: &mut Ui) {
         let count = self.input.waypoint_count();
@@ -2274,9 +2326,9 @@ impl NeuroNetNavMap {
     /// `MouseEvent` (`nn_navmap_input.cpp:608`): the left and right
     /// buttons only, the tip hidden; nothing in the legend, info card and
     /// base list modes or outside `ScreenRect`. A press zoomed in arms the
-    /// drag; a release that ended no drag opens the object tools. The
-    /// double click's info card and the debug beam (`Field_0x818`) are
-    /// D1170's.
+    /// drag; a release that ended no drag opens the object tools; a double
+    /// click the info card. The reference never sets the flag of its debug
+    /// beam (`Field_0x818`).
     fn map_mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         let field0 = event.field0();
         if field0 != -1 && field0 != -2 {
@@ -2334,8 +2386,7 @@ impl NeuroNetNavMap {
     /// remembered, the option bridge at the point, and each tool shown by
     /// what is under the cursor: a waypoint marker (an end of the route,
     /// its target a star), a best-path stop over a star, a star or
-    /// object; then sound 9. A zone under the cursor gives no info yet
-    /// (the zones are D1170's).
+    /// object, or a zone; then sound 9.
     fn show_object_tools(&mut self, ui: &mut Ui, id: NodeId) {
         if self.transition {
             return;
@@ -2823,7 +2874,7 @@ impl NeuroNetNavMap {
     }
 
     /// `SetProperty`'s info tool: the item at the click (markers left
-    /// out), else the zone there (the zones are D1170's).
+    /// out), else the zone there.
     fn info_button(&mut self, ui: &mut Ui, id: NodeId) {
         if let Some(index) = self.map.item_at(self.click_map_pos, true) {
             self.show_item_info_card(ui, id, index);
@@ -3136,6 +3187,14 @@ impl NeuroNetNavMap {
         hide(ui, self.c.clear_all_button, hide_all);
         hide(ui, self.c.clear_all_text, hide_all);
         self.refresh_objectives(ui);
+        // `BuildJumpLinks`, which the universe view alone has.
+        if self.view_mode == 0
+            && let Some(universe) = self.input.universe.clone()
+        {
+            let on_path = self.link_ends();
+            self.map
+                .build_jump_links(&universe, &self.input.universe_visits, &on_path);
+        }
     }
 
     /// The clicked item's place for a waypoint or a route (an item that is
@@ -3442,6 +3501,7 @@ impl NeuroNetNavMap {
             }
         }
         self.statics.filter_mode = mode;
+        self.keep_statics();
         let pressed = |m: i32| usize::from(mode == m);
         prop(ui, c.physical_filter, Property::Other(0xc, pressed(0), 0));
         prop(ui, c.political_filter, Property::Other(0xc, pressed(1), 0));
@@ -3478,7 +3538,7 @@ impl NeuroNetNavMap {
 
     /// `InitialShow`: the map's resources, the system view of the requested
     /// system (`G_NavMapRequestedSystem`, consumed) or else the player's,
-    /// and its name (the universe view is D1170's), the filter row hidden,
+    /// and its name, the filter row hidden,
     /// then the update.
     fn initial_show(&mut self, ui: &mut Ui, id: NodeId) {
         if self.initial_show_done {
@@ -3553,16 +3613,17 @@ impl NeuroNetNavMap {
         .chain([c.info_text])
         .any(|control| shown(ui, control));
         if any != self.side_panels_open {
-            self.slide_side_panels(any);
+            self.slide_side_panels(ui, any);
         }
     }
 
-    /// `SlideSidePanels(open)` (its sound is D1170's): the two side windows
+    /// `SlideSidePanels(open)`: sound 5, and the two side windows
     /// and every panel control between its off-screen place and its own.
-    fn slide_side_panels(&mut self, open: bool) {
+    fn slide_side_panels(&mut self, ui: &mut Ui, open: bool) {
         if open == self.side_panels_open {
             return;
         }
+        ui.services.play_or_rewind_ui_sound_slot(5);
         self.mover.start(SLIDE_SECONDS);
         self.side_panels_open = open;
         let c = self.c.clone();
@@ -3697,13 +3758,23 @@ impl Widget for NeuroNetNavMap {
     fn win_control_mut(&mut self) -> Option<&mut WinControl> {
         Some(&mut self.control)
     }
-    /// `NeuroNetNavMap::HitTest`: `WinControl`'s (the side panels' boxes
-    /// are D1170's).
+    /// `NeuroNetNavMap::HitTest`: `WinControl`'s and, while the side panels
+    /// are open, a box over each of them.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
-        base::hit_test(ui, id, &self.control, ray)
+        if base::hit_test(ui, id, &self.control, ray) {
+            return true;
+        }
+        if !self.side_panels_open {
+            return false;
+        }
+        let mesh = self.control.mesh.as_ref();
+        let transform = mesh.map_or(Transform::IDENTITY, |m| m.transform());
+        [0.54, -0.536].into_iter().any(|x| {
+            let mut panel = transform;
+            panel.translation.x = fadd(panel.translation.x, x);
+            ray_hits_box(v(0.19, 0.28, 0.0), &panel, ray)
+        })
     }
-    /// `NeuroNetNavMap::SetPosition`: `WinControl`'s (the map's own
-    /// position field is the map's, D1170).
     /// `NeuroNetNavMap::SetPosition`: `WinControl::SetPosition`, then
     /// `Field_0x3c8`, the position moved by (0.2, -0.25), whose depth the
     /// labels take.
@@ -3803,12 +3874,39 @@ impl Widget for NeuroNetNavMap {
         }
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `NeuroNetNavMap::SetProperty`'s click on the briefing's continue
-    /// button: the continue asked of the briefing
-    /// (`RequestMissionBriefingContinue`) and the window closed (0xEF02).
-    /// The map's other clicks are D1170's.
+    /// `NeuroNetNavMap::SetProperty` (`nn_navmap_input.cpp:126`): the
+    /// objective rows' hover (0x2C, 0x2D), the two scroll bars (0x3E) and
+    /// the clicks (0x26), none of them while the side panels slide.
+    /// Nothing reaches `WinControl`'s.
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
+            Property::FromChild {
+                msg: msg @ (0x2c | 0x2d),
+                from,
+                ..
+            } => {
+                let row = self.c.objectives.iter().position(|&o| o == Some(from));
+                if row.is_some() {
+                    if msg == 0x2c {
+                        self.hovered_objective = row;
+                    } else if self.hovered_objective == row {
+                        self.hovered_objective = None;
+                    }
+                }
+                0
+            }
+            Property::ScrollChanged(from, value) if self.c.objective_scroll == Some(from) => {
+                self.objective_first_row = value;
+                self.refresh_objectives(ui);
+                1
+            }
+            Property::ScrollChanged(from, value) if self.c.base_list_scroll == Some(from) => {
+                self.base_list_first_row = value;
+                self.refresh_base_list(ui);
+                1
+            }
+            // Nothing below while the side panels slide.
+            Property::FromChild { msg: 0x26, .. } if self.mover.is_active() => 0,
             Property::FromChild {
                 msg: 0x26, from, ..
             } if self.c.continue_button == Some(from) => {
@@ -3817,9 +3915,18 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
-            } if self.mover.is_active()
-                && (self.c.universe_button == Some(from) || self.c.ship_button == Some(from)) =>
-            {
+            } if self.c.close_button == Some(from) => {
+                // The bar closes the window, which must be in its node.
+                ui.lend(id, self, super::main_button::on_modal_open);
+                1
+            }
+            Property::FromChild {
+                msg: 0x26, from, ..
+            } if self.c.label_button == Some(from) => {
+                self.statics.show_labels = !self.statics.show_labels;
+                self.keep_statics();
+                let on = usize::from(self.statics.show_labels);
+                prop(ui, self.c.label_button, Property::Other(0xc, on, 0));
                 0
             }
             Property::FromChild {
@@ -3838,12 +3945,6 @@ impl Widget for NeuroNetNavMap {
             }
             Property::FromChild {
                 msg: 0x26, from, ..
-            } if self.mover.is_active() => {
-                let _ = from;
-                0
-            }
-            Property::FromChild {
-                msg: 0x26, from, ..
             } if self.c.in_zoom == Some(from) || self.c.out_zoom == Some(from) => {
                 self.zoom_button(ui);
                 1
@@ -3854,11 +3955,6 @@ impl Widget for NeuroNetNavMap {
                 self.jump_gate_button(ui);
                 1
             }
-            Property::ScrollChanged(from, value) if self.c.base_list_scroll == Some(from) => {
-                self.base_list_first_row = value;
-                self.refresh_base_list(ui);
-                1
-            }
             Property::FromChild {
                 msg: 0x26, from, ..
             } if [
@@ -3866,6 +3962,7 @@ impl Widget for NeuroNetNavMap {
                 self.c.political_filter,
                 self.c.patrol_filter,
                 self.c.mission_filter,
+                self.c.legend_filter,
                 self.c.mineable_filter,
             ]
             .contains(&Some(from)) =>
@@ -3879,6 +3976,8 @@ impl Widget for NeuroNetNavMap {
                     2
                 } else if c.mission_filter == Some(from) {
                     3
+                } else if c.legend_filter == Some(from) {
+                    4
                 } else {
                     5
                 };
@@ -3903,6 +4002,7 @@ impl Widget for NeuroNetNavMap {
                 } else {
                     2
                 };
+                self.keep_statics();
                 let f = self.statics.zone_filter;
                 prop(
                     ui,
@@ -4094,6 +4194,7 @@ impl Widget for NeuroNetNavMap {
             rebuild = true;
         }
         self.map.advance_blink(ui.frame_time);
+        self.show_no_best_path(ui);
         // The group's positions, every 30 s (`Update`'s end).
         let poll = ui.frame_time + f64::from(self.group_poll_timer);
         self.group_poll_timer = poll as f32;
@@ -4152,10 +4253,16 @@ impl Widget for NeuroNetNavMap {
                 ui.draw_node(control, host);
             }
         }
-        // (No row is hovered yet: `HoveredObjective` is the input's.)
+        // The hovered row comes last, over the others and their texts.
+        let hovered = self.hovered_objective.filter(|&row| row < 3);
         for index in 0..3 {
-            draw_shown(ui, host, c.objectives[index]);
+            if hovered != Some(index) {
+                draw_shown(ui, host, c.objectives[index]);
+            }
             draw_shown(ui, host, c.objective_texts[index]);
+        }
+        if let Some(row) = hovered {
+            draw_shown(ui, host, c.objectives[row]);
         }
         let rows: Vec<NodeId> = c.objectives.iter().flatten().copied().collect();
         neuron_client::ui::controls::wire::join_column(ui, &rows);
@@ -4203,8 +4310,6 @@ impl Widget for NeuroNetNavMap {
                 self.statics.filter_mode,
                 self.view_mode,
                 self.transition,
-                0,
-                0.0,
             );
         }
         if shown(ui, c.option_bridge) {
@@ -4431,7 +4536,7 @@ pub fn register(factory: &mut Factory) {
     factory.register(CLASS_NAME, || {
         Box::new(NeuroNetNavMap::new(
             NavMapInput::default(),
-            NavMapStatics::default(),
+            SharedNavMapStatics::default(),
         ))
     });
 }
@@ -4444,10 +4549,10 @@ pub fn make(
     ui: &mut Ui,
     parent: NodeId,
     input: NavMapInput,
-    statics: NavMapStatics,
+    statics: &SharedNavMapStatics,
     rand: &neuron_core::rng::SharedCrtState,
 ) -> Option<NodeId> {
-    let mut window = NeuroNetNavMap::new(input, statics);
+    let mut window = NeuroNetNavMap::new(input, Rc::clone(statics));
     window.map.link_rand(rand);
     let id = ui.create(
         Box::new(window),
@@ -4685,7 +4790,7 @@ mod tests {
 
     fn window(ui: &mut Ui, input: NavMapInput) -> NodeId {
         ui.create(
-            Box::new(NeuroNetNavMap::new(input, NavMapStatics::default())),
+            Box::new(NeuroNetNavMap::new(input, SharedNavMapStatics::default())),
             Some(CLASS_NAME),
             None,
             &mut Payload::None,
@@ -5299,6 +5404,44 @@ mod tests {
         assert!(!shown(&ui, c.clear_all_button));
     }
 
+    /// PT249: "Clear all waypoints" in the universe view gives the links
+    /// between the waypoints' systems their plain colour at once, and the
+    /// player's marker on its star is not turned with the ship.
+    #[test]
+    fn the_universe_forgets_the_waypoints_links_with_them() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 2,
+            ..NavMapWaypoint::default()
+        }];
+        input.place.last_orientation = neuron_core::math::Matrix::from_rows([
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ]);
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, input);
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        // The side panels are in place.
+        run(&mut ui, 14);
+        let heading = |ui: &Ui| {
+            let map = &nav(ui, id).map;
+            map.items[map.player_item.expect("the marker")].heading
+        };
+        let link = |ui: &Ui| nav(ui, id).map.jump_links[0].kind;
+        assert!((heading(&ui) - 90.0).abs() < 1e-3 || (heading(&ui) - 270.0).abs() < 1e-3);
+        let c = nav(&ui, id).c.clone();
+        click(&mut ui, id, c.universe_button);
+        run(&mut ui, 26);
+        assert_eq!(nav(&ui, id).view_mode, 0);
+        assert_eq!(heading(&ui), 0.0);
+        assert_eq!(link(&ui), 1);
+        click(&mut ui, id, c.clear_all_button);
+        assert_eq!(link(&ui), 0);
+    }
+
     fn card_text(ui: &Ui, c: &Controls) -> String {
         rich_text(ui, c.info_card)
     }
@@ -5530,6 +5673,41 @@ mod tests {
         assert_eq!(look(&mut ui, c.base_title), [idle, idle, idle, amber, idle]);
         click(&mut ui, id, c.system_title);
         assert_eq!(look(&mut ui, None), [idle, idle, idle, idle, amber]);
+    }
+
+    /// PT208: the base list's scroll bar takes the rows along while its
+    /// arrow is held, to the last one it has.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_bases_along() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        let (mut ui, id, c) = centred_map(gate_input());
+        run(&mut ui, 60);
+        click(&mut ui, id, c.base_list_filter);
+        let entry = |base_index| NavMapBaseEntry {
+            system: 1,
+            pos: [0.0; 3],
+            base_index,
+            system_index: 0,
+        };
+        let list = NavMapBaseList {
+            entries: (0..20).map(entry).collect(),
+            base_names: (0..20).map(|i| w16(&format!("Base {i}"))).collect(),
+            system_names: vec![w16("New York")],
+        };
+        set_base_list(&mut ui, id, list);
+        let bar = c.base_list_scroll.expect("the bar");
+        assert!(shown(&ui, Some(bar)));
+        let hold = ui.widget_mut::<UiScroll>(bar).unwrap();
+        (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+        let first = |ui: &Ui| {
+            let text = node_text(ui, c.base_texts[0].unwrap());
+            text.map(String::from_utf16_lossy).unwrap_or_default()
+        };
+        assert_eq!(first(&ui), "Base 0");
+        for row in 1..=5 {
+            ui.draw_all(&mut neuron_client::ui::tree::QuadHost::default());
+            assert_eq!(first(&ui), format!("Base {row}"));
+        }
     }
 
     /// The base list filter asks the client for the list once and shows
@@ -5866,6 +6044,7 @@ mod tests {
             (c.political_filter, 1),
             (c.patrol_filter, 2),
             (c.mission_filter, 3),
+            (c.legend_filter, 4),
             (c.mineable_filter, 5),
             (c.physical_filter, 0),
         ] {
@@ -5879,6 +6058,101 @@ mod tests {
         assert_eq!(nav(&ui, id).statics.zone_filter, 2);
         click(&mut ui, id, c.all_filter);
         assert_eq!(nav(&ui, id).statics.zone_filter, 0);
+    }
+
+    /// PT209: the filter, the zone filter and the labels' switch are the
+    /// client's, not the window's: the next map starts from them. The info
+    /// card's and the base list's modes are not kept.
+    #[test]
+    fn the_next_map_starts_from_the_last_ones_filters() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let shared = SharedNavMapStatics::default();
+        let mut open = |clicks: &[fn(&Controls) -> Option<NodeId>]| {
+            let map = NeuroNetNavMap::new(switch_input(), Rc::clone(&shared));
+            let id = ui
+                .create(Box::new(map), Some(CLASS_NAME), None, &mut Payload::None)
+                .expect("the window");
+            let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+            run(&mut ui, 60);
+            let m = nav(&ui, id);
+            let (at_first, c) = (m.statics, m.c.clone());
+            for button in clicks {
+                click(&mut ui, id, button(&c));
+            }
+            let _ = ui.send_broadcast(id, 0xef02, 0, 0);
+            assert!(!ui.contains(id));
+            (
+                at_first.filter_mode,
+                at_first.zone_filter,
+                at_first.show_labels,
+            )
+        };
+        let chosen = open(&[
+            |c| c.political_filter,
+            |c| c.hostile_filter,
+            |c| c.label_button,
+        ]);
+        assert_eq!(chosen, (0, 0, true));
+        assert_eq!(
+            open(&[|c| c.legend_filter, |c| c.label_button]),
+            (1, 1, false)
+        );
+        assert_eq!(open(&[|c| c.base_list_filter]), (4, 1, true));
+        assert_eq!(open(&[]), (0, 1, true));
+    }
+
+    /// PT209: the objective list's bar moves its rows, and the row under
+    /// the cursor is known until the cursor leaves it.
+    #[test]
+    fn the_objective_rows_follow_their_bar_and_the_cursor() {
+        let mut input = switch_input();
+        input.waypoints = (1..=5)
+            .map(|auto_id| NavMapWaypoint {
+                auto_id,
+                ..NavMapWaypoint::default()
+            })
+            .collect();
+        let (mut ui, id, c) = centred_map(input);
+        ui.catalogs.clone_from(&strings_ui().catalogs);
+        run(&mut ui, 60);
+        let bar = c.objective_scroll.expect("the bar");
+        assert_eq!(ui.property(id, Property::ScrollChanged(bar, 2)), 1);
+        assert_eq!(nav(&ui, id).objective_first_row, 2);
+        let first = row_states(&ui, &c)[0].2.clone().unwrap_or_default();
+        assert!(first.contains('3'), "{first:?}");
+        let mut cursor = |msg: i32, row: usize| {
+            let from = c.objectives[row].unwrap();
+            let _ = ui.property(
+                id,
+                Property::FromChild {
+                    msg,
+                    from,
+                    value: 0,
+                },
+            );
+            nav(&ui, id).hovered_objective
+        };
+        assert_eq!(cursor(0x2c, 0), Some(0));
+        assert_eq!(cursor(0x2c, 1), Some(1));
+        assert_eq!(cursor(0x2d, 0), Some(1), "another row's");
+        assert_eq!(cursor(0x2d, 1), None);
+    }
+
+    /// PT209: no click counts while the side panels slide, the briefing's
+    /// Continue included.
+    #[test]
+    fn no_click_counts_while_the_side_panels_slide() {
+        let mut input = switch_input();
+        input.briefing = true;
+        let (mut ui, id, c) = centred_map(input);
+        run(&mut ui, 60);
+        nav_mut(&mut ui, id).mover.start(1.0);
+        for button in [c.legend_filter, c.label_button, c.continue_button] {
+            click(&mut ui, id, button);
+        }
+        assert!(ui.contains(id), "Continue closed the map");
+        let statics = nav(&ui, id).statics;
+        assert_eq!((statics.filter_mode, statics.show_labels), (0, true));
     }
 
     /// A best-path record naming a zone makes it a mission zone: the
@@ -6186,6 +6460,103 @@ mod tests {
         refresh_input(&mut ui, &input);
         update(&mut ui, id);
         assert_eq!(first(&ui).as_deref(), Some("Destroy the convoy"));
+    }
+
+    /// PT156: an answer of the server without a path shows the "no best
+    /// path" text for 8 s; one with a path, and one from before the map
+    /// opened, show nothing.
+    #[test]
+    fn a_missing_best_path_is_told_for_eight_seconds() {
+        let mut ui = strings_ui();
+        let mut input = NavMapInput {
+            best_path_answer: (4, 1),
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, input.clone());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        ui.frame_time = 1.0;
+        let mut told = |ui: &mut Ui, answer| {
+            input.best_path_answer = answer;
+            refresh_input(ui, &input);
+            update(ui, id);
+            shown(ui, map(ui, id).0.no_best_path_text)
+        };
+        assert!(!told(&mut ui, (4, 1)), "an answer before the map");
+        assert!(!told(&mut ui, (5, 0)), "a path");
+        for second in 1..8 {
+            assert!(told(&mut ui, (6, 1)), "{second}");
+        }
+        assert!(!told(&mut ui, (6, 1)), "after 8 s");
+        assert!(told(&mut ui, (7, 1)), "and again");
+    }
+
+    /// The interface's sound slots as they are asked for.
+    #[derive(Default)]
+    struct Slots(std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+
+    impl neuron_client::ui::services::UiServices for Slots {
+        fn play_or_rewind_ui_sound_slot(&mut self, slot: u32) {
+            self.0.borrow_mut().push(slot);
+        }
+    }
+
+    /// PT158: the side panels slide with their sound (slot 5), and take the
+    /// clicks on them while they are open.
+    #[test]
+    fn the_side_panels_sound_and_take_their_clicks() {
+        let mut ui = strings_ui();
+        ui.mesh_loader = super::map::tests::ui_with(&[]).0.mesh_loader;
+        let slots = Slots::default();
+        let played = slots.0.clone();
+        ui.services = Box::new(slots);
+        let input = NavMapInput {
+            route: Some(route(&[0xa, 3], TEXT)),
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, input);
+        ui.set_position(id, v(0.0, 0.0, -1.0));
+        let hit = |ui: &mut Ui, x: f32| {
+            let mesh = ui.win_control(id).unwrap().mesh.as_ref().unwrap();
+            let at = mesh.transform().translation;
+            let ray = v(at.x + x, at.y + 0.1, at.z);
+            ui.with_widget(id, false, |w, ui| w.hit_test(ui, id, ray))
+        };
+        assert!(hit(&mut ui, 0.2), "the map's own box");
+        assert!(!hit(&mut ui, 0.5) && !hit(&mut ui, -0.5));
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        for _ in 0..3 {
+            update(&mut ui, id);
+        }
+        assert!(nav(&ui, id).side_panels_open);
+        assert_eq!(*played.borrow(), [5], "once as they open");
+        assert!(hit(&mut ui, 0.5) && hit(&mut ui, -0.5));
+        assert!(!hit(&mut ui, 0.8) && !hit(&mut ui, -0.8));
+    }
+
+    /// PT158: the object tools' meshes are drawn at 1.7 times their size.
+    #[test]
+    fn the_object_tools_are_enlarged() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, NavMapInput::default());
+        let c = nav(&ui, id).c.clone();
+        let size = |b: Option<NodeId>| {
+            let mesh = ui.win_control(b.unwrap()).unwrap().mesh.as_ref().unwrap();
+            mesh.transform().rotation.m[0][0]
+        };
+        let tools = [
+            c.in_zoom,
+            c.out_zoom,
+            c.set_waypoint,
+            c.best_path,
+            c.jump_gate,
+            c.select_object,
+            c.info,
+            c.clear_waypoint,
+        ];
+        for tool in tools {
+            assert_eq!(size(tool), 1.7);
+        }
+        assert_eq!(size(c.universe_button), 1.0);
     }
 
     #[test]

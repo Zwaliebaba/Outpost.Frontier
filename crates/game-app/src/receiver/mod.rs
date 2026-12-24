@@ -26,26 +26,12 @@
 //! `SendServerRequestReturned` (83), `SendServerFormationUpdate` (121), and the location controller's
 //! `SETSTARTROOM` and `GF` slots (28 to 45), which also write into
 //! [`location::LocationDb`].
-//! A slot whose effect belongs to a
-//! sub-system not ported yet (the reputation vibes, the HUD's comm
-//! costumes, the story star, the best path, the space-script camera)
-//! logs the call, does what is ported and counts
-//! the rest in [`ClientReceiver::unported_effects`]; the other messages are
-//! counted in [`ClientReceiver::unported`] until their packages port them,
-//! and each kind is named on stderr the first time it arrives.
-//!
-//! The C++ client's IClient slots this receiver does not take yet
-//! (`oracle_iclient_proxy.cpp`; the transport's own methods 9, 16 to 20 and
-//! 125 left out), by owner as the conductor settled them (2026-12-01):
-//!
-//! | Owner | Slots |
-//! |---|---|
-//! | A | 5 `SendCommonTractorObjects`, 64 `SendServerItemTractored`, 65 `SendServerUseItem`, 74 `SendServerMissionSaveA`, 83 `SendServerRequestReturned`, 90 `SendServerSetStoryCue`, 121 `SendServerFormationUpdate` |
-//! | B | 48 `SendServerCreateLoot`, 57 and 58 `SendServerSystemSwitchOut` and `In`, 84 `SendServerRepairObject` |
-//!
-//! A port that takes one of them removes it here. Slot 94
-//! (`SendCommonRequestPlayerStats`) moved from P6.1 to A with D1151, settled
-//! 2026-12-04: the single-player sheet's answer comes through it; it is taken.
+//! A slot whose effect needs the session's world logs the call while there is
+//! none, does what it can and counts the rest in
+//! [`ClientReceiver::unported_effects`]. A message without a handler is counted
+//! in [`ClientReceiver::unported`] and named on stderr the first time it
+//! arrives: only `SendServerRepairObject` (84) has none, whose body is empty in
+//! the reference.
 
 mod args;
 pub(crate) mod damage;
@@ -239,6 +225,9 @@ pub enum StoryEvent {
     Reset,
     AddHistory(game_sim::protocol::fmtstr::FmtStr),
     PushPending(game_sim::protocol::fmtstr::FmtStr),
+    /// `StoryStarSetRankUp` (slot 117, single player): the level the player
+    /// has advanced to.
+    RankUp(i32),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -318,10 +307,10 @@ pub struct PlayerState {
     /// frame.
     pub ship_note: Option<PlayerShipNote>,
     /// The pose `SendServerLaunch` beams the ship to (a launch into open
-    /// space; the dock's launch sequence is not ported): the ship's id, the
-    /// position and the orientation. The receiver has no mutable world, so
-    /// the owner applies it ([`crate::space_state::apply_launch_placement`])
-    /// when the delivery returns.
+    /// space; from a dock the launch sequence flies it out): the ship's id,
+    /// the position and the orientation. The owner applies it
+    /// ([`crate::space_state::apply_launch_placement`]) when the delivery
+    /// returns.
     pub launch_placement: Option<(u32, neuron_core::math::Vector, neuron_core::math::Matrix)>,
     /// The game session flags (`AssignGameSessionFlags`, the interface
     /// state's first dword).
@@ -390,6 +379,9 @@ pub struct PlayerState {
     pub best_paths: crate::best_path::BestPaths,
     /// `G_bNavMapNoBestPath`, the best-path answer's byte.
     pub nav_map_no_best_path: u8,
+    /// How many best-path answers came: the navigation map takes the byte
+    /// of an answer it has not seen, where the reference's map clears it.
+    pub best_path_answers: u32,
     /// `G_NavMapGroupPositions`: where the group's other members are, as
     /// the server's last answer gives them.
     pub group_positions: Vec<crate::neuronet::navmap::GroupPosition>,
@@ -407,10 +399,6 @@ pub struct PlayerState {
     /// `SetFadeImmediate(level)`'s level, for the client to apply to its
     /// fade (`FadeToBlack::set_immediate`) when the delivery returns.
     pub fade_immediate: Option<f32>,
-    /// The base's gameflow messages (characters, script behaviours,
-    /// ambient scripts, mission computers, the mission vendor, news), in
-    /// order, for the bases (P5.9) to take.
-    pub gameflow: Vec<ServerMessage>,
     /// The story star's messages and mission-log loads, in order, for the
     /// client's data model (`StoryStarOnMissionMessage`,
     /// `StoryStarLoadHistory`).
@@ -443,6 +431,18 @@ pub struct PlayerState {
     /// (`G_PlayerCollisionsSuppressedUntil` less `GetClientElapsedTime`),
     /// `None` for none.
     pub collision_pause: Option<f64>,
+}
+
+impl PlayerState {
+    /// The lists `TeardownConnectLists` and `PreConnectReset` both clear:
+    /// the equipment (its generation stays), the missions' objectives and
+    /// the visit flags. The collision groups are the selected record's,
+    /// which the next selection replaces.
+    pub fn clear_connect_lists(&mut self) {
+        self.equipment.clear();
+        self.best_paths.paths.clear();
+        self.visited.clear();
+    }
 }
 
 /// A munition the server made (`CreateDroppedProjectile` and
@@ -639,7 +639,7 @@ impl ClientReceiver {
                 ServerMessage::ConnectResponse(m) => self.on_connect(m.value),
                 ServerMessage::LoginResponse(m) => self.login_response(c, m.value),
                 ServerMessage::CharacterInfo(m) => self.character_info(c, m),
-                ServerMessage::CharSelectVerified(m) => self.char_select_verified(c, m),
+                ServerMessage::CharSelectVerified(m) => self.char_select_verified(world, c, m),
                 ServerMessage::CreateSolar(m) => {
                     let marked = m.marked_by != 0;
                     let own = |w: &mut World, system| own_objects::create_solar(w, system, &m);
@@ -648,7 +648,12 @@ impl ClientReceiver {
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
                     let own = |w: &mut World, system| own_objects::create_ship(w, system, &m);
-                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked, own);
+                    let mut world = world;
+                    let kind = ClientObjectKind::Ship;
+                    self.create(world.as_deref_mut(), c, &m.object, kind, marked, own);
+                    if let Some(world) = world.filter(|_| !self.single_player) {
+                        self.name_pilot(world, m.object.vibe_group_id.cast_signed());
+                    }
                 }
                 ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
@@ -775,18 +780,18 @@ impl ClientReceiver {
         }
     }
 
-    /// A message no handler takes yet: counted in [`Self::unported`], and
+    /// A message no handler takes: counted in [`Self::unported`], and
     /// named once on stderr the first time it arrives, so that a run shows
     /// every kind it met.
     fn unported_message(&mut self, name: &'static str) {
         let count = self.unported.entry(name).or_default();
         if *count == 0 {
-            eprintln!("IClient: {name} arrived and is not handled yet");
+            eprintln!("IClient: {name} arrived and is not handled");
         }
         *count += 1;
     }
 
-    /// A slot's effect on a sub-system not ported yet.
+    /// A slot's effect that was left out, for want of a world in most cases.
     fn unported_effect(&mut self, method: &'static str) {
         *self.unported_effects.entry(method).or_default() += 1;
     }
@@ -826,8 +831,16 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerCharSelectVerified` (slot 14):
     /// `CLoginMgr::OnCharacterSelectResponse` (`Field_0x21c`), then
-    /// `NotifyCharacterSelectComplete` with the record.
-    fn char_select_verified(&mut self, client_id: u32, info: CharSelectVerified) {
+    /// `NotifyCharacterSelectComplete` with the record, which on a
+    /// server's client gives the player's vibe the connection's id
+    /// (`Vibe::SetClientID`): the chat looks the player's changed
+    /// affiliation up under it (PT252).
+    fn char_select_verified(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: CharSelectVerified,
+    ) {
         let bytes = args::char_select_verified(&info);
         self.call(
             SLOT_CHAR_SELECT_VERIFIED,
@@ -838,6 +851,14 @@ impl ClientReceiver {
         );
         self.login.char_select_verified = true;
         self.login.char_select = Some(info);
+        if !self.single_player
+            && let Some(world) = world
+        {
+            let _ = world
+                .vibes()
+                .0
+                .set_client_id(self.player_vibe(), self.login.connection_id);
+        }
     }
 
     /// `IClientImpl::SendServerCreateSolar` (slot 46) and
@@ -925,7 +946,7 @@ impl ClientReceiver {
         }
         // `EquippedObjRebuildEquipFx` (slot 92 of both kinds): its active
         // lights' blink init.
-        if let (Some(world), Some(h)) = (world.as_deref(), handle) {
+        if let (Some(world), Some(h)) = (world, handle) {
             let _ = self.objects.activate_lights(world, h, key);
         }
     }
@@ -1217,14 +1238,6 @@ impl ClientReceiver {
         };
         #[allow(clippy::cast_possible_wrap)]
         let key = info.target as i32;
-        let names = self
-            .fmt_names
-            .get_or_insert_with(|| {
-                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
-                    world.data(),
-                ))
-            })
-            .clone();
         let (vibes, rep) = world.vibes();
         if !self.single_player {
             vibes.ensure_exists(key);
@@ -1237,17 +1250,9 @@ impl ClientReceiver {
         let display = if name2.mad_lib_id == 0 {
             info.display_name.clone()
         } else {
-            let catalogs = self.catalogs.as_deref();
-            let names = |tag, id| names.name_ids(tag, id);
-            let store = std::cell::RefCell::new(&mut *vibes);
-            crate::neuronet::news::fmt_sprintf_in(
-                catalogs,
-                &names,
-                &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
-                &name2,
-                0x18,
-            )
+            self.printed_name(world, &name2)
         };
+        let (vibes, rep) = world.vibes();
         let rank = vibes.rank(key).1;
         let count = info.relations.len() % 0x100;
         let relations: Vec<(u32, f32)> = info.relations[..count]
@@ -1264,6 +1269,42 @@ impl ClientReceiver {
             &display,
             rep,
         );
+    }
+
+    /// `FmtStrSprintf(name, buffer, 0x18)`: a pilot's name printed for the
+    /// display name.
+    fn printed_name(&mut self, world: &mut World, name: &FmtStr) -> Vec<u16> {
+        let names = self.fmt_names.get_or_insert_with(|| {
+            std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                world.data(),
+            ))
+        });
+        let names = std::rc::Rc::clone(names);
+        let names = |tag, id| names.name_ids(tag, id);
+        let catalogs = self.catalogs.as_deref();
+        let store = std::cell::RefCell::new(world.vibes().0);
+        crate::neuronet::news::fmt_sprintf_in(
+            catalogs,
+            &names,
+            &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
+            name,
+            0x18,
+        )
+    }
+
+    /// The end of `SendServerCreateShip` outside single player
+    /// (`client_iclient_space.cpp:676-693`): a pilot whose second name is a
+    /// text of the game's gets it printed as the display name, which the
+    /// server sends for players only.
+    fn name_pilot(&mut self, world: &mut World, vibe: i32) {
+        let Some((name1, name2, _)) = world.vibes().0.name(vibe) else {
+            return;
+        };
+        if name2.mad_lib_id != 0 {
+            let printed = self.printed_name(world, &name2);
+            let vibes = world.vibes().0;
+            vibes.set_name(vibe, &name1, &name2, Some(&printed));
+        }
     }
 
     /// `IClientImpl::SendServerMiscObjUpdateAffiliation` (slot 116,
@@ -1613,6 +1654,10 @@ impl ClientReceiver {
             self.chat
                 .borrow_mut()
                 .set_player_rank(m.field_24, u32::from(m.field_2c));
+            if self.single_player {
+                let rank = i32::from(m.field_2c);
+                self.player.story_events.push(StoryEvent::RankUp(rank));
+            }
         }
         if f & 0x80 != 0 {
             self.call(119, "SendServerMiscObjUpdateSystem", |a| {
@@ -2149,8 +2194,8 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
     /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
-    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
-    /// folded by the goods' `arch_is_combinable`.
+    /// hardpoint, a mission's item marked) added to the player's list
+    /// (`AddPlayerEquipbaseline`), folded by the goods' `arch_is_combinable`.
     fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
         let item = EquipRecord {
             count: info.count,
@@ -2158,7 +2203,7 @@ impl ClientReceiver {
             arch_id: info.arch_id,
             id: (info.id & 0xffff) as u16,
             equipped: info.equipped,
-            field_0f: 0,
+            field_0f: u8::from(info.mission != 0),
             hardpoint: info.hardpoint.clone(),
         };
         let add_result = info.field_0c as i32;
@@ -2211,7 +2256,7 @@ impl ClientReceiver {
     }
 
     /// The gameflow slots 29 to 45: each logged with the C++ proxy's
-    /// arguments and kept for the bases (P5.9) in delivery order.
+    /// arguments and handed to the base's location.
     fn gameflow(&mut self, c: u32, m: ServerMessage) {
         use ServerMessage as M;
         match &m {
@@ -2313,7 +2358,6 @@ impl ClientReceiver {
             _ => {}
         }
         self.location_forward(&m);
-        self.player.gameflow.push(m);
     }
 
     /// `IClientImpl::SendServerSetMusic` (slot 122): the system's music
@@ -2783,6 +2827,7 @@ impl ClientReceiver {
                 health: m.status,
                 arch_id: m.arch_id,
                 id: m.equip_id,
+                field_0f: u8::from(m.mission != 0),
                 ..EquipRecord::default()
             };
             self.player.add_equipment(&desc, &combinable);
@@ -3399,6 +3444,13 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
     /// record ([`Self::create_projectile`]).
     fn create_guided(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateGuided) {
+        // Outside single player the orientation travels as four bytes, which
+        // the receiver expands into the record (PT272).
+        let mut info = info.clone();
+        if !self.single_player {
+            info.orientation_sp = game_sim::protocol::expand_orientation(info.orientation);
+        }
+        let info = &info;
         let archetype = world
             .as_deref()
             .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
@@ -3483,12 +3535,13 @@ impl ClientReceiver {
     /// state 1, [`crate::jump`]; the player's ship takes control exclusion
     /// 7); any other asks for the system switch at once
     /// (`RequestSystemSwitch`: the gate's destination becomes the pending
-    /// jump system). The player's behaviour event, another ship's hand-over
-    /// and control exclusion, the targets' drop and the effects are not
-    /// ported yet (D1425).
+    /// jump system). Before that the player's behaviour manager hears of the
+    /// ship that goes (event 3): in a formation behind it the player's ship
+    /// keeps the gate to follow through. Another ship's hand-over
+    /// and control exclusion are not ported yet (D1425).
     fn system_switch_out(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         info: &SystemSwitchOut,
     ) {
@@ -3524,6 +3577,22 @@ impl ClientReceiver {
             );
             return;
         };
+        let player = self.objects.find(self.player.character_id, 1);
+        if let Some(player) = player.and_then(|(_, o)| o.handle)
+            && let Some(world) = world.as_deref_mut()
+        {
+            let event = game_sim::ai::behavior::DockEvent {
+                dock: info.field_04,
+                dock_type: gate_type,
+                ship: info.field_00,
+            };
+            // Its guns let go of their targets, which the player's client
+            // tells the server itself (`CliEquippedObjSetGunTarget`), so
+            // the player hears nothing of it.
+            let requests = world.requests_of(|w| w.dock_event_of(player, &event));
+            self.outbox
+                .extend(crate::space_frame::server_messages(world, &requests));
+        }
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
             let player = info.field_00 == self.player.character_id;
             let frame =
@@ -3746,6 +3815,7 @@ impl ClientReceiver {
         });
         let (no_path, _cleared) = self.player.waypoints.apply_best_path_block(data);
         self.player.nav_map_no_best_path = no_path;
+        self.player.best_path_answers = self.player.best_path_answers.wrapping_add(1);
     }
 
     /// `IClientImpl::SendCommonRequestGroupPositions` (slot 96):
@@ -3808,6 +3878,14 @@ impl ClientReceiver {
 }
 
 impl PlayerState {
+    /// `StarSysEnter`'s music part (`star_sys.cpp:846-855`): what missions
+    /// ordered before, as in a base or in the system a jump leaves, and a
+    /// hit noted for the battle music are forgotten (PT266).
+    pub fn forget_music(&mut self) {
+        self.music.clear();
+        self.battle_noted = false;
+    }
+
     /// Whether the player's collisions are suppressed in the space frame of
     /// `dt` seconds, which it counts down (`StarSysCollisionFilter`'s test:
     /// up to and at the end).
@@ -3949,8 +4027,8 @@ fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::
 }
 
 /// A guided munition's launcher target (`SendServerCreateGuided`): the
-/// position minus 1e10 times the orientation's third column (the single
-/// player's float quaternion, w first), x and y's products stored to
+/// position minus 1e10 times the orientation's third column (the float
+/// quaternion, w first), x and y's products stored to
 /// floats before the add, z's kept on the FPU.
 fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     let r = |v: f64| v as f32;
@@ -3976,8 +4054,8 @@ fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
 /// as the player's star system. The client steps the physics of that
 /// system once in space, so a base the player lands at in another system
 /// than the one it started in (NEW GAME's opening, then Manhattan) moves
-/// it there (PT9). Without the world's universe (multiplayer, P5.10) the
-/// system stays.
+/// it there (PT9). For a base the client's universe lacks the system
+/// stays (D2042).
 pub fn set_player_base(
     record: &mut game_sim::protocol::to_client::CharacterRecord,
     base: u32,
@@ -4036,7 +4114,6 @@ mod tests {
             r.deliver(None, 1, ToClient::Server(m));
         }
         assert_eq!(r.player.start_room, Some((2_882_678_595, 2_695_128_518)));
-        assert_eq!(r.player.gameflow.len(), 2);
         // single_player.txt's lines at frames 2175 to 2178 (seq renumbered).
         assert_eq!(
             r.log.as_ref().map(IClientLog::lines).unwrap_or_default(),
@@ -4085,6 +4162,8 @@ mod tests {
             (r.player.equipment[0].id, r.player.equipment[0].count),
             (3, 1)
         );
+        // The mission's mark stays with it.
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
         // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
@@ -4578,6 +4657,7 @@ mod tests {
         use_item(&mut r, 12, 0x13, 1);
         use_item(&mut r, 11, 0x15, 1);
         assert_eq!(r.player.equipment, [item(0x13, 3), item(0x14, 1)]);
+        assert_eq!(r.player.equip_generation, 0);
         // Part of a stack: the rest counts as undamaged.
         use_item(&mut r, 11, 0x13, 2);
         let mut rest = item(0x13, 1);
@@ -4587,6 +4667,7 @@ mod tests {
         use_item(&mut r, 11, 0x14, 1);
         assert_eq!(r.player.equipment.len(), 1);
         assert_eq!(r.player.equipment[0].id, 0x13);
+        assert_eq!(r.player.equip_generation, 2, "one for each removal");
         assert!(r.unported_effects.is_empty());
         // The same outside single player, where the object's cargo goes
         // too (`remote_objects`).
@@ -4957,6 +5038,24 @@ mod tests {
         assert!(r.player.best_paths.story_requests.is_empty());
     }
 
+    /// PT159: the level the server sets goes to the story star's banner in
+    /// single player, and only there.
+    #[test]
+    fn a_new_level_is_queued_for_the_story_star() {
+        let rank = MiscObjUpdate {
+            flags: 0x44,
+            field_24: 1,
+            field_2c: 7,
+            ..MiscObjUpdate::default()
+        };
+        for (single, events) in [(true, vec![StoryEvent::RankUp(7)]), (false, Vec::new())] {
+            let mut r = ClientReceiver::new(single);
+            r.single_player = single;
+            r.deliver(None, 1, ToClient::Server(rank.clone().into()));
+            assert_eq!(r.player.story_events, events);
+        }
+    }
+
     #[test]
     fn mission_messages_and_logs_are_queued_for_the_story_star_in_order() {
         use game_sim::protocol::common::SetMissionLog;
@@ -5293,6 +5392,13 @@ mod tests {
         r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
         assert!(r.player.equipment.is_empty());
         assert_eq!(r.player.equip_generation, 3);
+        // A mission's cargo keeps its mark.
+        let mission = ObjectCargoUpdate {
+            mission: 1,
+            ..update(1, 0x12)
+        };
+        r.deliver(None, 1, ToClient::Server(mission.into()));
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert!(r.unported_effects.is_empty());
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(
@@ -5507,6 +5613,54 @@ mod tests {
         let v = &world.vibes().0.dynamic[&300];
         assert_eq!(v.attitude_towards_player, -0.75);
         assert_eq!(v.affiliation, a);
+    }
+
+    /// `NotifyCharacterSelectComplete` outside single player: the player's
+    /// vibe, which the reputation before it made, takes the connection's
+    /// id, so a later change of the player's affiliation is kept under it
+    /// for the chat (PT252).
+    #[test]
+    fn the_selected_players_vibe_takes_the_connections_id() {
+        use game_sim::protocol::to_client::CharSelectVerified;
+        for single_player in [false, true] {
+            let (mut world, _, a, b) = vibe_world();
+            world.vibes().0.mode = if single_player {
+                game_sim::data::vibe::VibeMode::SinglePlayer
+            } else {
+                game_sim::data::vibe::VibeMode::MultiplayerClient
+            };
+            let mut r = ClientReceiver::new(false);
+            r.single_player = single_player;
+            r.login.connection_id = 9;
+            world.vibes().0.alloc(300);
+            let reputation = SetReputation {
+                target: 300,
+                affiliation: a,
+                ..SetReputation::default()
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(reputation.into()));
+            let verified = CharSelectVerified {
+                rep_instance: 300,
+                time: 0.0,
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(verified.into()));
+            let own = if single_player { 0 } else { 9 };
+            assert_eq!(world.vibes().0.client_id(300), own);
+            if single_player {
+                continue;
+            }
+            r.player.character_id = 12;
+            let update = MiscObjUpdate {
+                flags: 0x28,
+                field_28: 12,
+                field_54: b,
+                ..MiscObjUpdate::default()
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(update.into()));
+            let vibes = world.vibes().0;
+            assert_eq!(vibes.affiliation(300, false).1, b);
+            assert_eq!(vibes.changed_affiliations.get(&9), Some(&a));
+        }
     }
 
     #[test]

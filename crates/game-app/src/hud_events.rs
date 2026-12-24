@@ -162,6 +162,8 @@ pub struct HudEvents {
     pub strafe_held: [bool; 4],
     /// The Gf script manager's face's state.
     pub gf_script: GfScriptEvents,
+    /// What the room runtimes' face reads and writes back.
+    pub room_camera: RoomCameraEvents,
     /// The gameflow's hotspot tracking (`FGameflowHotspotHandler`),
     /// shared with the base's rooms.
     pub hotspots: crate::base::hotspot::SharedHotspots,
@@ -190,6 +192,18 @@ pub struct GfScriptEvents {
     pub arrival_text: Option<NodeId>,
 }
 
+/// What a room runtime's face (`FRoomRuntime`'s `Event::Handler`,
+/// [`Handler::RoomCamera`]) reads of the client and writes back: set and
+/// taken with [`GfScriptEvents`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomCameraEvents {
+    /// A room's camera is on its way (`bCameraMoving`).
+    pub moving: bool,
+    /// `OnEvent(0xf)` took the event: the move finishes at once
+    /// ([`crate::base::room_camera::CameraMove::skip_asked`]).
+    pub skip: bool,
+}
+
 /// A registered `Event::Handler` face: a window's, or the HUD camera's
 /// (`FHudCamera`'s face at +0xf8), which is no window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +220,9 @@ pub enum Handler {
     /// `G_GfScriptManager`'s face (`gf_script_object.cpp`), registered for
     /// `USER_CANCEL` while a base or the intro base is entered.
     GfScriptManager,
+    /// The room runtimes' (`room_control.cpp:1129`), registered for
+    /// `USER_CANCEL` as a runtime is made.
+    RoomCamera,
     /// `FGameflowHotspotHandler` (`gameflow.cpp`): the base's hotspots'
     /// hover and click (`USER_MOVE`, `USER_BUTTON0`).
     GameflowHotspot,
@@ -479,7 +496,7 @@ fn on_event(
         return crate::neuronet::scanner::on_event(ui, node, msg, blocked);
     }
     if ui.widget::<NnCommodityByBase>(node).is_some() {
-        let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
+        let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
         return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);
     }
     // The edit box's face, a `UITextEdit`'s included (`NN_LoadSave`'s
@@ -560,6 +577,18 @@ fn gf_script_on_event(ui: &mut Ui, events: &RefCell<HudEvents>, msg: u32) -> boo
     };
     crate::neuronet::arrival_text::hurry(ui, &mut window);
     events.borrow_mut().gf_script.arrival_text = window;
+    true
+}
+
+/// `FRoomRuntime::OnEvent` (`room_control.cpp:1129`): `USER_CANCEL` with
+/// the room's camera on its way finishes the move and is taken; the next
+/// finds it standing.
+fn room_camera_on_event(events: &RefCell<HudEvents>, msg: u32) -> bool {
+    let mut events = events.borrow_mut();
+    if msg != EVENT_CANCEL || !std::mem::take(&mut events.room_camera.moving) {
+        return false;
+    }
+    events.room_camera.skip = true;
     true
 }
 
@@ -690,6 +719,7 @@ pub fn dispatch_serving(
             Handler::Chat => chat_on_event(ui, events),
             Handler::Win3DInput => win3d_input_on_event(ui, msg, &record, win3d),
             Handler::GfScriptManager => gf_script_on_event(ui, events, msg),
+            Handler::RoomCamera => room_camera_on_event(events, msg),
             Handler::SpaceApp => space_app_on_event(ui, msg, &record),
             Handler::TurretCamera => turret_on_event(ui, events, msg, &record),
             Handler::GameflowHotspot => {

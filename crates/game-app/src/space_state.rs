@@ -111,8 +111,9 @@ where
     refresh(now());
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
-    // and its solars. Without a world (multiplayer, P5.10) only the
+    // and its solars. Without a session there is no world: only the
     // physics flag is raised.
+    link.receiver.player.forget_music();
     let system = player_system(link);
     match session.as_deref_mut() {
         Some(s) => {
@@ -169,8 +170,9 @@ pub fn camera_ready(requests: &mut Vec<crate::space_camera_script::SpaceCameraRe
 
 /// The jump part of each ship's update (`FClientShipGameobj::update`,
 /// [`crate::jump`]): the steps the jumps' state changes ask for, on the
-/// shared world. The player camera is taken here; the fades and the
-/// arrival caption go to the client's frame ([`SpaceApp::jump_presentation`]).
+/// shared world. The player camera is taken here; the fades, the arrival
+/// caption and the NeuroNet's screen flag go to the client's frame
+/// ([`SpaceApp::jump_presentation`]).
 /// The effects of a jump that ended with its ship end too, and what the
 /// watched ship's jump does to the cameras is noted
 /// ([`SpaceApp::jump_views`]).
@@ -183,18 +185,28 @@ pub fn update_jumps<T>(
 ) {
     let player = link.receiver.player.character_id;
     let receiver = &mut link.receiver;
-    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
+    // `~FClientShipGameobj` takes the ship's jump with it.
+    let objects = &receiver.objects;
+    receiver
         .jumps
         .ships
-        .keys()
-        .filter_map(|&id| {
-            let h = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle)?;
-            Some((id, h))
-        })
+        .retain(|&id, _| objects.find(id, 1).is_some());
+    // The ships in their list's order; one marked done is not updated
+    // (`Slot158`).
+    let ships: Vec<(u32, Option<game_sim::object::ObjHandle>)> = objects
+        .bucket(crate::objects::ClientObjectKind::Ship)
+        .filter(|(key, _)| !objects.is_done(*key))
+        .map(|(_, o)| (o.id, o.handle))
+        .filter(|(id, _)| receiver.jumps.ships.contains_key(id))
+        .collect();
+    let order: Vec<u32> = ships.iter().map(|(id, _)| *id).collect();
+    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = ships
+        .into_iter()
+        .filter_map(|(id, h)| Some((id, h?)))
         .collect();
     let steps = receiver
         .jumps
-        .update(&mut receiver.objects.rand, dt, player, &|id| {
+        .update(&mut receiver.objects.rand, dt, player, &order, &|id| {
             handles.get(&id).copied()
         });
     run_jump_steps(app, link, world, weapons, steps);
@@ -277,8 +289,24 @@ fn run_jump_steps<T>(
                 position,
                 orientation,
             } => world.beam_object(ship, position, orientation),
-            crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
+            step @ crate::jump::JumpStep::Ended { ship } => {
+                world.set_control_exclusion(ship, 0);
+                app.jump_presentation.push(step);
+            }
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
+            crate::jump::JumpStep::Leave { ship } => {
+                let found = link.receiver.objects.find(ship, 1);
+                if let Some((key, h)) = found.and_then(|(k, o)| Some((k, o.handle?))) {
+                    world.set_collisions(h, false);
+                    // Its record goes in the frame's reap, and on a remote
+                    // server the client's own ship with it. In single player
+                    // the ship is the server's, which ends it now.
+                    app.destruction.landed(key, h, &mut link.receiver.objects);
+                    if world.config().single_player {
+                        world.mark_jumped_out(h);
+                    }
+                }
+            }
             crate::jump::JumpStep::DropTarget { ship } => {
                 let ship = link.receiver.objects.find(ship, 1);
                 if let Some(h) = ship.and_then(|(_, o)| o.handle) {
@@ -291,7 +319,8 @@ fn run_jump_steps<T>(
                     .objects
                     .find(player, 1)
                     .and_then(|(_, o)| o.handle);
-                app.switch_attached(world, b"player", ship);
+                app.switch_applied(world, b"player", ship);
+                app.jump_presentation.push(step);
             }
             step @ (crate::jump::JumpStep::FadeOut
             | crate::jump::JumpStep::FadeIn
@@ -393,6 +422,7 @@ where
     if let Some(r) = link.receiver.login.selected.as_mut() {
         r.system_id = system;
     }
+    crate::login::mark_system_visited(link, world, system);
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
@@ -413,7 +443,8 @@ where
         });
         let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
-        crate::star_system::leave_own_system(w, left);
+        w.keep_client_lights(ship);
+        crate::star_system::leave_own_system(w, left, Some(system));
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
     match ship {
@@ -422,6 +453,7 @@ where
         }
         None => enter(world),
     }
+    link.receiver.player.forget_music();
     link.send(ToServer::Client(ClientMessage::SystemSwitchOutComplete(
         game_sim::protocol::to_server::SystemSwitchOutComplete { value: ship_id },
     )));
@@ -459,7 +491,7 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// hardpoint it names, `StringAlloc`, or in the cargo bay) and collision
 /// groups, and the group's rank; at the origin with the identity, as
 /// `CSimple::CreateParms` leaves them, until the launch beams it. Without
-/// a world (multiplayer, P5.10) only the object is registered. The game
+/// a session there is no world: only the object is registered. The game
 /// object's render set-up (the companions' `Load`, the instance tree's
 /// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
 /// local player's ship its behaviour interface for the "Player" state
@@ -632,6 +664,7 @@ fn player_spawn_equipment(
             desc.health = e.health;
             desc.id = e.id;
             desc.equipped = e.equipped;
+            desc.mission = crate::receiver::player_equipment::is_mission(e);
             let name = e.hardpoint.strip_suffix(&[0]).unwrap_or(&e.hardpoint);
             if name.is_empty() {
                 desc.make_internal(world.strings());
@@ -774,7 +807,9 @@ fn star_sys_asteroids<T>(
     }
 }
 
-/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]):
+/// The client's own walk of the common fields on a remote server, then
+/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]),
+/// which stand for one frame:
 /// the rocks of the cubes that filled get their client records, those of
 /// the cubes that went far lose theirs (`Slot15c(true)`, whose collisions
 /// go off at once and whose record `ClientObjDb_Reap` drops at the frame's
@@ -785,12 +820,14 @@ fn field_rocks<T>(
     link: &mut ClientLink<T>,
     world: &mut World,
     fields: &mut crate::environment::entry::EntryFields,
+    dt: f32,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
     if app.cameras.active_camera().is_none() {
         return;
     }
+    crate::environment::field_rocks::fill(world, app.system, app.asteroid_options, dt);
     let gone = crate::environment::field_rocks::update(
         &mut fields.fields,
         app.asteroid_options,
@@ -1522,7 +1559,9 @@ pub struct FogClearNote {
 /// whose applied value moved, in the options' order: the active camera's
 /// cut raised, then every nebula's clouds and exterior, or every field's
 /// billboards, exclusion cut-off and dynamic asteroids, made again at the
-/// new detail from the client's shared `rand`.
+/// new detail from the client's shared `rand`. `textures` is
+/// `high_detail_textures`' applied value, which the next planet ring reads
+/// as it loads (PT240).
 pub fn apply_field_details<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -1530,9 +1569,11 @@ pub fn apply_field_details<T>(
     fields: &mut crate::environment::entry::EntryFields,
     asteroids: Option<f32>,
     nebula: Option<f32>,
+    textures: Option<f32>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
+    fields.set_texture_detail(textures);
     let moved =
         |new: Option<f32>, old: f32| new.filter(|v| *v >= 0.0 && v.to_bits() != old.to_bits());
     let nebula = moved(nebula, fields.nebula_detail);
@@ -2203,6 +2244,7 @@ pub fn update_scene<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
+    fields: &crate::environment::entry::EntryFields,
     models: &mut dyn crate::space_scene::SceneModels,
     options: crate::space_scene::SceneOptions,
     lighting: crate::scene_lights::LightingOptions,
@@ -2329,10 +2371,16 @@ pub fn update_scene<T>(
         .collect();
     app.effects.list_swept.clone_from(&app.scene.effect_swept);
     app.effects.light_db = Some(app.weapon_data.lights.clone());
-    update_suns(app, link, world, player, first_person, camera, dt);
-    // The end of `DrawScene`: the colour the next frame clears with. The
-    // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
-    // one, is the clear colour, else the colour stays.
+    update_suns(app, link, world, fields, player, first_person, camera, dt);
+}
+
+/// The end of the frame's draw, after everything the scene places and
+/// draws from the shared `rand` (the cloud puffs, the tractor beams):
+/// `DrawScene`'s last step, the colour the next frame clears with, then
+/// [`end_draw_pass`]. The jump arm (`in_tunnel`, the player's jump and its
+/// colour) runs no `DrawScene`: its `JumpShipEffectColor`, when there is
+/// one, is the clear colour, else the colour stays.
+pub fn end_scene(app: &mut SpaceApp, in_tunnel: Option<Option<[u8; 3]>>) {
     app.clear_color = app.clear_next;
     app.clear_next = match in_tunnel {
         Some(Some(color)) => color,
@@ -2386,18 +2434,40 @@ fn end_draw_pass(app: &mut SpaceApp) {
     }
 }
 
+/// `StarZoneOcclusionFactor`'s zones: whether the segment from the camera
+/// to the sun crosses a nebula's zone (`StarSysNebulaSegmentHits`) or an
+/// asteroid field's (`CliAsteroidForEach`).
+#[must_use]
+pub fn zone_hides_sun(
+    world: &World,
+    nebulae: &[SpaceNebula],
+    fields: &crate::environment::entry::EntryFields,
+    camera: neuron_core::math::Vector,
+    sun: neuron_core::math::Vector,
+) -> bool {
+    let mut reports = game_sim::data::Reports::default();
+    let zones = &world.data().universe.zones;
+    let fields = fields.fields.iter().filter_map(|f| zones.get(&f.zone));
+    nebulae
+        .iter()
+        .map(|n| &n.zone)
+        .chain(fields)
+        .any(|z| z.intersect(camera, sun, &mut reports).is_some())
+}
+
 /// The suns' effects for the frame: each star's kept state made from what
 /// it loaded (with the quality's level drop, as its constructor does),
 /// `UpdateIntensity(dt)` (the solar's update), and what the draw reads:
 /// the zone occlusion factor (`StarZoneOcclusionFactor`: the player in a
-/// trade lane, or a nebula's zone between the camera and the sun; the
-/// asteroid fields' zones are not tested, as the client's fields are not
-/// ported, D1428), the system the rays are cast in, the player's ship
-/// from the cockpit, and whether a field fully encloses the camera.
+/// trade lane, or [`zone_hides_sun`]), the system the rays are cast in,
+/// the player's ship from the cockpit, and whether a field fully encloses
+/// the camera.
+#[allow(clippy::too_many_arguments)]
 fn update_suns<T>(
     app: &mut SpaceApp,
     link: &ClientLink<T>,
     world: &World,
+    fields: &crate::environment::entry::EntryFields,
     player: Option<crate::objects::GameobjKey>,
     first_person: bool,
     camera: Option<neuron_core::math::Vector>,
@@ -2421,16 +2491,9 @@ fn update_suns<T>(
     for sun in &mut frame {
         let hidden = lane
             || camera.is_some_and(|cam| {
-                let mut reports = game_sim::data::Reports::default();
-                app.nebulae.iter().flatten().any(|n| {
-                    n.zone
-                        .intersect(
-                            cam,
-                            neuron_core::math::Vector::from_words(sun.position),
-                            &mut reports,
-                        )
-                        .is_some()
-                })
+                let sun = neuron_core::math::Vector::from_words(sun.position);
+                let nebulae = app.nebulae.as_deref().unwrap_or_default();
+                zone_hides_sun(world, nebulae, fields, cam, sun)
             });
         sun.zone_target = if hidden { 1.0 } else { 0.0 };
         if let Some(effect) = app.effects.suns.get_mut(&sun.id) {
@@ -2632,6 +2695,9 @@ pub struct SpaceApp {
     /// The last frame's camera report (the reference's `FDUMP`), for the
     /// caller to log.
     pub camera_warning: Option<ChaseWarning>,
+    /// The install waiting for the first frame has had its attach
+    /// ([`Self::attach_in_entry`]).
+    entry_attached: bool,
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
@@ -2672,6 +2738,8 @@ pub struct SpaceApp {
     pub flashes: crate::camera_particles::CameraFlashes,
     /// The ships' burns in an atmosphere.
     pub atmosphere: crate::atmosphere::AtmosphereBurns,
+    /// The sounds of the ships' thrusters.
+    pub thruster_sounds: crate::thruster_sound::ThrusterSounds,
     /// The trade lanes' companions (D1726).
     pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
@@ -2792,8 +2860,8 @@ pub struct SpaceApp {
     /// to take (the letterbox) or for the frame to send (the cinematic
     /// view).
     pub script_effects: crate::space_camera_script::ScriptEffects,
-    /// The jump's fades and arrival caption for the client's frame
-    /// ([`update_jumps`]).
+    /// The jump's fades, arrival caption and screen flag for the client's
+    /// frame ([`update_jumps`]).
     pub jump_presentation: Vec<crate::jump::JumpStep>,
     /// +0xbaa `bDockingPending`: the approach to a docking port is under
     /// way ([`update_space_docking_approach`]).
@@ -2877,6 +2945,7 @@ impl SpaceApp {
             ship_cameras: ShipCameraTable::default(),
             rand: neuron_core::rng::CrtRand::default(),
             camera_warning: None,
+            entry_attached: false,
             effects: crate::space_effects::SpaceEffects::default(),
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
@@ -2893,6 +2962,7 @@ impl SpaceApp {
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
+            thruster_sounds: crate::thruster_sound::ThrusterSounds::default(),
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -3071,7 +3141,7 @@ impl SpaceApp {
                 .camera
                 .set_world(orientation, position);
             let _ = self.cameras.switch_mode(b"docking");
-            self.apply_camera_installs(world);
+            self.apply_camera_installs(world, ship);
         }
         if self.cameras.active() != Some(SpaceCameraMode::Docking) {
             neuron_core::diag::dump(
@@ -3088,7 +3158,8 @@ impl SpaceApp {
     /// `SwitchSpaceCameraMode("docking", null)`.
     pub fn set_docking_camera_transform(
         &mut self,
-        world: &World,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
         (position, orientation): (neuron_core::math::Vector, neuron_core::math::Matrix),
         ready: bool,
     ) {
@@ -3098,7 +3169,7 @@ impl SpaceApp {
             .set_world(orientation, position);
         if ready {
             let _ = self.cameras.switch_mode(b"docking");
-            self.apply_camera_installs(world);
+            self.apply_camera_installs(world, ship);
         }
     }
 
@@ -3109,7 +3180,8 @@ impl SpaceApp {
     /// this switches to the camera.
     pub fn set_static_camera_transform(
         &mut self,
-        world: &World,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
         (position, orientation): (neuron_core::math::Vector, neuron_core::math::Matrix),
     ) {
         self.cameras
@@ -3117,7 +3189,7 @@ impl SpaceApp {
             .camera
             .set_world(orientation, position);
         let _ = self.cameras.switch_mode(b"static");
-        self.apply_camera_installs(world);
+        self.apply_camera_installs(world, ship);
     }
 
     /// `SetupSpaceScriptCamera(object, transform, name)`: the script
@@ -3125,22 +3197,32 @@ impl SpaceApp {
     /// cameras are ready) and the latch raised.
     pub fn setup_script_camera(
         &mut self,
-        world: &World,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
         request: &crate::space_camera_script::ScriptRequest,
     ) {
         self.script.setup(request);
         let _ = self.cameras.switch_mode(b"script");
         self.script_latch = true;
-        self.apply_camera_installs(world);
+        self.apply_camera_installs(world, ship);
     }
 
-    /// The installs since the last call, in order: the script camera's
-    /// deactivation when it goes, its activation (the script loaded from
-    /// the world's data) when it comes.
-    pub fn apply_camera_installs(&mut self, world: &World) {
+    /// The installs since the last call, in order (`InstallSpaceCamera`,
+    /// `space_camera.cpp:442-552`): the outgoing camera's deactivation; the
+    /// incoming camera attached to the player's ship `ship`
+    /// (`Attach(GetPlayerObjRW())`, whatever target the switch was given),
+    /// then its activation (the script camera's script loaded from the
+    /// world's data), the fog's colour where it is now, and its cut flag
+    /// when its view differs from the outgoing camera's.
+    pub fn apply_camera_installs(
+        &mut self,
+        world: &mut World,
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
         use crate::space_camera_script::{LETTERBOX_SPEED, ScriptEffect};
         let installs = std::mem::take(&mut self.cameras.installs);
         for (from, to) in installs {
+            let old = from.map(|m| self.cameras.camera(m).camera.world);
             if from == Some(SpaceCameraMode::Script) {
                 self.script.deactivate(&mut self.script_effects);
             }
@@ -3158,6 +3240,11 @@ impl SpaceApp {
                         speed: LETTERBOX_SPEED,
                     },
                 ]);
+            }
+            if let Some(mode) = to
+                && !std::mem::take(&mut self.entry_attached)
+            {
+                self.attach_mode(world, mode, ship);
             }
             if to == Some(SpaceCameraMode::Static) {
                 self.script_effects.extend([
@@ -3200,6 +3287,9 @@ impl SpaceApp {
             if let Some(mode) = to {
                 let p = self.cameras.camera(mode).camera.world_pos;
                 self.clear_next = self.fog_color_at([p.x, p.y, p.z]);
+                if let Some(old) = old {
+                    self.cameras.cut_from(&old, mode);
+                }
             }
         }
     }
@@ -3226,9 +3316,8 @@ impl SpaceApp {
 
     /// The active camera's `IsFinished` (slot 0x60): the script camera's
     /// own; never the docking camera's (`FDockingCamera::IsFinished`,
-    /// `space_camera_docking.cpp:186`, whose launch view watches nothing)
-    /// nor the static camera's (`FGameCamera::IsFinished`);
-    /// the others' when they watch nothing.
+    /// `space_camera_docking.cpp:186`) nor the static camera's
+    /// (`FGameCamera::IsFinished`); the others' when they watch nothing.
     #[must_use]
     pub fn camera_finished(&self) -> bool {
         match self.cameras.active() {
@@ -3293,24 +3382,33 @@ impl SpaceApp {
         self.hud_views.rear &= !closed.rear;
         self.hud_views.turret &= !closed.turret;
         for name in switches.into_iter().flatten() {
-            self.switch_attached(world, name, ship);
+            self.switch_applied(world, name, ship);
         }
     }
 
-    /// `SwitchSpaceCameraMode(name, ship)`: a camera it installs is
-    /// attached to the player's ship.
-    fn switch_attached(
+    /// `SwitchSpaceCameraMode(name, null)`: a camera it installs is
+    /// attached to the player's ship ([`Self::apply_camera_installs`]);
+    /// one already active keeps its state.
+    pub fn switch_applied(
         &mut self,
         world: &mut World,
         name: &[u8],
         ship: Option<game_sim::object::ObjHandle>,
     ) {
         self.switch_mode(world, name, ship);
-        let installed = !self.cameras.installs.is_empty();
-        self.apply_camera_installs(world);
-        if installed {
-            self.attach_camera(world, ship);
-        }
+        self.apply_camera_installs(world, ship);
+    }
+
+    /// `SwitchSpaceCameraMode(name, ship)`: the switch, then the camera
+    /// attached to the ship once more, installed or not.
+    fn switch_attached(
+        &mut self,
+        world: &mut World,
+        name: &[u8],
+        ship: Option<game_sim::object::ObjHandle>,
+    ) {
+        self.switch_applied(world, name, ship);
+        self.attach_camera(world, ship);
     }
 
     /// `SpaceAppArmDeathCamera` (`space_state.cpp:609-693`; PT85): the
@@ -3368,16 +3466,36 @@ impl SpaceApp {
         self.switch_attached(world, b"death", ship);
     }
 
-    /// The active camera's attach (slot 0x58): the chase camera's own, or
-    /// the base's.
+    /// The "player" camera's attach made in the entry, on the ship as the
+    /// server's launch left it (PT76), ahead of its install's clear colour:
+    /// an install still waiting for the first frame does not attach again.
+    pub fn attach_in_entry(
+        &mut self,
+        world: &mut World,
+        object: Option<game_sim::object::ObjHandle>,
+    ) {
+        self.entry_attached = !self.cameras.installs.is_empty();
+        self.attach_camera(world, object);
+    }
+
+    /// The active camera's attach (slot 0x58).
     pub fn attach_camera(
         &mut self,
         world: &mut World,
         object: Option<game_sim::object::ObjHandle>,
     ) {
-        let Some(mode) = self.cameras.active() else {
-            return;
-        };
+        if let Some(mode) = self.cameras.active() {
+            self.attach_mode(world, mode, object);
+        }
+    }
+
+    /// The camera of `mode`'s attach (slot 0x58): its own, or the base's.
+    fn attach_mode(
+        &mut self,
+        world: &mut World,
+        mode: SpaceCameraMode,
+        object: Option<game_sim::object::ObjHandle>,
+    ) {
         if mode == SpaceCameraMode::ThirdPerson {
             let mut cx = ChaseCx {
                 world,
@@ -3438,10 +3556,7 @@ impl SpaceApp {
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
-/// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
-/// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch's jump and the
-/// player's last position.
+/// `third_person`, the cockpit camera's when it is `first_person`.
 ///
 /// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 #[allow(clippy::too_many_arguments)]
@@ -3468,8 +3583,8 @@ where
         link.receiver.player.space_next_state = 0;
     }
     let Some(session) = session else {
-        // Multiplayer's own world comes with P5.10: the lanes' effect
-        // calls have nothing to be made on.
+        // Without a session there is no world: the lanes' effect calls
+        // have nothing to be made on.
         let _ = link.receiver.lanes.take_effects();
         app.refresh_effect_camera();
         process_pending_land(link, None);
@@ -3478,6 +3593,18 @@ where
     let single_player = session.single_player();
     let mut world = session.world();
     follow_hand_overs(app, link, world);
+    // An object the server's tick freed without a word to the client yet
+    // (`Act_Destroy ..., SILENT`, a despawn): its record goes with the next
+    // delivery. The reference's client keeps the object until then, and with
+    // it what its effects are attached to; here they leave its instance
+    // before anything of the frame stops or kills one of them.
+    app.effects
+        .detach_orphans(&crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: &*world,
+            lod: None,
+            fields: None,
+        });
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
@@ -3507,12 +3634,36 @@ where
                     f.receive(&fuses, m, cx);
                 }
             });
+            let dying = std::mem::take(&mut app.fuses.dying);
+            let player = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            if let Some(player) = player
+                && let Some(packet) = crate::client_fuse::let_go_of_the_dying(world, player, &dying)
+            {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetTarget(packet),
+                ));
+            }
         }
         // `GetClientSoundListenerObject()`: the active camera, where the
         // last frame left it; the solars around it are updated.
         link.receiver.objects.listener = app.cameras.active_camera().map(|c| c.camera.world_pos);
         // The ships in an atmosphere (`FClientShipGameobj::update`).
         atmosphere_burns(app, link, world, &mut weapons);
+        // Their thrusters' sounds (the same update, after the burn).
+        app.thruster_sounds
+            .update(&mut crate::thruster_sound::ThrusterCx {
+                world: &*world,
+                objects: &link.receiver.objects,
+                fx: &mut *weapons.fx,
+                player_id: link.receiver.player.character_id,
+                connection: player,
+                first_person: app.cameras.active()
+                    == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            });
         // The objects' fuses burn (`FClientEquippedObj::update`'s last
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
@@ -3530,18 +3681,35 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (requests, mut paused) = crate::space_frame::begin_simulation(
-            world,
-            &link.receiver.objects,
-            app.system,
-            local,
-            dt,
-        );
+        let requests = crate::space_frame::update_objects(world, &link.receiver.objects, local, dt);
         let mut reports = requests.messages;
         link.receiver
             .player
             .nn_voice_requests
             .extend(requests.voices);
+        // A missile near the player's ship makes its counter-measure
+        // droppers fire by themselves. The reference fires inside the
+        // object updates, the port right after them (PT181).
+        let droppers: Vec<crate::hud::fire::FireRequest> = requests
+            .droppers
+            .into_iter()
+            .map(|id| crate::hud::fire::FireRequest {
+                ids: vec![id],
+                target: None,
+            })
+            .collect();
+        player_fires(app, link, world, &mut weapons, single_player, &droppers);
+        // The rest of `FClientShipGameobj::update`, before the physics step
+        // too: a landing's clock (the ship's `ActionDB`), the bays, the jump.
+        {
+            let _profile = tick_profile::scope(ClientTickSection::Objects);
+            for (key, h) in update_lands(&mut link.receiver, world, dt) {
+                app.destruction.landed(key, h, &mut link.receiver.objects);
+            }
+            update_bays(&mut link.receiver, world, dt);
+            update_jumps(app, link, world, &mut weapons, dt);
+        }
+        let mut paused = crate::space_frame::begin_step(world, app.system, local, dt);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3591,11 +3759,6 @@ where
         physics_profile.stop();
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
-        update_jumps(app, link, world, &mut weapons, dt);
-        for (key, h) in update_lands(&mut link.receiver, world, dt) {
-            app.destruction.landed(key, h, &mut link.receiver.objects);
-        }
-        update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             let ship = link
@@ -3610,6 +3773,8 @@ where
         // ship's own lane slots first.
         let slots = world.take_client_lane_slots();
         let receiver = &mut link.receiver;
+        // The lights the frame switched on or off, whoever did.
+        receiver.objects.follow_lights(world);
         let view = crate::tradelane::LaneView {
             world: &*world,
             objects: &receiver.objects,
@@ -3740,7 +3905,7 @@ where
         star_sys_music(app, world, ship, &music, battle_noted, jumping, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
-        field_rocks(app, link, world, fields);
+        field_rocks(app, link, world, fields, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
@@ -3753,33 +3918,7 @@ where
     // `ProcessPendingSystemSwitch`'s landing; its system switch waits for
     // the frame's draw ([`switch_system`]).
     process_pending_land(link, Some(&*world));
-    // A finished camera (slot 0x60, no object watched): without a player
-    // ship the ship-lost message once (`NnExitPostShipLostMessage`, which
-    // opens the forced mission log); otherwise back to `player`, attached
-    // to the ship.
-    if app.camera_finished() {
-        match ship {
-            None => {
-                if !app.player_lost_handled {
-                    link.receiver
-                        .player
-                        .story_events
-                        .push(crate::receiver::StoryEvent::Message(
-                            game_sim::protocol::fmtstr::FmtStr::new(SHIP_LOST_TEXT),
-                            SHIP_LOST_KIND,
-                        ));
-                    app.player_lost_handled = true;
-                }
-            }
-            Some(h) => {
-                app.switch_mode(world, b"player", Some(h));
-                app.apply_camera_installs(world);
-                app.attach_camera(world, Some(h));
-                app.script_latch = false;
-            }
-        }
-    }
-    app.apply_camera_installs(world);
+    app.apply_camera_installs(world, ship);
     send_cinematic_view(
         app,
         link,
@@ -3961,8 +4100,8 @@ fn next_state<T>(app: &SpaceApp, link: &mut ClientLink<T>) -> i32 {
 /// `UpdateSpaceDocking`'s first arm (`space_state.cpp:119-133`): while
 /// `space_ready` is up, the first frame the player's ship (`ship`) is an
 /// equipped object free of control exclusion 4 drops it and, unless the
-/// script latch holds the view, switches to `player` with nothing
-/// attached. The second arm, the approach to a docking port, is
+/// script latch holds the view, switches to `player`, whose install
+/// attaches it to the ship. The second arm, the approach to a docking port, is
 /// [`update_space_docking_approach`].
 pub fn update_space_docking(
     app: &mut SpaceApp,
@@ -3979,8 +4118,7 @@ pub fn update_space_docking(
     if free {
         app.space_ready = false;
         if !app.script_latch {
-            app.switch_mode(world, b"player", ship);
-            app.apply_camera_installs(world);
+            app.switch_applied(world, b"player", ship);
         }
     }
 }
@@ -4112,7 +4250,7 @@ pub fn update_space_docking_approach<T>(
         let mut name = b"HPDockCam".to_vec();
         name.push(letter);
         if let Some(frame) = world.hardpoint_world(h, &name) {
-            app.set_docking_camera_transform(world, frame, true);
+            app.set_docking_camera_transform(world, Some(ship), frame, true);
         }
     }
     app.close_rear_and_turret_views(world, Some(ship));
@@ -4174,8 +4312,9 @@ pub fn track_docking_jump(
 
 /// The space camera's requests the receiver queued, in order: a script
 /// camera set up (`SetupSpaceScriptCamera`), or a mode switched to
-/// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`, which
-/// attaches nothing), with the installs each made applied.
+/// (`RequestSpaceCameraMode`: `SwitchSpaceCameraMode(name, null)`), with
+/// the installs each made applied: any of them attaches the camera to the
+/// player's ship.
 pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) {
     use crate::space_camera_script::SpaceCameraRequest;
     let ship = link
@@ -4185,17 +4324,16 @@ pub fn take_script_requests<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, wor
         .and_then(|(_, o)| o.handle);
     for request in std::mem::take(&mut link.receiver.player.space_scripts) {
         match request {
-            SpaceCameraRequest::Script(request) => app.setup_script_camera(world, &request),
+            SpaceCameraRequest::Script(request) => app.setup_script_camera(world, ship, &request),
             SpaceCameraRequest::Mode(name) => {
-                app.switch_mode(world, name, ship);
-                app.apply_camera_installs(world);
+                app.switch_applied(world, name, ship);
             }
             SpaceCameraRequest::Docking(position, orientation) => {
                 app.close_rear_and_turret_views(world, ship);
-                app.set_docking_camera_transform(world, (position, orientation), true);
+                app.set_docking_camera_transform(world, ship, (position, orientation), true);
             }
             SpaceCameraRequest::Static(position, orientation) => {
-                app.set_static_camera_transform(world, (position, orientation));
+                app.set_static_camera_transform(world, ship, (position, orientation));
             }
         }
     }
@@ -4608,6 +4746,48 @@ where
     app.system = system;
     app.entry_exteriors = entry_exteriors(fields);
     sweep_weapons(app, link, session, weapons, 0.0);
+    true
+}
+
+/// The finished camera's test at the end of `UpdateSpaceState`
+/// (`space_state.cpp:1168-1191`), after `DrawScene` and
+/// `ProcessPendingSystemSwitch`: without a player ship the ship-lost message
+/// once (`NnExitPostShipLostMessage`, which opens the forced mission log);
+/// otherwise back to `player`, attached to the ship. The frame a camera
+/// finishes in is still drawn with it, and the `cut` of the camera that
+/// follows it lasts until the end of the next frame's draw
+/// ([`end_draw_pass`]), so the next frame's `StarSysUpdate` sees it (PT234).
+/// Whether a camera had finished.
+pub fn finish_camera<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) -> bool
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if !app.camera_finished() {
+        return false;
+    }
+    let player = &mut link.receiver.player;
+    let ship = link
+        .receiver
+        .objects
+        .find(player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(h) = ship else {
+        if !app.player_lost_handled {
+            player
+                .story_events
+                .push(crate::receiver::StoryEvent::Message(
+                    game_sim::protocol::fmtstr::FmtStr::new(SHIP_LOST_TEXT),
+                    SHIP_LOST_KIND,
+                ));
+            app.player_lost_handled = true;
+        }
+        return true;
+    };
+    app.switch_attached(world, b"player", Some(h));
+    app.script_latch = false;
+    let id = world.get(h).map(|o| o.simple.id);
+    send_cinematic_view(app, link, id);
+    app.refresh_effect_camera();
     true
 }
 
@@ -5057,6 +5237,16 @@ fn frame_hits<T>(
             rock_hit(app, link, world, weapons, fields, &hits.rocks[i]);
             continue;
         }
+        let player = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        if let crate::space_frame::FrameHit::Munition(i) = *call {
+            let hit = &hits.munitions[i];
+            let on_player = player == Some(hit.target);
+            app.weapons.mark_hit(hit.shot, on_player, &mut app.effects);
+        }
         let mut rng = link.receiver.objects.rand.clone();
         let mut cx = crate::hit_effects::HitCx {
             world: &*world,
@@ -5067,11 +5257,7 @@ fn frame_hits<T>(
             fx: &mut *weapons.fx,
             options: weapons.options,
             rng: &mut rng,
-            player: link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle),
+            player,
             surface_hits: app.surface_hits,
             splash_hits: app.splash_hits,
             rock_effects: &mut app.rock_effects,
@@ -5186,13 +5372,39 @@ pub fn hud_fire<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     session: &mut S,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
     fires: &[crate::hud::fire::FireRequest],
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     let single_player = session.single_player();
+    player_fires(
+        app,
+        link,
+        session.world(),
+        &mut weapons,
+        single_player,
+        fires,
+    );
+}
+
+/// `CliShipFireWeapons` of the player's ship with the player's connection
+/// for each request, and what it sends to the server. Nothing without the
+/// player's ship.
+fn player_fires<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if fires.is_empty() {
+        return;
+    }
     let ship = link
         .receiver
         .objects
@@ -5204,12 +5416,12 @@ pub fn hud_fire<T, S>(
     let data = app.weapon_data.clone();
     let player_id = link.receiver.login.connection_id;
     let mut cx = crate::weapons_fx::FireCx {
-        world: session.world(),
+        world,
         objects: &mut link.receiver.objects,
         effects: &mut app.effects,
         db: &data.effects,
         cli: &data.cli,
-        fx: weapons.fx,
+        fx: &mut *weapons.fx,
         options: weapons.options,
         player: Some(ship),
         player_id,
@@ -5283,6 +5495,7 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        app.weapons.destroyed_events(&mut cx);
         if !session.world_ref().config().single_player {
             app.weapons.update_sparks(&mut cx);
         }
@@ -5323,6 +5536,7 @@ pub fn sweep_weapons<T, S>(
         session.world_ref(),
         weapons.fx,
     );
+    app.thruster_sounds.follow(session.world_ref(), weapons.fx);
 }
 
 /// The frames of the instances the effects' sounds are attached to, for
@@ -5421,7 +5635,7 @@ mod tests {
         assert_eq!(app.cameras.active(), Some(SpaceCameraMode::FirstPerson));
 
         let mut app = in_rear_view(&mut world);
-        app.set_docking_camera_transform(&world, at, true);
+        app.set_docking_camera_transform(&mut world, None, at, true);
         app.close_rear_and_turret_views(&mut world, None);
         assert_eq!(
             app.closed_views,
@@ -5447,15 +5661,15 @@ mod tests {
         let mut app = SpaceApp::new(surface, 7);
         app.cameras.switch_mode(b"third_person");
         app.cameras.switch_mode(b"rearview");
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         app.hud_views.rear = true;
         app.third_person.initialised = false;
-        app.switch_attached(&mut world, b"player", None);
+        app.switch_applied(&mut world, b"player", None);
         assert_eq!(app.cameras.active(), Some(SpaceCameraMode::ThirdPerson));
         assert!(app.closed_views.rear, "the rear view closed");
         assert!(app.third_person.initialised, "attached");
         app.third_person.initialised = false;
-        app.switch_attached(&mut world, b"player", None);
+        app.switch_applied(&mut world, b"player", None);
         assert!(!app.third_person.initialised, "not attached again");
     }
 
@@ -5915,7 +6129,7 @@ mod tests {
     #[test]
     fn a_camera_install_clears_with_the_fog_colour_where_it_is() {
         use game_sim::object::world::WorldConfig;
-        let world = game_sim::object::World::new(
+        let mut world = game_sim::object::World::new(
             std::sync::Arc::new(game_sim::data::config::GameData::default()),
             WorldConfig::default(),
         );
@@ -5926,7 +6140,7 @@ mod tests {
             nebula: true,
         };
         let _ = app.cameras.switch_mode(b"third_person");
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         assert_eq!(app.clear_next, [10, 40, 80], "no nebula");
 
         let mut zone = game_sim::data::zone::Zone::new(0);
@@ -5940,22 +6154,56 @@ mod tests {
         n.background_lightning.duration = 0.0;
         app.nebulae = Some(vec![n]);
         let _ = app.cameras.switch_mode(b"first_person");
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         assert_eq!(app.clear_next, [127, 63, 31], "inside the core");
     }
 
     /// PT33: a hard cut raises the camera's flag for the frame's updates,
     /// and the draw pass's end lowers it.
+    /// The background lightning steps at the end of the draw, not in the
+    /// scene's update: what the frame places from `rand` before it (the
+    /// cloud puffs, the beams) draws first, and the flash is seen by the
+    /// next frame.
+    #[test]
+    fn the_scenes_end_steps_the_background_lightning() {
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.space_color = [10, 40, 80];
+        app.clear_next = [1, 2, 3];
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = neuron_core::math::Vector::new(100.0, 100.0, 100.0);
+        let mut n = SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_amount = 1.0;
+        n.background_lightning.duration = 0.5;
+        n.background_lightning.timer = 0.1;
+        n.dt = 0.1;
+        app.nebulae = Some(vec![n]);
+        app.fields.controller = Some(0);
+
+        // In a jump the lightning waits, and the tunnel's colour clears.
+        end_scene(&mut app, Some(Some([7, 8, 9])));
+        assert_eq!((app.clear_color, app.clear_next), ([1, 2, 3], [7, 8, 9]));
+        let nebula = |app: &SpaceApp| {
+            let n = &app.nebulae.as_ref().unwrap()[0];
+            (n.flashing, n.background_lightning.timer)
+        };
+        assert_eq!(nebula(&app), (false, 0.1));
+
+        end_scene(&mut app, None);
+        assert_eq!(app.clear_color, [7, 8, 9], "the colour before");
+        assert_eq!(nebula(&app), (true, 0.2));
+    }
+
     #[test]
     fn the_draw_pass_lowers_the_cameras_cut() {
         use game_sim::object::world::WorldConfig;
-        let world = game_sim::object::World::new(
+        let mut world = game_sim::object::World::new(
             std::sync::Arc::new(game_sim::data::config::GameData::default()),
             WorldConfig::default(),
         );
         let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
         let _ = app.cameras.switch_mode(b"third_person");
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         assert!(
             app.cameras.active_camera().is_some_and(|c| c.cut),
             "the install cuts"
@@ -6004,7 +6252,7 @@ mod tests {
     fn the_static_camera_holds_until_the_next_camera() {
         use crate::space_camera_script::ScriptEffect;
         use game_sim::object::world::WorldConfig;
-        let world = World::new(
+        let mut world = World::new(
             std::sync::Arc::new(game_sim::data::config::GameData::default()),
             WorldConfig::default(),
         );
@@ -6012,20 +6260,21 @@ mod tests {
         let mut app = SpaceApp::new(surface, 7);
         let _ = app.cameras.switch_mode(b"player");
         let player = app.cameras.active();
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         app.script_effects.clear();
 
         let at = neuron_core::math::Vector::new(1.0, 2.0, 3.0);
-        app.set_static_camera_transform(&world, (at, neuron_core::math::Matrix::IDENTITY));
+        app.set_static_camera_transform(
+            &mut world,
+            None,
+            (at, neuron_core::math::Matrix::IDENTITY),
+        );
         assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Static));
         assert_eq!(
             app.cameras.active_camera().map(|c| c.camera.world_pos),
             Some(at)
         );
-        assert!(
-            !app.camera_finished(),
-            "it never finishes, though it watches nothing"
-        );
+        assert!(!app.camera_finished(), "it never finishes");
         assert_eq!(
             std::mem::take(&mut app.script_effects),
             [
@@ -6038,7 +6287,7 @@ mod tests {
         );
 
         let _ = app.cameras.switch_mode(b"player");
-        app.apply_camera_installs(&world);
+        app.apply_camera_installs(&mut world, None);
         assert_eq!(app.cameras.active(), player);
         assert_eq!(
             app.script_effects,
@@ -6084,7 +6333,8 @@ mod tests {
             let _ = app.cameras.switch_mode(b"player");
             let player = app.cameras.active();
             app.set_docking_camera_transform(
-                &world,
+                &mut world,
+                Some(h),
                 (
                     neuron_core::math::Vector::new(1.0, 2.0, 3.0),
                     neuron_core::math::Matrix::IDENTITY,
@@ -6092,14 +6342,17 @@ mod tests {
                 true,
             );
             assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
-            assert!(
-                !app.camera_finished(),
-                "the docking camera never finishes, though it watches nothing"
-            );
+            assert!(!app.camera_finished(), "the docking camera never finishes");
+            app.third_person.initialised = false;
             app.script_latch = latched;
             world.set_control_exclusion(h, 7);
             update_space_docking(&mut app, &mut world, Some(h));
             assert!(app.space_ready, "held");
+            assert_eq!(
+                app.cameras.active_camera().and_then(|c| c.watched),
+                Some(h),
+                "the install attached it"
+            );
             assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Docking));
             world.set_control_exclusion(h, 0);
             update_space_docking(&mut app, &mut world, Some(h));
@@ -6110,7 +6363,215 @@ mod tests {
                 player
             };
             assert_eq!(app.cameras.active(), expected, "latched {latched}");
+            assert_eq!(
+                app.third_person.initialised, !latched,
+                "the chase camera attached at once, before its update"
+            );
         }
+    }
+
+    /// `InstallSpaceCamera`: every camera a switch installs is attached to
+    /// the player's ship, whatever target the switch was given, and only
+    /// then the cut is tested. A mission's `Act_RevertCam` (a switch to
+    /// `player` without a target) so starts the chase camera straight
+    /// behind the ship as it stands now, not from the state it had before
+    /// the scene; the scene's own camera watches the ship too.
+    #[test]
+    fn a_reverted_camera_starts_anew_behind_the_ship() {
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::{Matrix, Vector};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+        let h = world.spawn_ship(7, &spawn).expect("the ship");
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let pose = |app: &SpaceApp| {
+            let c = app.cameras.active_camera().expect("a camera").camera;
+            (c.world, c.world_pos)
+        };
+        let mut app = SpaceApp::new(surface, 7);
+        app.switch_applied(&mut world, b"player", Some(h));
+        let before = pose(&app);
+        // The state a flight leaves, and the frame's end.
+        app.third_person.initialised = false;
+        app.third_person.up_axis = Vector::new(1.0, 0.0, 0.0);
+        end_draw_pass(&mut app);
+
+        // The scene looks the way the ship will: the cut is judged against
+        // the chase camera's new view, not the one before the scene.
+        let about = Matrix {
+            m: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        };
+        app.set_static_camera_transform(&mut world, Some(h), (Vector::ZERO, about));
+        assert_eq!(app.cameras.active_camera().and_then(|c| c.watched), Some(h));
+        assert!(app.cameras.active_camera().is_some_and(|c| c.cut));
+        let engine = &mut world.get_mut(h).expect("the ship").engine;
+        engine.position = Vector::new(500.0, 0.0, 0.0);
+        engine.orientation = about;
+
+        app.switch_applied(&mut world, b"player", Some(h));
+        let after = pose(&app);
+        assert_ne!(after, before);
+        assert!(app.third_person.initialised, "attached");
+        assert_eq!(app.third_person.up_axis, Vector::new(0.0, 1.0, 0.0));
+        assert!(
+            app.cameras.active_camera().is_some_and(|c| !c.cut),
+            "the view did not jump"
+        );
+        let mut fresh = SpaceApp::new(surface, 7);
+        fresh.switch_applied(&mut world, b"player", Some(h));
+        assert_eq!(after, pose(&fresh));
+        // Its first update leaves it there.
+        app.update_camera(&mut world, Some(h), 0.02);
+        assert_eq!(pose(&app), after);
+
+        // From a scene that looks the other way the same change cuts.
+        end_draw_pass(&mut app);
+        app.set_static_camera_transform(&mut world, Some(h), (Vector::ZERO, Matrix::IDENTITY));
+        app.switch_applied(&mut world, b"player", Some(h));
+        assert_eq!(pose(&app), after);
+        assert!(app.cameras.active_camera().is_some_and(|c| c.cut));
+    }
+
+    /// The frame a scene's camera finishes in is still drawn with it; after
+    /// the draw the view goes back to `player`, attached to the ship where
+    /// it is now, and the new camera's cut lasts through the next frame's
+    /// updates to the end of its draw (`UpdateSpaceState`'s last block,
+    /// PT234). Without the player's ship the message comes once.
+    #[test]
+    fn a_finished_scene_hands_over_after_its_last_frames_draw() {
+        use crate::objects::{ClientObject, ClientObjectKind};
+        use crate::space_camera_script::ScriptRequest;
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::{Matrix, Vector};
+        struct Local(World);
+        impl Session for Local {
+            fn world(&mut self) -> &mut World {
+                &mut self.0
+            }
+            fn world_ref(&self) -> &World {
+                &self.0
+            }
+            fn update(&mut self) {}
+            fn elapse_time(&mut self, _dt: f32) {}
+            fn single_player(&self) -> bool {
+                true
+            }
+        }
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+        let h = world.spawn_ship(7, &spawn).expect("the ship");
+        let mut session = Local(world);
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.switch_applied(&mut session.0, b"player", Some(h));
+        let player = app.cameras.active();
+        end_draw_pass(&mut app);
+        // A scene without a script to load: finished in its first frame.
+        app.setup_script_camera(
+            &mut session.0,
+            Some(h),
+            &ScriptRequest {
+                object: None,
+                name: b"none.thn".to_vec(),
+                transform: None,
+            },
+        );
+        assert!(app.camera_finished());
+        end_draw_pass(&mut app);
+        // The ship flew on and turned while the scene ran.
+        let engine = &mut session.0.get_mut(h).expect("the ship").engine;
+        engine.position = Vector::new(500.0, 0.0, 0.0);
+        engine.orientation = Matrix {
+            m: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        };
+
+        let (client, _server) = neuron_core::net::transport::loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, crate::receiver::ClientReceiver::new(true));
+        link.receiver.player.character_id = 11;
+        let frame = |app: &mut SpaceApp, link: &mut ClientLink<_>, session: &mut Local| {
+            update(
+                app,
+                link,
+                Some(session),
+                &crate::player_behavior::FlightFrame::default(),
+                true,
+                1.0 / 30.0,
+                WeaponsFrame {
+                    options: crate::effect_spawn::SpawnOptions {
+                        effects: false,
+                        particles: false,
+                    },
+                    fx: &mut crate::fx_host::no_fx(),
+                },
+                &mut Default::default(),
+            )
+        };
+        // No ship among the client's objects: the message, once, and the
+        // scene's camera stays.
+        frame(&mut app, &mut link, &mut session);
+        assert!(link.receiver.player.story_events.is_empty(), "not yet");
+        for _ in 0..2 {
+            assert!(finish_camera(&mut app, &mut link, &mut session.0));
+            assert_eq!(link.receiver.player.story_events.len(), 1);
+        }
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Script));
+
+        link.receiver.objects.register(
+            ClientObject {
+                id: 11,
+                kind: ClientObjectKind::Ship,
+                archetype: 0x1234,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &session.0,
+        );
+        frame(&mut app, &mut link, &mut session);
+        assert_eq!(
+            app.cameras.active(),
+            Some(SpaceCameraMode::Script),
+            "the frame is drawn with the scene's camera"
+        );
+        assert!(app.script_latch);
+        end_draw_pass(&mut app);
+        assert!(finish_camera(&mut app, &mut link, &mut session.0));
+        assert_eq!(app.cameras.active(), player);
+        assert!(!app.script_latch);
+        let mut fresh = SpaceApp::new(surface, 7);
+        fresh.switch_attached(&mut session.0, b"player", Some(h));
+        let pose = |app: &SpaceApp| {
+            let c = app.cameras.active_camera().expect("a camera").camera;
+            (c.world, c.world_pos)
+        };
+        assert_eq!(pose(&app), pose(&fresh), "right behind the ship");
+        assert!(!finish_camera(&mut app, &mut link, &mut session.0));
+
+        let cut = |app: &SpaceApp| app.cameras.active_camera().is_some_and(|c| c.cut);
+        assert!(cut(&app));
+        frame(&mut app, &mut link, &mut session);
+        assert!(cut(&app), "the next frame's updates see it");
+        end_draw_pass(&mut app);
+        assert!(!cut(&app));
     }
 
     /// PT34: a script camera set up on a new object reads that object's
@@ -6154,7 +6615,8 @@ mod tests {
         app.script.refresh_object(&world);
         assert_eq!(app.script.object_position().x, 100.0, "the first object");
         app.setup_script_camera(
-            &world,
+            &mut world,
+            None,
             &ScriptRequest {
                 object: Some(second),
                 name: b"missions\\m01a\\m01a_rev2_04.thn".to_vec(),

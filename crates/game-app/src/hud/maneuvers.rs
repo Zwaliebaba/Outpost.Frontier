@@ -12,13 +12,13 @@
 //! The commands (`OnEvent`, the buttons' `SetProperty`) queue for the
 //! client, which applies them with the throttle ramp, `RequestManeuver`
 //! and `ActivateManeuver` ([`super::maneuver_input`]), with its voices and
-//! the formation request's `OnResult`; the auto-hiding `Draw` comes with
-//! the HUD's draw.
+//! the formation request's `OnResult`. With the player's "auto hide
+//! maneuver bar" option the bar is drawn only under the mouse.
 
 use neuron_client::ui::children::{
     ButtonInit, StaticInit, create_button_control, create_static_control,
 };
-use neuron_client::ui::control::{WinControl, base};
+use neuron_client::ui::control::{WinControl, base, ray_hits_box};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::services::MontageTile;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
@@ -373,6 +373,16 @@ fn button(
 fn half_extents_from_mesh(ui: &Ui, id: Option<NodeId>) -> Option<Vector> {
     let b = ui.win_control(id?)?.mesh.as_ref().and_then(|m| m.aabb())?;
     Some(Vector::new(b[0], b[2], 0.0))
+}
+
+/// `ControlBoxTransform` and `Win3DRayHitsAabbHalfExtents`: whether the ray
+/// meets the box `half` where the bar's part `id` stands.
+fn part_hit(ui: &Ui, id: Option<NodeId>, half: Vector, ray: Vector) -> bool {
+    id.and_then(|id| {
+        let position = ui.node(id)?.position;
+        Some(ui.win_control(id)?.hit_transform(position))
+    })
+    .is_some_and(|at| ray_hits_box(half, &at, ray))
 }
 
 impl Children {
@@ -740,8 +750,10 @@ impl Widget for HudManeuvers {
     fn win_control_mut(&mut self) -> Option<&mut WinControl> {
         Some(&mut self.control)
     }
+    /// `HUD_Maneuvers::HitTest`: the bar's own box, else the tab's.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
         base::hit_test(ui, id, &self.control, ray)
+            || part_hit(ui, self.tab, self.tab_half_extents, ray)
     }
     fn set_position(&mut self, ui: &mut Ui, id: NodeId, position: Vector) {
         base::set_position(ui, id, &mut self.control, position);
@@ -816,7 +828,17 @@ impl Widget for HudManeuvers {
         }
         ui.base_update_inactive(id);
     }
+    /// `HUD_Maneuvers::Draw`: with the option "autohide_maneuver_bar" only
+    /// while the mouse is over the frame or the tab.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        if f64::from(ui.services.perf_option(b"autohide_maneuver_bar")) > 0.999 {
+            let ray = ui.mouse_ray();
+            if !part_hit(ui, self.frame, self.frame_half_extents, ray)
+                && !part_hit(ui, self.tab, self.tab_half_extents, ray)
+            {
+                return;
+            }
+        }
         ui.draw_children(id, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {

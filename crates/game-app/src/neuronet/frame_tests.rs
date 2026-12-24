@@ -63,13 +63,20 @@ impl MeshLoader for CountingLoader {
 struct MeshHost {
     quads: QuadBatcher,
     meshes: Vec<(u32, MeshPass)>,
+    log: neuron_client::ui::immediate::ImmediateLog,
+    /// The immediate calls made before each mesh.
+    calls_before: Vec<usize>,
 }
 
 impl DrawHost for MeshHost {
+    fn immediate(&mut self) -> Option<&mut dyn neuron_client::ui::immediate::Immediate> {
+        Some(&mut self.log)
+    }
     fn quads(&mut self) -> &mut QuadBatcher {
         &mut self.quads
     }
     fn submit_mesh(&mut self, mesh: &dyn ControlMesh, pass: MeshPass) {
+        self.calls_before.push(self.log.calls.len());
         self.meshes
             .push((mesh.engine_instance().expect("an instance"), pass));
     }
@@ -155,9 +162,25 @@ fn the_bars_panels_draw_their_frame_under_their_children() {
     assert_frame(&mut ui, id, INFO_WINDOW, true);
 }
 
+/// PT215: the group window too.
+#[test]
+fn the_group_window_draws_its_frame_under_its_children() {
+    let (mut ui, _) = ui();
+    crate::chat::group_control::register(&mut ui.factory);
+    let class = crate::chat::group_control::CLASS;
+    let id = ui
+        .create_by_class(Some(class), class, None, &mut Payload::None)
+        .expect("the group window");
+    let path = b"Interface\\intro\\objects\\MULTI_attentionreq'd.cmp";
+    assert_frame(&mut ui, id, path, true);
+}
+
 #[test]
 fn the_base_windows_draw_their_frame_under_their_children() {
     let (mut ui, _) = ui();
+    // In a base, with the cursor.
+    ui.services = Box::new(Docked(false));
+    ui.cursor_drawn = true;
     let id = repair::open(&mut ui).expect("the repair window");
     let path = ui.win_control(id).expect("a control").mesh_path.clone();
     assert_frame(&mut ui, id, &path, true);
@@ -194,7 +217,7 @@ fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
         &mut ui,
         button,
         navmap::NavMapInput::default(),
-        navmap::NavMapStatics::default(),
+        &navmap::SharedNavMapStatics::default(),
         &neuron_core::rng::SharedCrtState::default(),
     )
     .expect("the navigation map");
@@ -232,6 +255,30 @@ fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
     assert!(at(left) < at(frame), "{order:?}");
     assert!(at(frame) < at(close), "{order:?}");
     assert!(host.meshes.contains(&(frame, FRAME_PASS)));
+
+    // The objective row under the cursor comes after the others (PT209).
+    // The rows are lines: each gets a child with a mesh to find it by.
+    let rows = c.objectives.map(|row| {
+        use neuron_client::ui::children::{StaticInit, create_static_control};
+        let row = row.expect("a row");
+        ui.node_mut(row).expect("alive").flags |= 3;
+        let init = StaticInit::default();
+        let probe = create_static_control(&mut ui, row, b"Probe", Some(b"probe.3db"), &init);
+        ui.node_mut(probe.expect("the probe")).expect("alive").flags |= 3;
+        instance(&ui, probe)
+    });
+    let mut row_order = |hovered: Option<usize>| {
+        let map = ui.widget_mut::<navmap::NeuroNetNavMap>(id);
+        map.expect("the map").hovered_objective = hovered;
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        let drawn = host.meshes.iter().map(|&(i, _)| i);
+        let mut drawn: Vec<u32> = drawn.filter(|i| rows.contains(i)).collect();
+        drawn.dedup();
+        drawn
+    };
+    assert_eq!(row_order(None), rows);
+    assert_eq!(row_order(Some(0)), [rows[1], rows[2], rows[0]]);
 }
 
 /// The sheet's make asks the client for the constructor's visit flags of
@@ -742,4 +789,248 @@ fn the_mission_log_highlights_the_current_objective() {
     let w = ui.widget::<story_star::NeuroNetStoryStar>(id).unwrap();
     assert!(!w.mission_mode);
     assert_eq!(shown(&mut ui, id), [(plain, "A log line:".to_owned())]);
+}
+
+/// The player's own inventory with a gun mount and a mine mount empty and
+/// 12 of the 50 units of the hold taken (PT148). An empty mount has no
+/// picture, not the placeholder the row's control was made with. The
+/// hold's bar is full up to 12 / 50: after the children a mask in front of
+/// that part, then the empty bar's mesh over the rest; an item of 5 units
+/// under the mouse shows as the selected bar between the two.
+#[test]
+fn the_inventory_shows_its_empty_mounts_and_its_hold() {
+    use super::market::{ArchGoodView, EquipmentView, StockedGood};
+    use neuron_client::ui::immediate::Call;
+    let (mut ui, button) = ui();
+    let cargo = |id: u16, count: i32, volume: f32| inventory::LoadoutRow {
+        id,
+        view: StockedGood {
+            arch_id: 100 + u32::from(id),
+            filter_mode: 4,
+            equipment: Some(EquipmentView {
+                volume,
+                ..EquipmentView::default()
+            }),
+            arch_good: Some(ArchGoodView {
+                id: 200 + u32::from(id),
+                ..ArchGoodView::default()
+            }),
+            ..StockedGood::default()
+        },
+        count,
+        health: 1.0,
+        equipped: false,
+        mission: false,
+        has_launcher: false,
+        ammo: None,
+        hardpoint: None,
+        owner: inventory::RowOwner::None,
+    };
+    let input = inventory::InventoryInput {
+        ship_arch_id: 5,
+        hold_size: 50.0,
+        loadout: vec![cargo(1, 5, 1.0), cargo(2, 7, 1.0)],
+        ship_model: Rc::new(super::ship_hardpoints::ShipModel {
+            ship_arch_id: 5,
+            legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
+            names: vec![b"HpWeapon01".to_vec()],
+            ..Default::default()
+        }),
+        ..inventory::InventoryInput::default()
+    };
+    let id = inventory::open_own(&mut ui, button, &input).expect("the inventory");
+    inventory::open_window(&mut ui, id);
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    let window = |ui: &Ui| {
+        let w = ui.widget::<inventory::NnInventory>(id).expect("the window");
+        (w.rows[0], w.cargo_bars, w.row_count)
+    };
+    let (row, bars, count) = window(&ui);
+    assert_eq!(count, 1, "the empty mount");
+    let picture = |ui: &Ui, node: Option<NodeId>| {
+        ui.win_control(node.expect("the control"))
+            .and_then(|c| c.mesh.as_ref())
+            .and_then(|m| m.engine_instance())
+    };
+    assert_eq!(picture(&ui, row.mesh), None, "no picture in it");
+
+    let [empty, full, selected] = bars.map(|b| picture(&ui, b).expect("its mesh"));
+    let half = ui.win_control(bars[1].unwrap()).unwrap().half_extents.x;
+    // What a draw makes of the three bars, and each mask's right end.
+    let draw = |ui: &mut Ui| {
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        let ours = [empty, full, selected];
+        let at = host.meshes.iter().position(|m| m.0 == full).unwrap();
+        let after = &host.log.calls[host.calls_before[at]..];
+        let masks: Vec<f32> = after
+            .windows(2)
+            .filter_map(|c| match c {
+                [Call::Begin(_), Call::Vertex(x, _, z)] if *z == 0.001 => Some(*x),
+                _ => None,
+            })
+            .collect();
+        let bars: Vec<_> = host.meshes.iter().map(|m| m.0).collect();
+        let bars: Vec<_> = bars.into_iter().filter(|m| ours.contains(m)).collect();
+        (bars, masks)
+    };
+    let close = |a: &[f32], b: &[f32]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-6)
+    };
+    let used = |units: f32| -half + 2.0 * half * units / 50.0;
+    let (order, masks) = draw(&mut ui);
+    assert_eq!(order, [full, empty]);
+    assert!(close(&masks, &[used(12.0)]), "{masks:?} {half}");
+
+    // Under the commodity filter, the mouse on the first item.
+    ui.with_widget(id, (), |w, ui| {
+        let w = w.as_any_mut().downcast_mut::<inventory::NnInventory>();
+        w.unwrap().set_mode(ui, id, 4, false);
+    });
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    ui.widget_mut::<inventory::NnInventory>(id)
+        .unwrap()
+        .hover_index = 0;
+    ui.with_widget(id, (), |w, ui| w.update(ui, id));
+    let (order, masks) = draw(&mut ui);
+    assert_eq!(order, [full, selected, empty]);
+    assert!(close(&masks, &[used(7.0), used(12.0)]), "{masks:?} {half}");
+
+    // The bar's tool tip is the hold's.
+    let asked = neuron_client::ui::tree::Property::ChildToolTip(bars[1].unwrap());
+    assert_eq!(ui.property(id, asked), 1);
+}
+
+/// A string of a fixed number of lines, laid out only by a draw.
+struct Lines(usize, Vec<u16>);
+
+impl neuron_client::ui::controls::text_control::ControlText for Lines {
+    fn set_scale(&mut self, _: &mut Ui, _: f32, _: f32) {}
+    fn set_text(&mut self, _: &mut Ui, text: Option<&[u16]>) {
+        self.1 = text.unwrap_or_default().to_vec();
+    }
+    fn text(&self) -> Option<&[u16]> {
+        Some(&self.1)
+    }
+    fn set_number_text(&mut self, _: &mut Ui, _: &[u8]) {}
+    fn font(&self) -> Option<neuron_client::text::font::FontId> {
+        None
+    }
+    fn set_font(&mut self, _: &mut Ui, _: Option<neuron_client::text::font::FontId>) {}
+    fn find_font(&self, _: &Ui, _: &[u8]) -> Option<neuron_client::text::font::FontId> {
+        None
+    }
+    fn has_child_slots(&self) -> bool {
+        false
+    }
+    fn child_count(&mut self, _: &mut Ui, _: &mut dyn DrawHost) -> usize {
+        self.0
+    }
+    fn extent(&mut self, _: &mut Ui, _: Option<&mut dyn DrawHost>) -> (i32, i32) {
+        (0, 0)
+    }
+    fn draw_children(
+        &mut self,
+        _: &mut Ui,
+        _: &mut dyn DrawHost,
+        _: neuron_client::text::font::string::DrawOrigin,
+        _: f32,
+        _: f32,
+    ) {
+    }
+    fn clear_contents(&mut self, _: &mut Ui) {}
+    fn set_draw_color(&mut self, _: &mut Ui, _: u32) {}
+    fn set_multi_line(&mut self, _: bool) {}
+    fn set_max_lines(&mut self, _: i32) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The news window of `count` items.
+fn news_window(ui: &mut Ui, count: i32) -> NodeId {
+    use game_sim::protocol::base_props::NewsBroadcastProperties;
+    let input = news::NewsInput {
+        news: (1..=count)
+            .map(|key| NewsBroadcastProperties {
+                key,
+                ..NewsBroadcastProperties::default()
+            })
+            .collect(),
+        ticker_goods: Vec::new(),
+    };
+    news::open(ui, input).expect("the news")
+}
+
+/// A headline of two lines keeps its row's place from the window's first
+/// draw on, one of a single line stands 0.016 lower (PT199).
+#[test]
+fn a_headline_stands_by_its_lines_at_the_first_draw() {
+    use neuron_client::ui::controls::text_control::TextControlWidget;
+    let (mut ui, _) = ui();
+    let id = news_window(&mut ui, 2);
+    let headlines = ui.widget::<news::NnNews>(id).unwrap().headlines;
+    for (row, lines) in [(0, 2), (1, 1)] {
+        let text = ui
+            .widget_mut::<TextControlWidget>(headlines[row].unwrap())
+            .unwrap();
+        text.text.text = Box::new(Lines(lines, Vec::new()));
+    }
+    ui.draw_node(id, &mut MeshHost::default());
+    let places = ui.widget::<news::NnNews>(id).unwrap().headline_positions;
+    let y = |row: usize| ui.win_control(headlines[row].unwrap()).unwrap().offset.y;
+    assert_eq!(y(0), places[0].y);
+    assert_eq!(y(1), (f64::from(places[1].y) - 0.016) as f32);
+}
+
+/// The clicked headline's box lights as it is clicked, by the window's
+/// answer to its own click, and the box lit before goes dark (PT193).
+#[test]
+fn a_clicked_headline_lights() {
+    use neuron_client::ui::controls::wire::WireWidget;
+    let (mut ui, _) = ui();
+    let id = news_window(&mut ui, 3);
+    let boxes = ui.widget::<news::NnNews>(id).unwrap().headline_boxes;
+    let lit = |ui: &Ui| -> Vec<bool> {
+        boxes[..3]
+            .iter()
+            .map(|b| ui.widget::<WireWidget>(b.unwrap()).unwrap().wire.wire_state & 0x10 != 0)
+            .collect()
+    };
+    assert_eq!(lit(&ui), [true, false, false]);
+    let clicked = boxes[1].unwrap();
+    ui.with_widget(clicked, (), |w, ui| {
+        let w = w.as_any_mut().downcast_mut::<WireWidget>().unwrap();
+        w.wire.activate(ui, clicked);
+    });
+    assert_eq!(lit(&ui), [false, true, false]);
+}
+
+/// A client in a base, with or without the server's tick held.
+struct Docked(bool);
+impl neuron_client::ui::services::UiServices for Docked {
+    fn docked(&mut self) -> bool {
+        true
+    }
+    fn server_tick_paused(&mut self) -> bool {
+        self.0
+    }
+}
+
+/// The repair window draws nothing while the HUD blocks the mouse, as
+/// under the pause menu (PT199).
+#[test]
+fn the_repair_window_hides_while_the_mouse_is_blocked() {
+    let (mut ui, _) = ui();
+    ui.cursor_drawn = true;
+    let id = repair::open(&mut ui).expect("the repair window");
+    for (paused, drawn) in [(true, false), (false, true)] {
+        ui.services = Box::new(Docked(paused));
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        assert_eq!(!host.meshes.is_empty(), drawn, "paused: {paused}");
+    }
 }

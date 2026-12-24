@@ -74,7 +74,9 @@ pub enum SpaceCameraRequest {
     /// `SwitchSpaceCameraMode("docking", null)`.
     Docking(neuron_core::math::Vector, neuron_core::math::Matrix),
     /// `SetStaticCameraTransform(csys)`: the same for the static camera and
-    /// `"static"` (a mission's `Act_StaticCam`).
+    /// `"static"` (a mission's `Act_StaticCam`). Its cancel key
+    /// (`space_camera_static.cpp:60`) is not here: both missions that use it
+    /// start a scene in the same trigger.
     Static(neuron_core::math::Vector, neuron_core::math::Matrix),
 }
 

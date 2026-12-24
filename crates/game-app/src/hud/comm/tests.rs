@@ -18,6 +18,7 @@ struct Host {
     ducks: i32,
     pans: Vec<(SourceId, f32)>,
     listener: Option<[f32; 12]>,
+    script_camera: bool,
     /// The body `portrait_body` answers, and the poses and advances made.
     body: Option<(neuron_client::engine::DeformableId, i32)>,
     poses: Vec<([f32; 3], [f32; 9], f32)>,
@@ -25,6 +26,8 @@ struct Host {
     animated: Vec<u32>,
     /// The costumes a body was asked for.
     costumes: Vec<CommCostume>,
+    /// The objects the client has let go of and the world has not.
+    left: Vec<u32>,
 }
 
 impl Host {
@@ -100,6 +103,9 @@ impl CommHost for Host {
     fn listener(&self) -> Option<[f32; 12]> {
         self.listener
     }
+    fn space_script_camera(&self) -> bool {
+        self.script_camera
+    }
     fn stop(&mut self, source: SourceId) {
         self.playing.remove(&source);
         self.stopped.push(source);
@@ -114,7 +120,16 @@ impl CommHost for Host {
         (ids == 7).then(|| "1, 0".encode_utf16().collect())
     }
     fn object(&self, id: u32) -> Option<(Vector, f32)> {
+        if self.left.contains(&id) {
+            return None;
+        }
         self.objects.get(&id).copied()
+    }
+    fn watch(&self, id: u32) -> Option<ObjHandle> {
+        self.object(id).map(|_| ObjHandle::from_key(id.into()))
+    }
+    fn watched(&self, speaker: ObjHandle) -> Option<Vector> {
+        self.objects.get(&speaker.index()).map(|o| o.0)
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.player
@@ -270,6 +285,28 @@ fn a_gone_speaker_stops_the_voice() {
     assert_eq!(host.stopped, [1]);
 }
 
+/// PT284: the channel watches the ship, not the client's record of it: one
+/// that goes to another system finishes its line.
+#[test]
+fn a_speaker_who_leaves_the_system_finishes_the_line() {
+    let mut host = Host::new();
+    let mut inboxes = CommInboxes::default();
+    let mut slots = CommSlots::default();
+    assert!(inboxes.send(Some(1), msg(50, 60, &[10])));
+    let _ = slots.update(&mut host, &mut inboxes, 0.0, true);
+    assert!(slots.update(&mut host, &mut inboxes, 0.0, true).is_empty());
+    host.left.push(50);
+    for _ in 0..2 {
+        host.advance();
+        assert!(slots.update(&mut host, &mut inboxes, 0.0, true).is_empty());
+        assert!(host.stopped.is_empty(), "it speaks on");
+    }
+    // The ship is gone: so is the voice.
+    host.objects.remove(&50);
+    assert_eq!(slots.update(&mut host, &mut inboxes, 0.0, true).len(), 1);
+    assert_eq!(host.stopped, [1]);
+}
+
 #[test]
 fn the_fade_moves_in_power_ratio_and_ends_on_its_target() {
     // No fade.
@@ -368,6 +405,23 @@ fn a_positional_line_pans_by_its_speaker_in_the_listeners_frame() {
     assert!(
         host.pans.iter().any(|&(_, p)| p == expected && p != 0.0),
         "{:?} against {expected}",
+        host.pans
+    );
+
+    // While a scene's camera has the view the line goes to the middle.
+    host.pans.clear();
+    host.script_camera = true;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    assert!(!host.pans.is_empty());
+    assert!(host.pans.iter().all(|&(_, p)| p == 0.0), "{:?}", host.pans);
+
+    // And back to its speaker's side after the scene.
+    host.pans.clear();
+    host.script_camera = false;
+    slots.update(&mut host, &mut inboxes, dt, true);
+    assert!(
+        host.pans.iter().any(|&(_, p)| p == expected),
+        "{:?}",
         host.pans
     );
 }

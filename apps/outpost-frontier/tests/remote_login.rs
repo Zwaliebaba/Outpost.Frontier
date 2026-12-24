@@ -62,6 +62,7 @@ use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
+use neuron_core::catalog::{TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
@@ -176,8 +177,23 @@ struct Remote {
     left: u32,
     /// The characters of the account.
     characters: Vec<CharacterRecord>,
+    /// What it does with the next character's requests.
+    characters_mode: Characters,
     /// The server keeps the connection and does nothing more.
     silent: bool,
+}
+
+/// What the scripted server does with the requests to create and delete a
+/// character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Characters {
+    Served,
+    /// No name is free.
+    CreateRefused,
+    /// A create gets no answer.
+    CreateUnanswered,
+    /// The list comes back as it was.
+    DeleteRefused,
 }
 
 impl Remote {
@@ -203,6 +219,7 @@ impl Remote {
             logins: Vec::new(),
             left: 0,
             characters: Vec::new(),
+            characters_mode: Characters::Served,
             silent: false,
         }
     }
@@ -282,7 +299,12 @@ impl Remote {
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::CreateNewChar(c))),
                 } => {
                     // A name in use is refused with an empty list.
-                    if self.characters.iter().any(|o| o.name == c.name) {
+                    if self.characters_mode == Characters::CreateUnanswered {
+                        continue;
+                    }
+                    if self.characters_mode == Characters::CreateRefused
+                        || self.characters.iter().any(|o| o.name == c.name)
+                    {
                         (connection, CharacterInfo::default().into())
                     } else {
                         self.characters.push(CharacterRecord {
@@ -297,7 +319,9 @@ impl Remote {
                     connection,
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::DestroyChar(d))),
                 } => {
-                    self.characters.retain(|c| c.character_id != d.character_id);
+                    if self.characters_mode != Characters::DeleteRefused {
+                        self.characters.retain(|c| c.character_id != d.character_id);
+                    }
                     (connection, self.list())
                 }
                 TransportEvent::Message {
@@ -560,6 +584,33 @@ impl Game<'_, '_> {
         assert_eq!(*core.session.as_mut().unwrap().world().rng(), state);
         let ui = self.ui();
         assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
+    }
+
+    /// The server gives the player another faction and the first one back:
+    /// each time the chat tells of the lost one and the new one (PT252).
+    /// Without the text catalogs the factions have no names here.
+    fn change_sides(&mut self) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let link = self.cx.core.link.as_ref().unwrap();
+        let connection = link.receiver.login.connection_id;
+        for faction in [b"he_p_grp", b"he_n_grp"] {
+            let before = chat.borrow().store.len();
+            {
+                let mut remote = self.remote.borrow_mut();
+                let server = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let vibe = server.logic.players.get(connection).unwrap().rep_vibe;
+                let group = game_sim::data::reputation::group_id(faction);
+                let (vibes, reputation) = server.world.vibes();
+                assert_ne!(vibes.affiliation(vibe, false).1, group);
+                assert_eq!(vibes.set_affiliation(vibe, group, true, reputation), 0);
+            }
+            self.until("faction's notice", |_| chat.borrow().store.len() > before);
+            let chat = chat.borrow();
+            assert_eq!(chat.store.len(), before + 2);
+            let shown = plain(&chat.store.all.display);
+            let told = "DEBUG - Lost affiliation:DEBUG - New affiliation:";
+            assert!(shown.ends_with(told), "{shown}");
+        }
     }
 
     /// A line in the chat, which comes back from the server with the
@@ -840,10 +891,15 @@ impl Game<'_, '_> {
 
     /// The first character of the page loaded into its base.
     fn load_the_first(&mut self) {
+        self.load_row(1);
+    }
+
+    /// The character in the page's table row loaded into its base.
+    fn load_row(&mut self, row: u32) {
         let table = self.find::<UiFastTable>().unwrap();
         self.ui().with_widget(table, (), |w, ui| {
             let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
-            t.select_row(ui, table, 1);
+            t.select_row(ui, table, row);
         });
         self.click(char_select::CMD_LOAD);
         // The page's request leaves the menu's scene before the character is
@@ -875,6 +931,30 @@ impl Game<'_, '_> {
         (count, records)
     }
 
+    /// The mission log's first way on after the ship's loss: back to the base.
+    fn respawn(&mut self) {
+        use game_app::neuronet::story_star::{self, NeuroNetStoryStar};
+        use neuron_client::ui::tree::Property;
+        self.until("the mission log", |g| {
+            let log = g.ui().find_by_name(story_star::CLASS);
+            log.and_then(|l| g.ui().widget::<NeuroNetStoryStar>(l))
+                .is_some_and(|l| l.main_menu_button.is_some())
+        });
+        let log = self.ui().find_by_name(story_star::CLASS).unwrap();
+        let window = self.ui().widget::<NeuroNetStoryStar>(log).unwrap();
+        let from = window.multiplayer_buttons[0].expect("the button");
+        let click = Property::FromChild {
+            msg: 0x26,
+            from,
+            value: 0,
+        };
+        self.ui().property(log, click);
+        self.until("base again", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        self.stand_in_the_base();
+    }
+
     /// The base's own load, which its first frame does, answered.
     fn stand_in_the_base(&mut self) {
         self.until("base's room", |g| {
@@ -900,8 +980,8 @@ impl Game<'_, '_> {
         waited
     }
 
-    /// The error box that comes up dismissed.
-    fn dismiss_error(&mut self, what: &str) -> String {
+    /// The error box that comes up dismissed, with its text.
+    fn click_error(&mut self, what: &str) -> String {
         self.until(what, |g| error::find(g.ui()).is_some());
         let ui = self.ui();
         let id = error::find(ui).unwrap();
@@ -909,6 +989,12 @@ impl Game<'_, '_> {
         let text = ui.widget::<TextControlWidget>(text).unwrap();
         let text = String::from_utf16_lossy(text.text.text.text().unwrap_or_default());
         assert!(error::click_okay(ui, id));
+        text
+    }
+
+    /// The error box of a connection's end dismissed.
+    fn dismiss_error(&mut self, what: &str) -> String {
+        let text = self.click_error(what);
         self.until("end of the connection", |g| g.cx.core.link.is_none());
         text
     }
@@ -1118,6 +1204,14 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         })
         .to_vec();
     run("characters", remote, |game, _| {
+        // The boxes' texts, by their ids.
+        let mut texts = TextCatalog::new();
+        for id in [0x738, 0x73b, 0x73c] {
+            texts.add_string(id, wide(&format!("{id:x}"))).unwrap();
+        }
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(texts));
+        game.ui().catalogs = Some(Rc::new(catalogs));
         to_the_server_page(game);
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
@@ -1156,26 +1250,73 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
-        // A new one: a name the server refuses keeps the page, here one the
-        // player agreed to replace.
+        // A new one: a name the server refuses keeps the page.
+        let mode = |game: &mut Game, mode| {
+            game.remote.borrow_mut().as_mut().unwrap().characters_mode = mode;
+        };
         game.click(char_select::CMD_NEW);
-        game.type_name("Juni");
-        game.answer(prompt::PromptBox::Yes);
-        game.until("refused name", |g| error::find(g.ui()).is_some());
-        let refused = error::find(game.ui()).unwrap();
-        assert!(error::click_okay(game.ui(), refused));
+        mode(game, Characters::CreateRefused);
+        game.type_name("Nova");
+        let text = game.click_error("refused name");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
         game.type_name("Nova");
         let page = game.character_page();
         // Still by rank.
         assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
 
+        // Juni replaced (D1315). The old one that stays leaves nothing
+        // created and leads back to the character page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::DeleteRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused delete");
+        assert_eq!(text, "73b", "the character was not destroyed");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
+        // A new one refused after the delete: the player is told and still
+        // on the page, where Juni is no name of his any more.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused name after the delete");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
+        game.type_name("Juni");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "Juni", "trent"]);
+
+        // No answer after the delete: the player is told before the server
+        // page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateUnanswered);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        game.pace.set(20.0);
+        let text = game.click_error("no answer after the delete");
+        assert_eq!(text, "73c", "no list of the characters");
+        game.pace.set(1.0);
+        game.until("server page after it", Game::on_server_page);
+        mode(game, Characters::Served);
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent"]);
+
         // Escape leaves the server at once.
+        let left = game.remote.borrow().as_ref().unwrap().left;
         game.ui()
             .widget_mut::<PageCharacterSelect>(page)
             .unwrap()
             .on_event(0xf);
         game.until("logout", |g| {
-            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+            g.remote
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.left == left + 1)
         });
         game.until("server page", Game::on_server_page);
 
@@ -1185,6 +1326,20 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.character_page();
         game.lose_the_server();
     });
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// The save files of characters named `name` in the server's accounts.
+fn saves_of(server: &Path, name: &str) -> Vec<(PathBuf, Vec<u8>)> {
+    let file = format!("{}.fl", neuron_server::account::hashed_name(&wide(name)));
+    let accounts = fs::read_dir(server.join("Accts/MultiPlayer")).unwrap();
+    accounts
+        .map(|a| a.unwrap().path().join(&file))
+        .filter_map(|p| fs::read(&p).ok().map(|bytes| (p, bytes)))
+        .collect()
 }
 
 #[test]
@@ -1213,16 +1368,33 @@ fn the_real_server_takes_the_clients_login() {
                 game.create_character("Trent", &["Trent"]);
                 game.create_character("Juni", &["Juni", "Trent"]);
                 // The name of one there is already: No stays on the page,
-                // Yes puts the new character in its place.
+                // Yes puts the new character in its place, through a
+                // delete, as the server refuses a name in use.
+                let saves = || saves_of(&server, "Juni");
+                let old = saves();
+                let [(file, bytes)] = old.as_slice() else {
+                    panic!("one Juni: {old:?}");
+                };
+                let mut played = bytes.clone();
+                played.extend_from_slice(b"; played\n");
+                fs::write(file, &played).unwrap();
                 game.click(char_select::CMD_NEW);
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::No);
                 let page = game.find::<PageCharacterCreate>();
                 assert!(page.is_some(), "still on the page");
+                assert_eq!(saves()[0].1, played, "No keeps the old one");
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::Yes);
                 let page = game.character_page();
                 assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+                let new = saves();
+                assert_eq!(new.len(), 1);
+                assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
+                let remote = game.remote.borrow();
+                let accounts = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+                let id = accounts.accounts.find_by_character_name(&wide("JUNI"));
+                assert!(id.is_some(), "found by its name");
             }
             let page = game.character_page();
             assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
@@ -1271,6 +1443,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.change_sides();
                 game.ask_for_the_best_path();
                 game.trade();
                 game.lose_the_trade_partner();
@@ -1441,6 +1614,99 @@ fn the_pause_menu_leaves_a_server() {
     let _ = fs::remove_dir_all(server);
 }
 
+/// PT188: another character through the address book starts with its own
+/// map, and what it discovers reaches the server and its own file.
+#[test]
+fn another_character_does_not_keep_the_firsts_map() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-visits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("visits", Remote::real(server.clone()), |game, _| {
+        // The client's flags and the server's know the system.
+        fn known(game: &Game, system: u32) -> (bool, bool) {
+            let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+            let remote = game.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let players = &logic.logic.players;
+            let slot = players.get(players.active_ids().next().unwrap()).unwrap();
+            let pending = slot.pending_visits.iter().any(|(id, _)| *id == system);
+            (
+                player.visited.contains_key(&system),
+                pending || slot.visits.contains_key(&system),
+            )
+        }
+        fn discover(game: &mut Game, system: u32) {
+            assert_eq!(known(game, system), (false, false));
+            let core = &mut game.cx.core;
+            let world = core.session.as_mut().unwrap().world();
+            let link = core.link.as_mut().unwrap();
+            game_app::login::mark_system_visited(link, world, system);
+            game.until("the visit at the server", |g| known(g, system).1);
+            assert_eq!(known(game, system), (true, true));
+        }
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        // A system the game's data does not mark, which nobody was in.
+        let world = game.cx.core.session.as_mut().unwrap().world();
+        let systems = &world.data().universe.systems;
+        let open: Vec<u32> = systems
+            .iter()
+            .filter(|(_, s)| s.visit & 0x81 == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        let new = open
+            .into_iter()
+            .find(|&id| known(game, id) == (false, false));
+        let system = new.expect("a system to discover");
+        let marked = format!("visit = {system}, ");
+        discover(game, system);
+        let waypoints = &mut game
+            .cx
+            .core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .waypoints;
+        assert!(waypoints.add(neuron_core::math::Vector::default(), system, 0));
+
+        game.pause_menu(1);
+        game.character_page();
+        let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+        assert!(player.visited.is_empty(), "{:?}", player.visited);
+        assert!(player.equipment.is_empty() && player.best_paths.paths.is_empty());
+        assert_eq!((player.ship_arch, player.waypoints.count()), (0, 0));
+
+        game.create_character("Trent", &["Juni", "Trent"]);
+        game.load_row(2);
+        discover(game, system);
+        // Its own server's file, once it has left.
+        game.pause_menu(1);
+        game.character_page();
+        game.leave_character_page();
+        game.until("logout", |g| g.players() == 0);
+        let mut files = 0;
+        let accounts = server.join("Accts").join("MultiPlayer");
+        for account in fs::read_dir(&accounts).unwrap().flatten() {
+            for file in fs::read_dir(account.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|e| e == "fl") {
+                    let text = fs::read(file.path()).unwrap();
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    assert_eq!(text.matches(&marked).count(), 1, "{text}");
+                    files += 1;
+                }
+            }
+        }
+        assert_eq!(files, 2, "both characters' files");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
 /// The player's death in space on a server: the mission log's three ways
 /// on, of which the respawn leads back into the base.
 #[test]
@@ -1524,6 +1790,109 @@ fn a_dead_player_respawns_on_the_server() {
                 }
             }
         }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The asteroid fields' rocks in a client's own world, with their places and
+/// radii, in every system it has, and how many records it has of them.
+fn rocks(g: &mut Game<'_, '_>) -> (Vec<(u32, Vector, f32)>, usize) {
+    let core = &mut g.cx.core;
+    let world = core.session.as_mut().unwrap().world();
+    let systems: Vec<u32> = world.data().universe.systems.keys().copied().collect();
+    let rocks = systems
+        .into_iter()
+        .flat_map(|s| world.objects_in(s))
+        .filter_map(|h| Some((h, world.get(h)?)))
+        .filter(|(_, o)| o.kind == ObjectKind::Asteroid)
+        .map(|(h, o)| (o.simple.id, o.engine.position, world.physical_radius_r(h).0))
+        .collect();
+    let objects = &core.link.as_ref().unwrap().receiver.objects;
+    let records = objects.bucket(ClientObjectKind::Asteroid).count();
+    (rocks, records)
+}
+
+/// The player's ship moved in its own client, which the server follows.
+fn put(g: &mut Game<'_, '_>, at: Vector, velocity: Vector) {
+    let id = g.ship();
+    let world = g.cx.core.session.as_mut().unwrap().world();
+    let ship = world.find(id).unwrap();
+    world.beam_object(ship, at, Matrix::IDENTITY);
+    world.add_to_velocity(ship, velocity);
+}
+
+/// PT242: on a server the client makes the asteroid fields' rocks in its own
+/// world, about every ship it knows. The player's ship hits one, which the
+/// server books once, and they go with the system.
+#[test]
+fn a_player_on_a_server_meets_the_asteroids() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-rocks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("rocks", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(200);
+        assert!(rocks(game).0.is_empty(), "none at the base");
+        let id = game.ship();
+        let zone = create_id(b"Zone_he01_Detroit_high_density_debris");
+        let centre = {
+            let world = game.cx.core.session.as_ref().unwrap().world_ref();
+            world.data().universe.zones[&zone].pos
+        };
+        put(game, centre, Vector::ZERO);
+        game.until("rocks", |g| !rocks(g).0.is_empty());
+        let (there, records) = rocks(game);
+        println!("{} rocks", there.len());
+        assert_eq!(there.len(), records, "each has its record");
+        // The server's ship came along and has the same rocks.
+        let booked = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let ship = logic.world.get(logic.world.find(id).unwrap()).unwrap();
+            let (_, shield, _) = shield_of(&logic.world, id);
+            let far = there
+                .iter()
+                .filter(|r| logic.world.find_field_rock(r.0).is_none())
+                .count();
+            (ship.engine.position, shield, far)
+        };
+        game.until("the server's rocks", |g| booked(g).2 == 0);
+
+        // Into the nearest.
+        let away = |a: Vector| {
+            let [x, y, z] = [a.x - centre.x, a.y - centre.y, a.z - centre.z];
+            x * x + y * y + z * z
+        };
+        let near = there.iter().min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let &(rock, at, radius) = near.expect("a rock");
+        let full = booked(game).1;
+        let from = Vector::new(at.x, at.y, at.z + radius + 60.0);
+        put(game, from, Vector::new(0.0, 0.0, -150.0));
+        game.until("the hit", |g| booked(g).1 < full);
+        println!("rock {rock:#x}: the shield {full} to {}", booked(game).1);
+        game.until("the client's own hit", |g| {
+            shield_of(g.cx.core.session.as_ref().unwrap().world_ref(), id).1 < full
+        });
+
+        // The ship lost: base again, and the rocks gone.
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let mut cx = logic.cx();
+            let ship = cx.world.find(id).expect("the ship on the server");
+            game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+        }
+        game.respawn();
+        assert_eq!(rocks(game), (Vec::new(), 0));
     });
     let _ = fs::remove_dir_all(server);
 }
@@ -1877,6 +2246,181 @@ fn two_players_fly_together_through_a_lane() {
                 let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
                 near(ann.distance(b)) && near(bob.distance(a))
             });
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Where the hole back to he01 is in he03.
+fn he03_hole(g: &Game<'_, '_>) -> Vector {
+    let world = g.cx.core.session.as_ref().unwrap().world_ref();
+    let hole = world.find(create_id(b"he03_to_he01_hole")).expect("it");
+    world.get(hole).unwrap().engine.position
+}
+
+/// A jump from one asteroid field into another, and back. The jumper's client
+/// lets go of the old system's rocks and has the new system's, solid (PT242);
+/// for who stays behind the jumper's ship goes as it enters the tunnel, and
+/// comes again (PT257).
+#[test]
+fn a_jump_leaves_the_old_system_behind() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-jump-rocks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let (he01, he03) = (create_id(b"he01"), create_id(b"he03"));
+    let hole = create_id(b"he01_to_he03_hole");
+    let install = real_clients::install_dir(&server, false);
+    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left = left.wrapping_sub(1);
+                    left == 0
+                });
+            };
+            wait(ann, bob, 300);
+            let at = {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let hole = world.find(hole).expect("the hole");
+                world.get(hole).unwrap().engine.position
+            };
+            // Over the planet: the server's ship goes the whole way, and the
+            // straight one leads through the planet's death zone.
+            for above in [40_000.0, 0.0] {
+                put(
+                    ann,
+                    Vector::new(at.x, at.y + above, at.z + 1500.0),
+                    Vector::ZERO,
+                );
+                put(
+                    bob,
+                    Vector::new(at.x + 300.0, at.y + above, at.z + 2500.0),
+                    Vector::ZERO,
+                );
+                wait(ann, bob, 90);
+            }
+            let system = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.find(g.ship())?;
+                Some(world.get(ship)?.physical.system)
+            };
+            // The ships near by in the client's world, and its records.
+            let ships = |g: &Game<'_, '_>, system: u32| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                let of = |h: &_| world.get(*h).unwrap();
+                let all = world.objects_in(system).into_iter();
+                let mut ids: Vec<u32> = all
+                    .filter(|h| of(h).kind == ObjectKind::Ship && !of(h).dead)
+                    .map(|h| of(&h).simple.id)
+                    .collect();
+                ids.sort_unstable();
+                let link = g.cx.core.link.as_ref().unwrap();
+                let records = link.receiver.objects.bucket(ClientObjectKind::Ship);
+                (ids, records.count())
+            };
+            // The docking order given to the ship itself: the hole is not
+            // among the contacts of a player who never was there.
+            let dock = |g: &mut Game<'_, '_>, hole: u32| {
+                use game_sim::ai::behavior::{DirectiveOp, DockOp};
+                let id = g.ship();
+                let world = g.cx.core.session.as_mut().unwrap().world();
+                let ship = world.find(id).unwrap();
+                let order = DockOp {
+                    dock_object: hole,
+                    ..DockOp::default()
+                };
+                world.submit_directive(ship, &DirectiveOp::Dock(order));
+            };
+            let (a, b) = (ann.ship(), bob.ship());
+            let (anns, bobs) = (rocks(ann), rocks(bob));
+            println!("Ann has {} rocks, Bob {}", anns.0.len(), bobs.0.len());
+            assert!(!anns.0.is_empty() && !bobs.0.is_empty(), "in a field");
+            assert_eq!(ships(bob, he01), (vec![a.min(b), a.max(b)], 2));
+
+            dock(ann, hole);
+            both(ann, bob, "jump", 900, |ann, _| system(ann) == Some(he03));
+            // The old system went whole, and Bob has himself and his rocks.
+            assert_eq!(rocks(ann).0, Vec::new(), "in the frame of the switch");
+            let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+            assert!(!world.system_loaded(he01) && world.system_loaded(he03));
+            assert_eq!(ships(bob, he01), (vec![b], 1), "Ann left (PT257)");
+            assert!(!rocks(bob).0.is_empty());
+
+            // Out of the tunnel among the rocks of he03, which hold.
+            let there = he03_hole(ann);
+            both(ann, bob, "arrival", 300, |ann, _| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.get(world.find(a).unwrap()).unwrap();
+                let p = ship.engine.position;
+                (p.x - there.x).hypot(p.z - there.z) < 1000.0
+            });
+            let first = rocks(ann);
+            assert!(!first.0.is_empty(), "with the arrival");
+            wait(ann, bob, 3);
+            assert_eq!(rocks(ann).0.len(), rocks(ann).1, "each has its record");
+            let old: Vec<u32> = anns.0.iter().map(|r| r.0).collect();
+            assert!(first.0.iter().all(|r| !old.contains(&r.0)), "he03's own");
+            wait(ann, bob, 120);
+            let &(rock, place, radius) = &rocks(ann).0[0];
+            let shield = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                shield_of(world, a).1
+            };
+            let full = shield(ann);
+            let from = Vector::new(place.x, place.y, place.z + radius + 25.0);
+            put(ann, from, Vector::ZERO);
+            // Without throttle the engine brakes the ship: pushed on.
+            for _ in 0..60 {
+                if shield(ann) < full {
+                    break;
+                }
+                let world = ann.cx.core.session.as_mut().unwrap().world();
+                let ship = world.find(a).unwrap();
+                world.add_to_velocity(ship, Vector::new(0.0, 0.0, -30.0));
+                wait(ann, bob, 2);
+            }
+            println!("rock {rock:#x}: the shield {full} to {}", shield(ann));
+            assert!(shield(ann) < full, "the rock is solid");
+
+            // Back again: Bob sees Ann come out.
+            put(
+                ann,
+                Vector::new(there.x, there.y, there.z + 1500.0),
+                Vector::ZERO,
+            );
+            // Bob flew on meanwhile; a player sees 5 km far.
+            put(
+                bob,
+                Vector::new(at.x + 300.0, at.y, at.z + 2500.0),
+                Vector::ZERO,
+            );
+            wait(ann, bob, 90);
+            dock(ann, create_id(b"he03_to_he01_hole"));
+            both(ann, bob, "jump back", 900, |ann, _| {
+                system(ann) == Some(he01)
+            });
+            both(ann, bob, "sight of Ann", 400, |_, bob| {
+                ships(bob, he01) == (vec![a.min(b), a.max(b)], 2)
+            });
+            wait(ann, bob, 150);
+            assert_eq!(ships(bob, he01), (vec![a.min(b), a.max(b)], 2));
+            assert!(!rocks(ann).0.is_empty(), "he01's rocks again");
         });
     });
     let _ = fs::remove_dir_all(server);

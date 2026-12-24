@@ -30,6 +30,8 @@
 // the reference takes that side, which needs negated comparisons.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use neuron_core::num::trunc_to_i32_via_i64;
+
 use super::listener::{Listener, Pose};
 use super::mix::{
     DEFAULT_MAX_3D_PAN, clamp_pan_2d, elapsed_frames, frequency_for_pitch, pan_3d,
@@ -241,7 +243,10 @@ pub trait SoundSource {
     fn start_tick(&mut self) -> u32;
     /// Slot 5.
     fn is_active(&self) -> bool;
-    /// Slot 6: a positioned source.
+    /// `Is3d`: the source has a place. The same for the source's whole
+    /// life: the reference's one source that changes it, a ship's thruster,
+    /// stops as it does, and its next voice is a new one
+    /// (`TickClientThrusterSound`); the port gives it two sources.
     fn is_3d(&self) -> bool;
     /// Slot 7.
     fn is_looping(&self) -> bool;
@@ -266,6 +271,25 @@ pub trait SoundSource {
     fn velocity(&self) -> Option<[f32; 3]> {
         None
     }
+    /// `GetConeAngles`, `GetConeOrientation` and `GetConeOutsideVolume`
+    /// (+0x3c..+0x44) of a 3D source with a cone. None by default; the
+    /// software path does not ask.
+    fn cone(&self) -> Option<SourceCone> {
+        None
+    }
+}
+
+/// A 3D source's cone, as its slots answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceCone {
+    /// The whole angles in degrees inside which the source is at its full
+    /// volume and outside which it has [`Self::outside_db`].
+    pub inside: u32,
+    pub outside: u32,
+    /// The world direction the cone opens to.
+    pub direction: [f32; 3],
+    /// The attenuation outside the cone, in decibels.
+    pub outside_db: f32,
 }
 
 /// The client's sources by key.
@@ -312,9 +336,10 @@ pub trait VoiceBackend {
 /// How voices of 3D archetypes are spatialised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Spatial {
-    /// The device spatialises them from [`VoiceBackend::set_emitter`]:
-    /// the volume carries no distance attenuation and no pan is set
-    /// (owner decision O26, divergence D220).
+    /// The device spatialises them from [`VoiceBackend::set_emitter`]: the
+    /// volume carries no distance attenuation and no pan is set (owner
+    /// decision O26, divergence D220). A source without a place gets an
+    /// ordinary voice (PT246).
     #[default]
     Emitter,
     /// The reference's software path, as for a 3D buffer that offers no
@@ -337,6 +362,22 @@ pub struct Emitter {
     pub max_distance: f32,
     /// `MUTE3DATMAXDISTANCE`.
     pub mute_at_max_distance: bool,
+    /// The cone (`SetConeAngles`, `SetConeOrientation`,
+    /// `SetConeOutsideVolume`), when the source has one.
+    pub cone: Option<EmitterCone>,
+}
+
+/// The cone of a voice of a 3D archetype.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmitterCone {
+    /// The whole angles in degrees, at most 360.
+    pub inside: u32,
+    pub outside: u32,
+    /// The direction, Z scaled as the listener's.
+    pub direction: [f32; 3],
+    /// The volume outside the cone in hundredths of a decibel,
+    /// `-10000..=0`.
+    pub outside_volume: i32,
 }
 
 /// The capabilities a voice has, from its archetype's buffer flags.
@@ -824,7 +865,14 @@ impl<K: Copy + PartialEq> Mixer<K> {
         backend: &mut dyn VoiceBackend,
     ) -> Option<Instance<K>> {
         let id = source.archetype();
-        let archetype = *self.archetype(id)?;
+        let mut archetype = *self.archetype(id)?;
+        // A source without a place on a 3D buffer: `MixerApplyInstance`
+        // switches the buffer's 3D processing off (`DS3DMODE_DISABLE`), so
+        // it plays centred, at its own volume and pitch. For a device that
+        // spatialises, its voice is made without the 3D capability (PT246).
+        if self.spatial == Spatial::Emitter && !source.is_3d() {
+            archetype.buffer_flags &= !buffer_flags::CTRL_3D;
+        }
         let voice = self.next_voice;
         if !backend.create(voice, id, &archetype) {
             return None;
@@ -890,6 +938,21 @@ impl<K: Copy + PartialEq> Mixer<K> {
         if emitter {
             let mut velocity = source.velocity().unwrap_or([0.0; 3]);
             velocity[2] = (f64::from(self.listener.coord_scale) * f64::from(velocity[2])) as f32;
+            let cone = source.cone().map(|c| {
+                let [x, y, z] = c.direction;
+                EmitterCone {
+                    inside: c.inside.min(360),
+                    outside: c.outside.min(360),
+                    direction: [
+                        x,
+                        y,
+                        (f64::from(self.listener.coord_scale) * f64::from(z)) as f32,
+                    ],
+                    outside_volume: trunc_to_i32_via_i64(f64::from(
+                        ((f64::from(c.outside_db) * 100.0) as f32).clamp(-10000.0, 0.0),
+                    )),
+                }
+            });
             backend.set_emitter(
                 instance.voice,
                 &self.listener,
@@ -899,6 +962,7 @@ impl<K: Copy + PartialEq> Mixer<K> {
                     min_distance: pose.min_distance,
                     max_distance: pose.max_distance,
                     mute_at_max_distance: instance.caps.mute_at_max_distance,
+                    cone,
                 },
             );
         }
@@ -1296,6 +1360,40 @@ mod tests {
             mixer.instance(1).unwrap().volume,
             volume_hundredths(0.0, 0.0, atten)
         );
+    }
+
+    /// A 3D archetype played by a source without a place, as every
+    /// interface sound is (PT246): the reference switches the buffer's 3D
+    /// processing off, so its voice is an ordinary one, with the client's
+    /// attenuation and nothing for the device to place.
+    #[test]
+    fn a_flat_source_of_a_3d_archetype_has_no_emitter() {
+        let mut mixer = Mixer::new();
+        let arch = mixer.insert_archetype(pcm(0x09));
+        mixer.max_channels = 2;
+        mixer.listener.set_position([500.0, 0.0, 0.0]);
+        let mut placed = Src::flat(arch);
+        placed.spatial = true;
+        placed.pos = Some([520.0, 0.0, 0.0]);
+        placed.max = Some(300.0);
+        let mut flat = Src::flat(arch);
+        flat.atten = -8.0;
+        let mut table = Table(vec![flat, placed]);
+        let mut log = Log::default();
+        mixer.replace_attached(&[0, 1], &mut log);
+        for now in [0, 10] {
+            mixer.tick(now, &mut table, &mut log);
+        }
+        let (flat, placed) = (mixer.instance(0).unwrap(), mixer.instance(1).unwrap());
+        assert!(!flat.caps.spatial && placed.caps.spatial);
+        assert_eq!((flat.pan, flat.volume), (0, -800));
+        let emitters = |voice: VoiceId| {
+            log.0
+                .iter()
+                .filter(|l| l.starts_with(&format!("emitter {voice} ")))
+                .count()
+        };
+        assert_eq!((emitters(flat.voice), emitters(placed.voice)), (0, 2));
     }
 
     #[test]

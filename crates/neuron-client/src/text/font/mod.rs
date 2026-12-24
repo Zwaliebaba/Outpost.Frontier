@@ -307,8 +307,9 @@ impl FontSystem {
         crate::text::layout::style::apply_rich_styles(contents, &mut self.styles);
     }
 
-    /// `ChatRegisterTextStyles`: the client's compiled-in styles over the
-    /// rich fonts' ones, in the HUD chrome and the pulse amber.
+    /// `ChatRegisterTextStyles`: the client's compiled-in styles, in the HUD
+    /// chrome and the pulse amber. [`FontSystem::load_rich_fonts`] comes
+    /// after it.
     pub fn register_chat_styles(&mut self) {
         let [r, g, b, _] = crate::ui::pulse::HUD_CHROME_RGBA;
         let [ar, ag, ab, _] = crate::ui::pulse::palette::AMBER.to_le_bytes();

@@ -16,6 +16,9 @@ struct OneShip {
     ship: ObjectView,
     rand: CrtRand,
     commands: Vec<AiCommand<u32>>,
+    flee: Option<super::content::FleeAnswer>,
+    /// The other objects, which the ship sees and hates.
+    others: Vec<ObjectView>,
 }
 
 impl OneShip {
@@ -36,6 +39,8 @@ impl OneShip {
             },
             rand: CrtRand::with_seed(1),
             commands: Vec::new(),
+            flee: None,
+            others: Vec::new(),
         }
     }
 }
@@ -43,12 +48,19 @@ impl OneShip {
 impl AiWorld for OneShip {
     type Handle = u32;
 
+    fn content_answer(&self, _h: u32) -> Option<super::content::FleeAnswer> {
+        self.flee
+    }
+
     fn inspect(&self, h: u32) -> Option<ObjectView> {
-        (h == self.ship.id).then(|| self.ship.clone())
+        std::iter::once(&self.ship)
+            .chain(&self.others)
+            .find(|v| v.id == h)
+            .cloned()
     }
 
     fn handle_of(&self, id: u32) -> Option<u32> {
-        (id == self.ship.id).then_some(id)
+        self.inspect(id).map(|v| v.id)
     }
 
     fn system_objects(&self, _system: u32, _class_mask: u32) -> Vec<u32> {
@@ -59,8 +71,15 @@ impl AiWorld for OneShip {
         None
     }
 
-    fn attitude_symmetrical(&self, _from: u32, _to: u32) -> Option<(f32, f32)> {
-        None
+    fn attitude_symmetrical(&self, _from: u32, to: u32) -> Option<(f32, f32)> {
+        self.others
+            .iter()
+            .any(|v| v.id == to)
+            .then_some((-1.0, -1.0))
+    }
+
+    fn scan_list(&mut self, _h: u32, _mask: u32, _keep: bool) -> Option<Vec<u32>> {
+        Some(self.others.iter().map(|v| v.id).collect())
     }
 
     fn hardpoint(&self, _h: u32, _name: &[u8]) -> Option<(Vector, Matrix)> {
@@ -79,6 +98,7 @@ impl AiWorld for OneShip {
         match &command {
             AiCommand::SetThrottle(t) => self.ship.throttle = Some(*t),
             AiCommand::SetNudge(n) => self.ship.nudge = Some(*n),
+            AiCommand::SetTarget { target, .. } => self.ship.target = *target,
             AiCommand::EngageCruise { engage, .. } => self.ship.cruise = Some((*engage, false)),
             _ => {}
         }
@@ -461,6 +481,251 @@ fn a_damaged_ship_flees_through_the_goto_behaviour() {
     assert_eq!(m.state.behavior, ids::FLEE);
 }
 
+/// A flee to a dock takes the dock behaviour over from the directive that
+/// runs in it, and hands the directive back when the ship turns to
+/// something else (PT178).
+#[test]
+fn a_flee_to_a_dock_gives_the_dock_directive_back() {
+    use super::behavior::{DirectiveOp, DockOp};
+    use super::dock::DockBehavior;
+    let mut world = OneShip::new();
+    world.ship.hit_points = (100.0, 100.0);
+    world.others.push(ObjectView {
+        id: 22,
+        class: class::SOLAR,
+        type_flags: 0x100,
+        position: Vector::new(0.0, 0.0, -9000.0),
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    });
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut db = graphs();
+    db.graphs[1].weights[6][ids::FLEE as usize] = 1.0;
+    m.set_state_graph(&mut world, 7, &db, 1, false);
+    m.set_content_callback(Some((1, 0)));
+    let mut p = m.state.personality;
+    p.job.flee_when_hull_damaged_percent = 0.5;
+    m.set_personality(&mut world, 7, p);
+    let object = |m: &BehaviorManager<OneShip>| {
+        m.behavior(ids::DOCK)
+            .and_then(|b| b.as_any())
+            .and_then(|a| a.downcast_ref::<DockBehavior>())
+            .map(|d| d.op.dock_object)
+    };
+    let own = DirectiveOp::Dock(DockOp {
+        // The only object there is.
+        dock_object: 7,
+        ..DockOp::default()
+    });
+    assert_eq!(m.submit_directive(&mut world, 7, &own, 0), 1);
+    assert_eq!(object(&m), Some(7));
+    world.ship.hit_points = (10.0, 100.0);
+    world.flee = Some(super::content::FleeAnswer {
+        kind: 2,
+        param: 22,
+        ..super::content::FleeAnswer::default()
+    });
+    m.set_current_behavior(&mut world, 7, ids::FLEE, true, None);
+    m.update_behavior_tick(&mut world, 7, 0.25);
+    assert_eq!(object(&m), Some(22));
+    m.set_current_behavior(&mut world, 7, 0, true, None);
+    assert_eq!(object(&m), Some(7));
+}
+
+/// A ship bound to an object (`StayInRange = <object>`) chooses among its
+/// enemies while it is with the object; once the object is gone it chooses
+/// none (PT179). On its way back to the object it is not asked.
+#[test]
+fn a_ship_whose_place_is_gone_chooses_no_target() {
+    use super::pathfind::UserZone;
+    let mut world = OneShip::new();
+    let view = |id: u32, x: f32| ObjectView {
+        id,
+        class: class::SHIP,
+        type_flags: 0x1_0000,
+        position: Vector::new(x, 0.0, 0.0),
+        center: Vector::new(x, 0.0, 0.0),
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    };
+    world.others = vec![view(8, 300.0), view(9, 10.0)];
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut choose = |world: &mut OneShip, zone: Option<UserZone>| {
+        world.ship.target = None;
+        let state = &mut m.state;
+        state.sys.targets.reset();
+        state.sys.targeting = super::target_manager::TargetManager::default();
+        state.pathfind.user_zone = zone;
+        let p = state.personality;
+        state
+            .sys
+            .update_attack_target_override(world, 7, &p, false, [0; 3], &mut state.pathfind);
+        world.ship.target
+    };
+    let zone = |key: u32, radius: f32, invert: i32| {
+        Some(UserZone {
+            mode: 2,
+            invert,
+            target_point: Vector::ZERO,
+            radius,
+            box_rotation: Matrix::IDENTITY,
+            box_center: Vector::ZERO,
+            box_half_extent: Vector::ZERO,
+            target_key: key,
+        })
+    };
+    let free = choose(&mut world, None);
+    assert!(free.is_some());
+    // With the object, 10 away of 100; 10 away of 5, going back; without
+    // the object, the zone turned round or not.
+    assert_eq!(choose(&mut world, zone(9, 100.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(9, 5.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 0)), None);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 1)), None);
+}
+
+/// PT220: a lane ring with its shield down reads status 0, so an NPC lets it
+/// be, whatever its hull has left.
+#[test]
+fn a_ring_with_its_shield_down_is_no_target() {
+    let mut world = OneShip::new();
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut choose = |ring_status: f32| {
+        world.others = vec![ObjectView {
+            id: 9,
+            class: class::SOLAR,
+            type_flags: 0x80,
+            position: Vector::new(10.0, 0.0, 0.0),
+            center: Vector::new(10.0, 0.0, 0.0),
+            hit_points: (1000.0, 1000.0),
+            ring_status: Some(ring_status),
+            ..ObjectView::default()
+        }];
+        world.ship.target = None;
+        let state = &mut m.state;
+        state.sys.targets.reset();
+        state.sys.targeting = super::target_manager::TargetManager::default();
+        let p = state.personality;
+        state.sys.update_attack_target_override(
+            &mut world,
+            7,
+            &p,
+            false,
+            [0; 3],
+            &mut state.pathfind,
+        );
+        world.ship.target
+    };
+    assert_eq!(choose(1.0), Some(9));
+    assert_eq!(choose(0.0), None);
+}
+
+/// A cancelled directive drops the follow leader too
+/// (`set_current_directive`, `common_behaviormanager.cpp:570`), also when
+/// the follow behaviour has lost its own.
+#[test]
+fn a_cancelled_order_drops_the_follow_leader() {
+    let mut world = OneShip::new();
+    world.others = vec![ObjectView {
+        id: 9,
+        class: class::SHIP,
+        type_flags: 0x1_0000,
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    }];
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let formation = &mut m.state.sys.formation;
+    formation.set_follow_leader(&mut world, 7, 7, Some(9));
+    formation.leader_suppressed = true;
+    m.set_current_directive(&mut world, 7, [0; 3], None);
+    assert_eq!(m.state.sys.formation.follow_leader, None);
+    assert!(!m.state.sys.formation.leader_suppressed);
+}
+
+/// `FaceBehavior`'s slot 21: a target that docks or leaves the system is let
+/// go of.
+#[test]
+fn a_ship_stops_facing_a_target_that_left() {
+    use super::behavior::{DockEvent, ids};
+    use super::face::FaceBehavior;
+    let mut world = OneShip::new();
+    let mut m = BehaviorManager::new(&mut world, 7);
+    m.state.behavior = ids::FACE;
+    let mut watched_after = |ship: u32| {
+        let face = m.behavior_mut(ids::FACE).and_then(|b| b.as_any_mut());
+        let face = face.and_then(|b| b.downcast_mut::<FaceBehavior>());
+        face.expect("the face behaviour").watcher_30 = Some(9);
+        let event = DockEvent {
+            ship,
+            ..DockEvent::default()
+        };
+        m.dock_event(&mut world, 7, &event);
+        let face = m.behavior_mut(ids::FACE).and_then(|b| b.as_any_mut());
+        face.and_then(|b| b.downcast_mut::<FaceBehavior>())
+            .and_then(|f| f.watcher_30)
+    };
+    assert_eq!(watched_after(8), Some(9));
+    assert_eq!(watched_after(9), None);
+}
+
+/// PT225: outside single player a player in formation reads the docking of
+/// its leader from the leader itself: its behaviour id and its target,
+/// within 1000 m of the player.
+#[test]
+fn a_docking_leader_is_seen_in_multiplayer() {
+    use super::behavior::ids;
+    let mut world = OneShip::new();
+    world.ship.is_player = true;
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut status = |behavior: i32, distance: f32, kind: u32| {
+        world.others = vec![
+            ObjectView {
+                id: 9,
+                class: class::SHIP,
+                type_flags: 0x1_0000,
+                behavior_id: behavior,
+                target: Some(10),
+                ..ObjectView::default()
+            },
+            ObjectView {
+                id: 10,
+                class: class::SOLAR,
+                type_flags: kind,
+                position: Vector::new(distance, 0.0, 0.0),
+                ..ObjectView::default()
+            },
+        ];
+        m.state.behavior = ids::FORMATION;
+        m.state.sys.formation.formation_leader = Some(9);
+        m.player_docking_probe(&mut world, 7, 1);
+        m.state.docking_port_status
+    };
+    assert_eq!(status(ids::DOCK, 900.0, 0x20), 1);
+    assert_eq!(status(ids::DOCK, 900.0, 0x80), 2);
+    assert_eq!(status(ids::DOCK, 1100.0, 0x20), 0);
+    assert_eq!(status(ids::GOTO, 900.0, 0x20), 0);
+}
+
+/// Slot 11 (PT180): a Go To leaves the mouse the player's ship
+/// (`IBehaviorManager`+0x168).
+#[test]
+fn the_mouse_steers_during_a_go_to() {
+    use super::behavior::{DirectiveOp, GotoOp};
+    let mut world = OneShip::new();
+    world.ship.is_player = true;
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let op = DirectiveOp::Goto(GotoOp {
+        kind: 1,
+        destination: Vector::new(0.0, 0.0, -50_000.0),
+        range: 100.0,
+        ..GotoOp::default()
+    });
+    assert!(m.set_current_behavior(&mut world, 7, ids::GOTO, true, Some(&op)));
+    m.update_behavior_tick(&mut world, 7, 0.1);
+    assert_eq!(m.state.behavior, ids::GOTO);
+    assert!(m.state.field_168);
+}
+
 /// A behaviour that answers `value`, or what its peer `next` answers.
 struct Relay {
     base: super::behavior::BehaviorBase,
@@ -583,4 +848,56 @@ fn the_docking_port_answers_only_for_the_dock_behaviour_with_status_one() {
     m.state.docking_port_status = 1;
     m.state.docking_port_flag = false;
     assert_eq!(m.docking_port(), None, "the flag down");
+}
+
+/// The player's docking probe in formation on a server's client: the
+/// leader's own target while the behaviour its server last reported is the
+/// dock's (`common_behaviormanager.cpp:1732-1739`), within 1000 of the
+/// player (PT253).
+#[test]
+fn a_docking_leader_shows_its_dock_on_a_servers_client() {
+    use crate::data::archetype::eq_obj::Ship;
+    use crate::data::config::GameData;
+    use crate::object::World;
+    use crate::object::world::{ShipSpawn, WorldConfig};
+    for single_player in [false, true] {
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player,
+            server_physics: false,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let mut spawn = |id: u32, x: f32| {
+            let at = ShipSpawn {
+                id: Some(id),
+                ..ShipSpawn::new(0x1234, 0, Vector::new(x, 0.0, 0.0), Matrix::IDENTITY)
+            };
+            world.spawn_ship(7, &at).expect("a ship")
+        };
+        let (me, leader) = (spawn(1, 0.0), spawn(2, 50.0));
+        let (dock, far) = (spawn(3, 900.0), spawn(4, 1100.0));
+        let mut status = |behavior: i32, target| {
+            let o = world.get_mut(leader).unwrap();
+            o.as_equipped_mut().unwrap().behavior_index = behavior;
+            o.as_ship_mut().unwrap().target = target;
+            world
+                .with_behavior_manager(me, |m, world| {
+                    m.state.behavior = ids::FORMATION;
+                    m.state.sys.formation.formation_leader = Some(2);
+                    m.player_docking_probe(world, me, 1);
+                    m.state.docking_port_status
+                })
+                .expect("a manager")
+        };
+        // Single player asks the leader's own manager: none here.
+        let shown = i32::from(!single_player);
+        assert_eq!(status(ids::DOCK, Some(dock)), shown);
+        assert_eq!(status(ids::DOCK, Some(far)), 0, "too far");
+        assert_eq!(status(ids::DOCK, None), 0);
+        assert_eq!(status(ids::GOTO, Some(dock)), 0, "not docking");
+    }
 }

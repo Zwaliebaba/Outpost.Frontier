@@ -39,6 +39,10 @@
 # glow at the right edge equal, D1427).
 # scene       port       cpp   label       verdict
 main-menu     port-bp1   bp1   main-menu   judged
+# The load page's title in the middle of its box and its buttons' letters (PT151), and the pause
+# menu, behind which the navigation bar is not drawn (PT152).
+load-page     port-l1    l1    load-page   judged
+pause-menu    port-r1    r1    pause       judged
 base-room     port-l1    l1    loaded      judged
 space         port-e1    e1    space       judged
 combat        port-bp1   bp1   fight-hits  judged
@@ -47,16 +51,17 @@ combat        port-bp1   bp1   fight-hits  judged
 first-person  port-fp1   fp1   first-person  judged
 # The opening's escorts during the approach (the owner's bug of 2026-12-03, D1435): the camera
 # follows the convoy toward the station; at approach-3 it passes three Nomad fighters close up,
-# decloaking (their fade is the cloak's draw, D1437 removed).
+# decloaking (their fade is the cloak's draw, D1437 removed). It and approach-o3 are judged since
+# trial 51272457070 (0.002 and 0.008 %).
 approach-1    port-bp1   bp1   approach-319   judged
 approach-2    port-bp1   bp1   approach-835   judged
-approach-3    port-bp1   bp1   approach-1035  D1435
+approach-3    port-bp1   bp1   approach-1035  judged
 approach-4    port-bp1   bp1   approach-1235  judged
 # The same approach at the owner's options (bp1o: every detail option at a new install's
 # default, the owner's view of D1435).
 approach-o1   port-bp1o  bp1o  approach-319   judged
 approach-o2   port-bp1o  bp1o  approach-835   judged
-approach-o3   port-bp1o  bp1o  approach-1035  D1435
+approach-o3   port-bp1o  bp1o  approach-1035  judged
 approach-o4   port-bp1o  bp1o  approach-1235  judged
 # The station explosion in the opening (the owner's play-test of 2026-12-04, D1438): the
 # bolts' approach, the blast and the debris, a shot every 30 frames (every 10 around the
@@ -113,19 +118,36 @@ planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # since run 51055555925 (0.344 %), with the HUD steady (#974).
 ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
-# A shot's splash on a rock of he01's Badlands field (PT97), reported until its first run.
-rock-hit      port-ast1  ast1  rock-hit           D1724
-rock-hit-later port-ast1 ast1  rock-hit-later     D1724
+# dm04's sun from 31 km in open space, at the owner's options: its corona, spines and lens flare
+# (D1428), a planet behind its glow and the ship before it (PT239). Reported until its first run is
+# read; the HUD's small text differs in both (D1731).
+sun-ahead     port-sun1  sun1  nebula-edge        D1731
+sun-ahead-later port-sun1 sun1 nebula-edge-later  D1731
+# The waypoint's marker (PT277): 6.4 km away, a few pixels in the middle of the target's diamond, and
+# from about 290 m on the way there. Reported until its first run is read; the HUD's small text
+# differs in both (D1731).
+waypoint-far  port-wp1   wp1   waypoint-far       D1731
+waypoint-near port-wp1   wp1   waypoint-near      D1731
+# The player at he01_08's trader, whose floor is 1.1 m above the deck's (PT226: 1.1 m too low
+# before). Reported until its first run is read.
+raised-desk   port-nb2   nb2   commodity-room     D1731
+raised-desk-later port-nb2 nb2 commodity-room-later D1731
+# A shot's splash on a rock of he01's Badlands field (PT97). What differs is the HUD's small text, the
+# contacts and the weapon list, which is drawn thinner (D1731's cause; 0.619 and 0.676 % in run
+# 51369150819); the tiles that differ most hold nothing but that text.
+rock-hit      port-ast1  ast1  rock-hit           D1731
+rock-hit-later port-ast1 ast1  rock-hit-later     D1731
 # An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
 # run 51245552841 (0.334 %). The later two stay reported: three ships fight about the player, and from
 # frame 201 on their shots part in an accepted order of two draws (D852), so the player is turned
-# another way (2.8 and 2.7 % in run 51291090185).
+# another way (2.8 and 2.5 % in run 51369150819): D1421, as the other fights that part.
 fog-field-first port-neb4 neb4 client-2          judged
-fog-field     port-neb4  neb4  space              D1724
-fog-field-later port-neb4 neb4 space-later        D1724
+fog-field     port-neb4  neb4  space              D1421
+fog-field-later port-neb4 neb4 space-later        D1421
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
-# the offer dialog, whose text differs (D1731).
+# the offer dialog, whose text differs (D1731): the tenth is judged since run 51363289602 (0.381 %, the
+# same in every run since 51141326089).
 bar-talk-1    port-bk1   bk1   know-1-offer         judged
 bar-talk-2    port-bk1   bk1   know-2-offer         judged
 bar-talk-3    port-bk1   bk1   know-3-offer         judged
@@ -135,7 +157,7 @@ bar-talk-6    port-bk1   bk1   know-6-offer         judged
 bar-talk-7    port-bk1   bk1   know-7-offer         judged
 bar-talk-8    port-bk1   bk1   know-8-offer         judged
 bar-talk-9    port-bk1   bk1   know-9-offer         D1731
-bar-talk-10   port-bk1   bk1   know-10-offer        D1731
+bar-talk-10   port-bk1   bk1   know-10-offer        judged
 # The opening's torpedo flash (PT47), judged since run 51122036016 (0.001 %): the C++ shot reads the
 # back buffer, so both show the same frame (D2047).
 opening-960   port-ng1   ng1   opening-960          judged
@@ -167,3 +189,10 @@ battle-2           port-sp7   sp7   battle-2            D1421
 battle-3           port-sp7   sp7   battle-3            D1421
 sp13-tunnel        port-sp13  sp13  tunnel              D1425
 sp13-arrival       port-sp13  sp13  arrival             D1425
+# The player's own inventory in the first base with a ship, five units of water in the hold, and
+# its trade routes (PT148, 2026-12-23: the hold's bar and the empty mounts' pictures). Their texts
+# are the only difference left (D1731); the hold's bar is judged by itself (screenshot_set.rs).
+inventory-1   port-k1    k1    cargo-inventory      D1731
+inventory-2   port-k1    k1    cargo-commodities    D1731
+inventory-3   port-k1    k1    cargo-selected       D1731
+trade-routes  port-k1    k1    commodity-by-base    D1731

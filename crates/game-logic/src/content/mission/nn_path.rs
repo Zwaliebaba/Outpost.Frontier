@@ -216,7 +216,7 @@ fn path_state(cx: &Cx<'_>, id: ControllerId) -> i32 {
 /// without the player's state or system record. In the path's system the
 /// destination is the path's position, which a player with a ship takes
 /// from the labelled target (resolved once, its radius read then;
-/// `GetLocation` of a target of 0 fails and keeps the position); in
+/// `GetLocation` gives the origin for a target that is not there); in
 /// another system it is the next jump towards it (a gate, else any
 /// connection; the origin when there is none). The legs then go from the
 /// player's position to within the target's radius and 200; one leg or
@@ -250,13 +250,11 @@ pub fn rebuild(cx: &mut Cx<'_>, id: ControllerId) {
                 }
             }
             target = target_id;
-            let position = api::space_obj::location(cx, target).map(|(p, _)| p).ok();
+            let position = api::space_obj::location(cx, target).map_or(Vector::ZERO, |(p, _)| p);
             if let Some(s) = script_mut(cx, id) {
                 s.nn_path.target_object_id = target_id;
                 s.nn_path.target_radius = radius;
-                if let Some(p) = position {
-                    s.nn_path.position = p;
-                }
+                s.nn_path.position = position;
             }
         }
         destination = script(cx, id).map_or(Vector::ZERO, |s| s.nn_path.position);

@@ -70,6 +70,7 @@ pub(crate) fn descriptions(world: &mut World, records: &[EquipRecord]) -> Vec<Eq
             item.id = r.id;
             item.equipped = r.equipped;
             item.health = r.health;
+            item.mission = super::player_equipment::is_mission(r);
             let end = r.hardpoint.iter().position(|&b| b == 0);
             let name = &r.hardpoint[..end.unwrap_or(r.hardpoint.len())];
             if !name.is_empty() {
@@ -195,7 +196,15 @@ pub(super) fn create_solar(world: &mut World, system: u32, m: &CreateSolar) -> O
         collision_groups: Some(collision_groups(object)),
         ..SolarSpawn::default()
     };
-    world.spawn_solar(system, &spawn).ok()
+    let h = world.spawn_solar(system, &spawn).ok()?;
+    // `ClientObjDb_RegisterGameobj` adds it to the solars' set.
+    if world
+        .get(h)
+        .is_some_and(|o| o.simple.type_bits & 0xfdff != 0)
+    {
+        world.add_to_solar_partition(system, h);
+    }
+    Some(h)
 }
 
 /// A packet's orientation floats (`w`, `x`, `y`, `z`).

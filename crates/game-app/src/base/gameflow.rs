@@ -7,13 +7,9 @@
 //! these with the location controller, its server over the client's link
 //! and its host over the client's parts.
 //!
-//! Not yet ported, and so not done here: the loading screen,
-//! the flashlight textures, the sound preloads and the audio mode, the
-//! hotspot tracking and cursor, the Gf script manager (whose millisecond
-//! tick is kept, [`GameflowState::ms_remainder`]), the room
-//! objects' updates, the room letterbox, the frame cap, and the base
-//! frame's drawing.
-//! They come with the room runtime and the base screens.
+//! The base frame's other steps (the room's scripts, objects, lights, sounds
+//! and drawing, the hotspots and the screens) are the room runtime's
+//! ([`super::room_runtime`]) and the client state's.
 
 use super::location_controller::{LocationController, LocationHost, LocationServer};
 use super::nav_bar::{NavBar, NavBarCalls, NavBarClick, NavRoom};
@@ -117,6 +113,8 @@ pub fn enter_gameflow_base(
     host.base_changed(base, location);
     // `LoadFlashlightTextures()` (`gameflow.cpp:700`).
     host.load_flashlight_textures();
+    // `PreloadClientSoundArchesByCategory(2)` (`gameflow.cpp:702`, PT203).
+    host.sound().preload_category(2);
     // `SetPlayerBaseIdbaseline(base)`'s tail: the player's system is the
     // base's, whose own visit byte without 0x80 or 0x01 is marked with
     // bit 0 (the server told).
@@ -180,6 +178,8 @@ pub fn leave_gameflow_base(
     let _ = stopped_sequences(controller, server, host);
     host.unregister_script_events();
     host.stop_all_sounds();
+    // `UnloadClientSoundArchesByCategory(2)` (`gameflow.cpp:787`).
+    host.sound().unload_category(2);
     // `ReleaseFlashlightTextures()` (`gameflow.cpp:788`).
     host.release_flashlight_textures();
     host.base_changed(0, 0);
@@ -572,8 +572,11 @@ pub fn base_frame(
     state.frame_time = dt;
     if skip_local_server_tick {
         // `DrawClientLocation` draws the room each frame, a paused one too,
-        // with the options as they are.
+        // with the options as they are. No character is hovered under what
+        // pauses it (`gameflow.cpp:347`, PT191).
         host.publish_room_scene(controller.current_room);
+        host.release_hovered_hotspot();
+        run_hotspot_events(controller, server, host);
     } else if tick_room_scene(&mut state.ms_remainder, controller, dt, true, server, host) {
         state.mission_briefing = true;
     }
@@ -706,6 +709,9 @@ mod tests {
         }
         fn publish_room_scene(&mut self, room: u32) {
             self.events.push(format!("room scene {room}"));
+        }
+        fn release_hovered_hotspot(&mut self) {
+            self.events.push("hover released".to_owned());
         }
         fn take_obj_selects(&mut self) -> Vec<u32> {
             if self.selects.is_empty() {
@@ -925,7 +931,11 @@ mod tests {
         assert_eq!(skipped, 0);
         // A paused frame ticks nothing and draws its room.
         assert!(server.sent.is_empty());
-        assert_eq!(std::mem::take(&mut host.events), ["room scene 0"]);
+        // The hovered character is let go of (PT191).
+        assert_eq!(
+            std::mem::take(&mut host.events),
+            ["room scene 0", "hover released"]
+        );
         // `SetClientAudioMode(3)` in every base frame, skipped or not.
         assert_eq!(host.sound.audio_mode, 3);
         host.sound.audio_mode = 1;
@@ -1040,6 +1050,11 @@ mod tests {
             &mut host,
         ));
         assert_eq!(host.sound.audio_mode, 3);
+        // The bases' category of `persistent` sounds is loaded for the
+        // stay (PT203).
+        assert_eq!(host.sound.categories, 2);
+        leave_gameflow_base(&mut controller, &mut server, &mut host);
+        assert_eq!(host.sound.categories, 0);
     }
 
     #[test]

@@ -11,6 +11,8 @@
 //!   the mine;
 //! - the behaviour manager's events 3 (`GameObject::on_object_left_system`),
 //!   5 (`pub::SpaceObj::Dock`) and 7 (`Ship::light_fuse`, `EqObj::destroy`);
+//! - a shot at a transport's pod and a jettison from one (`CECargo::Init`'s
+//!   link, `EqObj::destroy_cargo`);
 //! - a blast's damage to objects without equipment
 //!   (`GameObject::explosion_hit`): loot, mines, counter-measures and
 //!   guided munitions;
@@ -27,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_logic::api::ai::{self, BaseOp, CallbackArg, Op, OpRType, SetPersonalityParams};
-use game_logic::api::space_obj::{self, ShipInfo};
+use game_logic::api::space_obj::{self, CargoDesc, ShipInfo};
 use game_logic::events::ControllerMessage;
 use game_logic::loot::LootState;
 use game_logic::server::{ClientSink, CreateParams, Cx, Logic};
@@ -73,12 +75,21 @@ fn outdir() -> std::path::PathBuf {
 }
 
 fn setup(what: &str, sink: &Shared) -> Option<(World, Logic)> {
+    setup_with(what, sink, |_| {})
+}
+
+fn setup_with(
+    what: &str,
+    sink: &Shared,
+    edit: impl FnOnce(&mut GameData),
+) -> Option<(World, Logic)> {
     let Some(config) = DataConfig::read(&Host::new(outdir()), b"OutpostFrontier.ini") else {
         println!("outdir/ is missing: no {what}");
         return None;
     };
     let mut data = GameData::new();
     data.load(&Host::new(outdir().join("data")), &config, None);
+    edit(&mut data);
     let world = World::new(Arc::new(data), WorldConfig::default())
         .with_assets(Assets::new(outdir().join("data")));
     let logic = Logic::new(Box::new(sink.clone()), 2, true);
@@ -366,6 +377,236 @@ fn a_consumed_arm_takes_the_loot_into_the_hold() {
     assert!(sink.take().is_empty());
 }
 
+/// PT260 (`CLoot::set_hit_pts`, `common_cloot.cpp:129`): a gun adrift is
+/// its own container, so what a shot, a ram or a blast takes from it the
+/// gun has lost when it is tractored in, and a remote client's own record
+/// says so too. A commodity in a crate keeps its state while the crate is
+/// hit.
+#[test]
+fn a_gun_adrift_keeps_the_damage_it_takes() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("guns adrift", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let near = Vector::new(15000.0, 3000.0, -24980.0);
+    let gun = create_id(b"li_gun01_mark01");
+    let full = cx.world.data().archetypes.equipment[&gun].root.hit_pts;
+    let state = |cx: &Cx<'_>, h: ObjHandle| {
+        let o = cx.world.get(h).expect("the container");
+        let KindData::Loot(l) = &o.data else {
+            panic!("not a container");
+        };
+        (o.simple.hit_pts, l.contents_hit_pts)
+    };
+    let adrift = |cx: &mut Cx<'_>| {
+        let spawn = LootSpawn {
+            archetype: gun,
+            contents: gun,
+            units: 1,
+            contents_hit_pts: full,
+            position: near,
+            hit_pts: full,
+            orientation: Matrix::IDENTITY,
+            can_ai_tractor: true,
+            ..LootSpawn::default()
+        };
+        let h = cx.world.spawn_loot(he01(), &spawn).expect("the gun");
+        let _ = cx.logic.objects.entry(cx.world, h);
+        h
+    };
+    let shot = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        let ammo = create_id(b"li_gun01_mark01_ammo");
+        let root = game_sim::equip::SUBOBJ_ID_ROOT;
+        cx.world
+            .munition_collision_hooked(h, 0, ammo, root, near, &mut hooks);
+    };
+    let ram = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let root = game_sim::equip::SUBOBJ_ID_ROOT;
+        world::collision_damage(cx, he01(), 0, h, root, 10.0);
+    };
+    let blast = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let blast = damage::Blast {
+            position: cx.world.get(h).expect("the container").engine.position,
+            radius: 30.0,
+            hull_damage: 10.0,
+            energy_damage: 0.0,
+        };
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world
+            .explode_caused_hooked(he01(), &blast, 5, 0, None, 0.0, &mut hooks);
+    };
+    type Hit<'a> = &'a dyn Fn(&mut Cx<'_>, ObjHandle);
+    let hits: [(&str, Hit<'_>); 3] = [("shot", &shot), ("ram", &ram), ("blast", &blast)];
+    for (what, hit) in hits {
+        let loot = adrift(&mut cx);
+        hit(&mut cx, loot);
+        let (hull, contents) = state(&cx, loot);
+        println!("{what}: {full} -> {hull}, contents {contents}");
+        assert!(hull > 0.0 && hull < full, "{what}");
+        assert_eq!(contents, hull, "{what}");
+        // Into the hold.
+        let (ship, _) = fighter(&mut cx, controller, at);
+        let tractor = first_item(&cx, ship, types::TRACTOR);
+        let _ = cx.world.tractor_add_target(ship, tractor, loot);
+        let event = EquipEvent::TractorConsume(Some(loot));
+        equip_fire::equip_event(&mut cx, ship, tractor, event);
+        let (_, count, held) = stack(&cx, ship, gun).expect("the gun is in the hold");
+        assert_eq!(count, 1);
+        assert!((held - hull).abs() < 1e-2, "{what}: {held} of {hull}");
+        cx.world.destroy(ship, 0);
+        cx.world.reap();
+
+        let crate_ = food(&mut cx, near, 2);
+        let before = state(&cx, crate_);
+        hit(&mut cx, crate_);
+        let after = state(&cx, crate_);
+        assert!(after.0 < before.0, "{what}: the crate is hit");
+        assert_eq!(after.1, before.1, "{what}: the food is as it was");
+        cx.world.destroy(crate_, 0);
+        cx.world.reap();
+    }
+    // A remote client's record of the container.
+    let root = damage::DamageEntry {
+        sub_obj_id: game_sim::equip::SUBOBJ_ID_ROOT,
+        hit_pts: full / 4.0,
+        fate: game_sim::equip::Fate::None,
+    };
+    let loot = adrift(&mut cx);
+    cx.world.client_apply_damage_entries(loot, &[root], false);
+    assert_eq!(state(&cx, loot), (full / 4.0, full / 4.0));
+    let crate_ = food(&mut cx, at, 2);
+    cx.world.client_apply_damage_entries(crate_, &[root], false);
+    assert_eq!(state(&cx, crate_), (full / 4.0, 100.0));
+}
+
+/// The loot of `good` in the system: the container's archetype, its units.
+fn containers(cx: &Cx<'_>, good: u32) -> Vec<(u32, u32)> {
+    cx.world
+        .objects_in(he01())
+        .into_iter()
+        .filter_map(|h| cx.world.get(h))
+        .filter_map(|o| match &o.data {
+            KindData::Loot(l) if l.contents_arch == good => Some((o.archetype, l.units)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PT279: a transport's stacks hang in its pods (`CECargo::Init`,
+/// `CECargoPod::FillPod`). A pod shot off drops its goods, a jettison from
+/// a pod sends the pod off with them, and either way they are not in the
+/// ship any more.
+#[test]
+fn a_transports_pod_holds_its_goods() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("cargo pods", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let gold = create_id(b"commodity_gold");
+    let arch = cx.world.data().goods.good_to_arch(gold);
+    let transport = |cx: &mut Cx<'_>, at: Vector| {
+        let mut info = ShipInfo::new(
+            controller,
+            he01(),
+            create_id(b"ge_transport"),
+            create_id(b"ge_transport"),
+            at,
+            Matrix::IDENTITY,
+        );
+        info.cargo = vec![CargoDesc {
+            good: gold,
+            count: 7,
+        }];
+        let id = space_obj::create(cx, &info).expect("the transport is made");
+        cx.world.find(id).expect("the transport")
+    };
+    // Each stack of 3 and 4 in its own pod, described at the pod's
+    // hardpoint.
+    let pods = |cx: &Cx<'_>, h: ObjHandle| -> Vec<(SubObjId, SubObjId, u32)> {
+        let eq = cx.world.get(h).unwrap().equipped.as_deref().unwrap();
+        eq.equipment
+            .traverse(types::CARGO_POD, false)
+            .into_iter()
+            .filter_map(|slot| eq.equipment.get(slot))
+            .filter_map(|pod| {
+                let stack = eq.equipment.by_id(eq.equipment.pod_contents(pod.id)?)?;
+                match &stack.kind {
+                    EquipKind::Cargo(c) => Some((pod.id, stack.id, c.count)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let shot = transport(&mut cx, at);
+    let held = pods(&cx, shot);
+    assert_eq!(held.iter().map(|p| p.2).collect::<Vec<_>>(), [3, 4]);
+    let desc = cx.world.equip_desc(shot, held[0].1).unwrap();
+    assert_eq!(
+        cx.world.strings().get(desc.hardpoint).to_ascii_lowercase(),
+        b"hpcargo01"
+    );
+
+    // Shots at the first pod until it is gone.
+    let ammo = create_id(b"li_gun01_mark01_ammo");
+    for _ in 0..1000 {
+        if !pods(&cx, shot).iter().any(|p| p.0 == held[0].0) {
+            break;
+        }
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world
+            .munition_collision_hooked(shot, 0, ammo, held[0].0, at, &mut hooks);
+    }
+    let dropped = containers(&cx, arch);
+    assert_eq!(dropped.iter().map(|c| c.1).sum::<u32>(), 3, "{dropped:?}");
+    frames(&mut cx, 2);
+    assert_eq!(pods(&cx, shot), [held[1]]);
+    assert_eq!(stack(&cx, shot, arch).map(|s| s.0), Some(held[1].1));
+
+    // A jettison from a pod: the pod flies off as the container of its
+    // whole stack.
+    let other = transport(&mut cx, Vector::new(15000.0, 5000.0, -25000.0));
+    let held = pods(&cx, other);
+    assert_eq!(
+        game_logic::cargo::jettison(&mut cx, other, held[1].1, 1, 0),
+        0
+    );
+    let pod = cx.world.data().archetypes.equipment[&arch].clone();
+    let game_sim::data::archetype::equipment::EquipmentKind::Commodity {
+        pod_appearance: Some(pod),
+        ..
+    } = pod.kind
+    else {
+        panic!("gold has a pod");
+    };
+    assert_eq!(
+        containers(&cx, arch)
+            .into_iter()
+            .filter(|c| c.0 == pod)
+            .collect::<Vec<_>>(),
+        [(pod, 4)]
+    );
+    assert_eq!(pods(&cx, other), [held[0]]);
+}
+
 #[test]
 fn a_tractor_pulls_its_loot_in_over_the_frames() {
     let sink = Shared::default();
@@ -576,6 +817,46 @@ fn a_blast_damages_loot_and_munitions() {
             (ids[1], inflictor)
         ]
     );
+}
+
+/// What an exploding ship damages hears cause 4 (`EqObj::explode`),
+/// not a missile's 5, which the reputation takes for an attack. No ship,
+/// solar or container of the data has an explosion that damages, so the
+/// fighter gets a field mine's.
+#[test]
+fn a_ships_explosion_is_no_missiles() {
+    let sink = Shared::default();
+    let edit = |data: &mut GameData| {
+        let ship = data.archetypes.ships.get_mut(&create_id(b"he_fighter"));
+        ship.unwrap().eq_obj.root.explosion_arch = create_id(b"explosion_large_mine3");
+    };
+    let Some((mut world, mut logic)) = setup_with("ship explosion", &sink, edit) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let at = |x: f32| Vector::new(x, 3000.0, 0.0);
+    player_ship(&mut cx, at(15500.0));
+    let (dying, dying_id) = fighter(&mut cx, controller, at(15000.0));
+    let (_, near) = fighter(&mut cx, controller, at(15060.0));
+    // The player's view takes the ships in.
+    frames(&mut cx, 3);
+    let _ = sink.take();
+    assert!(game_logic::objects::destroy(&mut cx, dying, 1, 0));
+    let hits: Vec<(u32, u32, u32)> = sink
+        .take()
+        .into_iter()
+        .filter_map(|(_, m)| match m {
+            ServerMessage::DamageObject(d) => {
+                Some((d.object_id, d.damage.cause, d.damage.inflictor_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, [(near, 4, dying_id)]);
 }
 
 #[test]

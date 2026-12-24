@@ -124,6 +124,14 @@ impl NavBar {
         self.mover.is_active() || self.scaler.is_active()
     }
 
+    /// `ButtonMover::Finish`: a running slide ends at once, with its finish
+    /// handler (`OnMoveFinished`).
+    pub fn finish_slide(&mut self, ui: &mut Ui) {
+        if self.mover.finish(ui) {
+            self.on_move_finished(ui);
+        }
+    }
+
     /// The first open service tab (`bRoomSwitch == 0`, `bOpen`).
     fn open_tab(&self) -> Option<usize> {
         self.buttons.iter().position(|b| !b.room_switch && b.open)
@@ -139,7 +147,7 @@ impl NavBar {
             return;
         }
         self.service_calls.push(ServiceCall::ModalOpen);
-        ui.services.play_ui_sound_slot(0x1b);
+        ui.services.play_or_rewind_ui_sound_slot(0x1b);
         let Some(button) = self.buttons.get(index) else {
             return;
         };
@@ -173,7 +181,7 @@ impl NavBar {
     /// `Update`'s queued close).
     fn start_close(&mut self, ui: &mut Ui, index: usize) {
         self.closing = Some(index);
-        ui.services.play_ui_sound_slot(0x1b);
+        ui.services.play_or_rewind_ui_sound_slot(0x1b);
         let kind = self.buttons.get(index).map_or(0, |b| b.kind);
         self.make_service_background(ui, kind, 1.0);
         self.scaler.start(f32::from_bits(ANIM_SECONDS));
@@ -547,7 +555,7 @@ pub fn open_ship_dealer(ui: &mut Ui, index: i32, input: &neuronet::inventory::In
     };
     ui.with_widget(bar, (), |w, ui| {
         if let Some(nav) = w.as_any_mut().downcast_mut::<NavBar>() {
-            let _ = nav.mover.finish(ui);
+            nav.finish_slide(ui);
             nav.toggle_dealer_tabs(ui, true);
             nav.return_to_desk = true;
         }
@@ -581,6 +589,15 @@ pub fn ship_package_at(market: &neuronet::market::MarketView, index: i32) -> Opt
 pub fn has_service_window(ui: &Ui) -> bool {
     ui.find_by_name(b"NavBar").is_some()
         && SERVICE_WINDOWS.iter().any(|w| ui.find_by_name(w).is_some())
+}
+
+/// `NavBarIsAnimating`: with the NavBar, whether its mover or its scaler
+/// runs.
+#[must_use]
+pub fn bar_is_animating(ui: &Ui) -> bool {
+    ui.find_by_name(b"NavBar")
+        .and_then(|bar| ui.widget::<NavBar>(bar))
+        .is_some_and(NavBar::is_animating)
 }
 
 /// `NavBarRefreshRepairTab(force)`: the NavBar's repair tab refreshed.
@@ -756,6 +773,48 @@ mod tests {
                 (at.x - 0.1).abs() < 1e-6 && (at.y - 0.2).abs() < 1e-6 && at.z == -1.0,
                 "home again: {at:?}"
             );
+        });
+    }
+
+    /// PT176: a slide cut short ends as a slide does: the open tab gets its
+    /// background and then its window; a click while the background grows
+    /// is swallowed; each open and close restarts its sound.
+    #[test]
+    fn a_slide_cut_short_still_opens_the_tab() {
+        #[derive(Default)]
+        struct Slots(std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+        impl neuron_client::ui::services::UiServices for Slots {
+            fn play_or_rewind_ui_sound_slot(&mut self, slot: u32) {
+                self.0.borrow_mut().push(slot);
+            }
+        }
+        let mut ui = ui();
+        let slots = Slots::default();
+        let played = slots.0.clone();
+        ui.services = Box::new(slots);
+        let news = button(&mut ui, b"News", 2, false);
+        let id = bar(&mut ui, vec![news]);
+        let mut calls = Calls::default();
+        let control = with_bar(&mut ui, id, |nav, ui| {
+            nav.on_button_clicked(ui, 0, &room(), &mut calls);
+            assert!(nav.mover.is_active() && !nav.scaler.is_active());
+            nav.finish_slide(ui);
+            assert!(!nav.mover.is_active() && nav.scaler.is_active());
+            nav.buttons[0].control
+        });
+        assert_eq!(*played.borrow(), [0x1b]);
+        let click = Property::FromChild {
+            msg: 0x26,
+            from: control,
+            value: 0,
+        };
+        assert_eq!(ui.property(id, click), 1);
+        with_bar(&mut ui, id, |nav, _| {
+            assert!(nav.take_click().is_none(), "the background still grows");
+        });
+        settle(&mut ui, id);
+        with_bar(&mut ui, id, |nav, _| {
+            assert!(nav.buttons[0].open && nav.buttons[0].disabled);
         });
     }
 

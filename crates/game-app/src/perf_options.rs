@@ -37,7 +37,7 @@
 //! | `star_sphere` | the star sphere's detail | applied at entry and on change |
 //! | `AtmosphereMaterialConfig`, `HUDAnimConfig` | material global records 1 and 4 | applied at start-up and on change |
 //! | `level_of_detail` | the archetypes' LOD ranges | applied at entry and on change |
-//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | not applied: the environment-map draw is not ported |
+//! | `use_environment_maps` | `G_Slots[0]`, the environment maps of the ships' and rooms' objects | read at each draw ([`PerfOptions::envmap_slot`]) |
 //! | `high_detail_textures` | material records 0 and 2, texture slot 4, pipeline state 4 | applied at start-up and on change |
 //! | `sound_max_dist_scale`, `sound_level_of_detail`, `USE_3D_SOUNDS`, `audio_*`, `max_submitted_sounds` | the sound code | applied through [`PerfOptions::sound`] |
 //! | `rtc_performance` | `RtcSlider::set_slider` | applied |
@@ -45,15 +45,18 @@
 //! | `skip_transition_scripts` | the scene sequences' skip latch | applied ([`PerfOptions::skip_transition_latch`]) |
 //! | `enable_tooltips`, `enable_rollover` | the tooltips | read by the client's services |
 //! | `cockpit`, `USE_DYNAMIC_COMM_HEAD` | the cockpit view, the comm portrait | read by the client |
-//! | `DIFFICULTY_SCALE` | `G_Slots[6]`, the login's `ReqDifficultyScale` and the preferences' | read by the preferences; the single-player login still asks 1.0 (see below) |
-//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar` | not applicable: the C++ has no reader |
+//! | `DIFFICULTY_SCALE` | `G_Slots[6]`, the login's `ReqDifficultyScale` and the preferences' | read by the preferences and the single-player login ([`PerfOptions::difficulty_slot`]) |
+//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar`; the bar's `Draw` reads the option itself | read by the maneuver bar (`hud::maneuvers`) |
 //!
-//! Open: the single-player login asks the server for a difficulty of 1.0,
-//! where the C++ asks for the applied `DIFFICULTY_SCALE` (`G_Slots[6]`,
-//! 0 under `+G`). "On change" is the options screen's `SetPerfOptionValue`:
-//! the client queues each option whose applied value moved, which the main
-//! loop applies on the engine and the window and the space state's next
-//! update on its scene (`ClientServiceState::perf_applies`).
+//! The single-player login asks the server for the applied
+//! `DIFFICULTY_SCALE`, as the C++ does (its 0 under `+G` has no port): 1
+//! ("Normal") from a new install's first session on, and 0 with a current
+//! file that lacks the option.
+//!
+//! "On change" is the options screen's `SetPerfOptionValue`: the client
+//! queues each option whose applied value moved, which the main loop
+//! applies on the engine and the window and the space state's next update
+//! on its scene (`ClientServiceState::perf_applies`).
 //! `InitializeEngine`'s first-run seed (`NnPreferences::SeedGraphicsDefaults`:
 //! `optlist.ini`'s defaults and the machine's graphics score,
 //! [`machine_graphics_level`]) runs when the file is not current

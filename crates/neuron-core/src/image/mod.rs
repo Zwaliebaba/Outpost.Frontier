@@ -36,7 +36,7 @@ pub use format::PixelFormat;
 pub use format_map::{FormatMapRow, FormatMaps};
 pub use library::{
     ContractRenderer, Fault, GroupEntry, LevelSource, LevelUpload, LoadOutcome, LoaderSettings,
-    TextureEvent, TextureFrame, TextureLoader, TextureRecord, TextureRenderer,
+    TextureEvent, TextureFrame, TextureLoader, TextureRecord, TextureRecords, TextureRenderer,
 };
 pub use tga::{TgaError, TgaHeader, TgaImage};
 

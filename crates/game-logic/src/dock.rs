@@ -265,7 +265,8 @@ pub fn request_returned(cx: &mut Cx<'_>, ship: ObjHandle, kind: i32, response: i
 /// server's part of a shot ([`crate::equip_fire::ai_fired`]), of a
 /// trade lane's start or end ([`crate::tradelane::server_request`]), the
 /// players' notice of a target, cruise, thruster or equipment change
-/// ([`crate::equip_fire::ai_changed`]), or a report to Content's content
+/// ([`crate::equip_fire::ai_changed`]), a use of the hold's repair kits or
+/// shield batteries ([`crate::cargo::use_item`]), or a report to Content's content
 /// callback
 /// ([`crate::content::callbacks::content_event`]).
 pub fn server_requests(cx: &mut Cx<'_>, requests: Vec<ServerRequest>) {
@@ -309,6 +310,13 @@ pub fn server_requests(cx: &mut Cx<'_>, requests: Vec<ServerRequest>) {
                 handle,
                 event,
             } => crate::content::callbacks::content_event(cx, ship, handle, event),
+            ServerRequest::UseItem {
+                ship,
+                equipment,
+                count,
+            } => {
+                let _ = crate::cargo::use_item(cx, ship, equipment, count);
+            }
             ServerRequest::Changed { ship, change } => {
                 crate::equip_fire::ai_changed(cx, ship, change);
             }

@@ -87,6 +87,8 @@ pub struct LauncherFx {
     pub turret_voice: Option<SourceKey>,
     /// The gun companion's `turret_sound` (+0x84) the voice plays.
     pub turret_sound: Option<u32>,
+    /// `EquipDestroying` has come.
+    pub destroyed: bool,
 }
 
 /// One client bolt (`FClientBeamGameobj` over the world's bullet).
@@ -310,6 +312,29 @@ fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherIn
     })
 }
 
+/// The ship's voice line for a launcher that is lost.
+fn destroyed_line(world: &World, h: ObjHandle, id: SubObjId) -> Option<&'static [u8]> {
+    let equip = world.get(h)?.equipped.as_deref()?.equipment.by_id(id)?;
+    let gun = match &equip.kind {
+        EquipKind::MineDropper(_) => return Some(b"mine_dropper_destroyed"),
+        EquipKind::CmDropper(_) => return Some(b"countermeasure_dropper_destroyed"),
+        EquipKind::Gun(g) => g,
+        _ => return None,
+    };
+    let arch = world.data().archetypes.equipment.get(&equip.arch_id);
+    let turret = arch.is_some_and(|a| {
+        use game_sim::data::archetype::equipment::EquipmentKind;
+        matches!(&a.kind, EquipmentKind::Gun(g) if g.auto_turret)
+    });
+    Some(if turret {
+        b"turret_destroyed"
+    } else if gun.launcher.projectile.is_some_and(|p| p.seeker != 0) {
+        b"launcher_destroyed"
+    } else {
+        b"gun_destroyed"
+    })
+}
+
 /// The launcher's client state, made on its first use with its sounds
 /// (`CliLauncherFxBaseFill`): the launcher companion's `dry_fire_sound`,
 /// then the munition companion's `one_shot_sound`, each looked up and
@@ -352,6 +377,7 @@ fn make_launcher_state<'s>(
         let mut state = LauncherFx {
             dry_fire_sound,
             one_shot_sound,
+            destroyed: info.as_ref().is_some_and(|i| i.destroyed),
             ..LauncherFx::default()
         };
         let turret = companion.and_then(|c| c.turret_sound).unwrap_or(0);
@@ -531,14 +557,13 @@ impl WeaponsFx {
             }
             if !fired_ids.is_empty() {
                 let t = target.unwrap_or(Vector::new(f32::MAX, f32::MAX, f32::MAX));
-                out.insert(
-                    0,
-                    FireWeapon {
-                        object_id,
-                        target: FireWeapon::target_from([t.x, t.y, t.z]),
-                        hardpoints: fired_ids,
-                    },
-                );
+                // After the messages the launchers fired along their
+                // barrels sent themselves.
+                out.push(FireWeapon {
+                    object_id,
+                    target: FireWeapon::target_from([t.x, t.y, t.z]),
+                    hardpoints: fired_ids,
+                });
             }
             self.play_fire_sounds(cx, h, &fired);
             return out;
@@ -675,7 +700,8 @@ impl WeaponsFx {
         }
     }
 
-    /// The object's launchers in equipment order (the equip-FX list).
+    /// The object's launchers in equipment order (the equip-FX list, which
+    /// a destroyed one has left).
     fn launcher_ids(world: &World, h: ObjHandle) -> Vec<SubObjId> {
         world
             .get(h)
@@ -684,10 +710,13 @@ impl WeaponsFx {
                 eq.equipment
                     .iter()
                     .filter(|e| {
-                        matches!(
-                            e.kind,
-                            EquipKind::Gun(_) | EquipKind::MineDropper(_) | EquipKind::CmDropper(_)
-                        )
+                        !e.is_destroyed()
+                            && matches!(
+                                e.kind,
+                                EquipKind::Gun(_)
+                                    | EquipKind::MineDropper(_)
+                                    | EquipKind::CmDropper(_)
+                            )
                     })
                     .map(|e| e.id)
                     .collect()
@@ -741,11 +770,11 @@ impl WeaponsFx {
                 .launcher_projectile(h, id)
                 .filter(|p| p.requires_ammo)
             && let Some(state) = cx.player_state.as_deref_mut()
-            && let Some(item) = state
-                .equipment
-                .iter()
-                .find(|e| e.arch_id == munition.nickname)
-                .map(|e| e.id)
+            && let Some(item) = crate::receiver::player_equipment::first_non_mission(
+                &state.equipment,
+                munition.nickname,
+            )
+            .map(|e| e.id)
         {
             let per_fire = cx
                 .world
@@ -766,8 +795,10 @@ impl WeaponsFx {
     /// The launchers' states follow the equipment (`Slot170`'s equip-FX
     /// rebuild at an object's creation, and a wrapper's `Update` answering
     /// false once its equipment is gone): every launcher of a registered
-    /// ship or solar gets its state, and a state whose launcher or object
-    /// is gone is ended (`~FCliLauncherFx`: the fire voice stopped and
+    /// ship or solar gets its state, and a state whose launcher or object is
+    /// gone, or whose launcher's end was announced
+    /// ([`Self::destroyed_events`], after which the wrapper has no
+    /// equipment), is ended (`~FCliLauncherFx`: the fire voice stopped and
     /// released, the muzzle effect detached, killed and released, the
     /// sound archetypes released; the turret voice stopped and released,
     /// D1414).
@@ -795,9 +826,9 @@ impl WeaponsFx {
         }
         let gone: Vec<_> = self
             .launchers
-            .keys()
-            .filter(|k| launcher_info(world, k.0, k.1).is_none())
-            .copied()
+            .iter()
+            .filter(|(k, state)| state.destroyed || launcher_info(world, k.0, k.1).is_none())
+            .map(|(&k, _)| k)
             .collect();
         for key in gone {
             if let Some(state) = self.launchers.remove(&key) {
@@ -832,6 +863,36 @@ impl WeaponsFx {
                     fx.stop(voice);
                     fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
                 }
+            }
+        }
+    }
+
+    /// `EquipDestroying` of a launcher, once (PT182): the live player's line
+    /// (`FCliGunFx::notify`: an automatic turret, a launcher of seeking
+    /// munitions or a gun; `FCliMineDropperFx`, `FCliCmDropperFx`), a gun's
+    /// turret voice stopped and its sound let go, and the muzzle flash
+    /// killed (`DropOnDestroying`). Its animation moves nothing (D1409).
+    pub fn destroyed_events(&mut self, cx: &mut crate::equip_fx::EquipFxCx<'_>) {
+        for (&(h, id), state) in &mut self.launchers {
+            if state.destroyed || !launcher_info(cx.world, h, id).is_some_and(|i| i.destroyed) {
+                continue;
+            }
+            state.destroyed = true;
+            if crate::equip_fx::host_is_live_player(cx, h)
+                && let Some(line) = destroyed_line(cx.world, h, id)
+            {
+                cx.voices.push((neuron_core::id::create_id(line), false));
+            }
+            if let Some(voice) = state.turret_voice {
+                cx.fx.stop(voice);
+                cx.fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
+                if let Some(sound) = state.turret_sound {
+                    cx.fx.release_arch(sound);
+                }
+            }
+            if let Some(muzzle) = state.muzzle.take() {
+                let host = host(cx.objects, cx.world);
+                crate::effect_spawn::end_muzzle_flash(cx.effects, muzzle, cx.options, &host, cx.fx);
             }
         }
     }
@@ -875,8 +936,9 @@ impl WeaponsFx {
             .filter(|&&(h, id)| {
                 let offline = cx.world.get(h).and_then(|o| o.equipped.as_deref());
                 let offline = offline.is_some_and(|eq| eq.weapons_offline);
-                !crate::equip_fx::item(cx.world, h, id)
-                    .is_some_and(|e| e.is_connected() && e.is_disabled(offline))
+                !crate::equip_fx::item(cx.world, h, id).is_some_and(|e| {
+                    e.is_connected() && !e.is_destroyed() && e.is_disabled(offline)
+                })
             })
             .copied()
             .collect();
@@ -965,7 +1027,7 @@ impl WeaponsFx {
     /// `CliLauncherPlayMuzzleFx`'s particle flash: the launcher's companion
     /// `flash_particle_name` at barrel 0, replacing the previous one. From
     /// the cockpit camera the player's own launcher makes a light instead
-    /// (D1406), which is not here.
+    /// ([`Self::muzzle_light`]).
     fn play_muzzle(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId) {
         let Some(info) = launcher_info(cx.world, h, id) else {
             return;
@@ -1191,6 +1253,22 @@ impl WeaponsFx {
                 });
             }
             self.bolts.push(bolt);
+        }
+    }
+
+    /// The bolt `shot` struck something (`FClientBeamGameobj::Slot194`'s
+    /// `BeamEffectSetHitFlags`): its beam then ends with it in the frame's
+    /// [`Self::sweep`]. The beam of a bolt that struck nothing fades over
+    /// 0.3 s where it was.
+    pub fn mark_hit(&self, shot: ObjHandle, on_player: bool, effects: &mut SpaceEffects) {
+        let beam = self
+            .bolts
+            .iter()
+            .find(|b| b.handle == shot)
+            .and_then(|b| b.beam.beam_alloc)
+            .and_then(|id| effects.beams.get_mut(id));
+        if let Some(beam) = beam {
+            beam.set_hit_flags(true, on_player);
         }
     }
 

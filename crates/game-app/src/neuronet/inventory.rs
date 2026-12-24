@@ -12,19 +12,8 @@
 //! shows the inventory ([`open_window`]; the dealer's re-open through the
 //! bar is D1135's, [`panel_opened`] standing in for it).
 //!
-//! The port so far is the windows' trees as they open with the player
-//! docked: the constructors, `Create`, both `Slot45`s, `BindControls`,
-//! `SetMode`, `Update` (the dealer's list from the base's market,
-//! [`super::market`]), `RefreshItemList` and `UpdateRowVisibility`,
-//! `FillItemRow` for the market's rows, the open (property 0x48, slot 23's
-//! 0xEF01) and the draw's state. Left for later (D1148): the player's ship
-//! in the inventory (its hardpoint and loadout rows, the 3D view's ship and
-//! the hold), the selection and everything it drives (the info card, the
-//! buy, sell and quantity controls, the error lines), the clicks beyond
-//! the close button, the filters, the scroll and the rows' hover (which
-//! are ported), drag and drop, the ship dealer's trade mode 2, the
-//! own inventory window, the jettison panel out of a base, the draw's bar
-//! quads, and the dealer's rank and player-stats requests.
+//! The register's row D1148 tells how the port came to its present state and
+//! what it does another way.
 
 use std::rc::Rc;
 
@@ -39,9 +28,13 @@ use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::wire::{WireWidget, join_column};
 use neuron_client::ui::factory::Factory;
+use neuron_client::ui::immediate::{capability, primitive, render_state};
 use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
-use neuron_core::math::{Matrix, Vector};
+use neuron_client::ui::services::{HoverKey, ToolTipHover};
+use neuron_client::ui::tree::{
+    ACTIVE, DrawHost, MeshPass, NodeId, Payload, Property, Ui, VISIBLE, Widget,
+};
+use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::num::trunc_to_i32;
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
@@ -81,6 +74,10 @@ const STATS_HEADER_IDS: u32 = 0x6e1;
 const SELECT_SOUND: &[u8] = b"ui_select_item";
 const ITEM_SOUND: &[u8] = b"ui_item_select";
 const FILTER_SOUND: &[u8] = b"ui_filter_select";
+/// The UI sound slot of an item put into the cargo bay.
+const BAY_SOUND: u32 = 0x10;
+/// `Archetype::AClassEngine`.
+const ENGINE_CLASS: u32 = 0xc;
 const PLACEHOLDER_MESH: &[u8] = b"equipment\\models\\weapons\\li_rad_launcher.cmp";
 const GREEN_SQUARE: &[u8] = b"Interface\\NeuroNet\\Inventory\\INV_green_square.3db";
 const CLOSE_MESH: &[u8] = b"Interface\\NeuroNet\\Inventory\\x.3db";
@@ -238,7 +235,8 @@ pub struct ShipPurchase {
 impl Eq for ShipPurchase {}
 
 /// A window's row as the server's record: the hardpoint's name with its
-/// terminator, empty in the cargo bay.
+/// terminator, empty in the cargo bay. The request's records carry no
+/// mission flag (`RpcEquipHandleFromList` leaves `Field_0x0f` 0).
 #[must_use]
 pub fn loadout_record(row: &LoadoutRow) -> game_sim::protocol::records::EquipRecord {
     game_sim::protocol::records::EquipRecord {
@@ -423,7 +421,7 @@ pub struct InventoryInput {
     pub market: Option<Rc<MarketView>>,
     /// `GetPlayerCredits`.
     pub credits: i32,
-    /// `GetPlayerShipArchetypeId`; the windows with a ship are D1148's.
+    /// `GetPlayerShipArchetypeId`.
     pub ship_arch_id: u32,
     /// `G_NnInventoryLastMode`: the player's own inventory's last filter,
     /// 0 until that window opens.
@@ -449,8 +447,7 @@ pub struct InventoryInput {
     /// (`Archetype::Ship +0x140`, `+0x144`), `None` without one.
     pub packed_limits: Option<(i32, i32)>,
     /// Of each archetype the player's list carries, the count of its
-    /// `find_matching_cargo(arch, 0, 1.0f)` item (the list's records carry
-    /// no mission flag: none is a mission item).
+    /// `find_matching_cargo(arch, 0, 1.0f)` item, never a mission's.
     pub carried: std::collections::BTreeMap<u32, i32>,
     /// The player's list (`GetPlayerEquipDescListbaseline`), in its order,
     /// with what the rows read of each item.
@@ -484,7 +481,7 @@ pub struct LoadoutRow {
     pub count: i32,
     pub health: f32,
     pub equipped: bool,
-    /// `bMission`; the client's records carry none.
+    /// `bMission`: a mission gave the item.
     pub mission: bool,
     /// `NnListHasLauncherFor(list, arch)`: a launcher of the list fires it.
     pub has_launcher: bool,
@@ -493,14 +490,28 @@ pub struct LoadoutRow {
     pub ammo: Option<u32>,
     /// `Hardpoint`, `None` for an item in the cargo bay (`is_internal`).
     pub hardpoint: Option<Vec<u8>>,
+    /// `Owner`: the ship model that loaded the item (`LoadShip`), which it
+    /// keeps when it goes over to the other window's.
+    pub owner: RowOwner,
+}
+
+/// Whose ship model loaded an item (`EquipDesc::Owner`, the model's
+/// address in the reference): the inventory's or the dealer's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowOwner {
+    /// None yet: the player's list as the server gives it.
+    #[default]
+    None,
+    Inventory,
+    Dealer,
 }
 
 /// `FEquipVisualSet::AttachAll`'s hardpoints: those of the list's external
 /// items whose good has an attachment model (`Attach` loads it; the
 /// model's load is taken to succeed, D1143).
 /// `EquipDescList::find_matching_cargo(arch, 0, 1.0f)` over a window's
-/// list: a combinable good's first item; otherwise the unmounted item
-/// whose health is closest to 1 (the first of equal ones; the difference
+/// list, a mission's items left out: a combinable good's first item;
+/// otherwise the unmounted item whose health is closest to 1 (the first of equal ones; the difference
 /// is compared unrounded with the best so far, which starts at 2 and is
 /// stored as a float).
 fn find_matching_cargo(rows: &[LoadoutRow], arch: u32) -> Option<&LoadoutRow> {
@@ -510,12 +521,14 @@ fn find_matching_cargo(rows: &[LoadoutRow], arch: u32) -> Option<&LoadoutRow> {
         .and_then(|r| r.view.arch_good.as_ref())
         .is_some_and(|g| g.combinable);
     if combinable {
-        return rows.iter().find(|r| r.view.arch_id == arch && r.count >= 0);
+        return rows
+            .iter()
+            .find(|r| r.view.arch_id == arch && !r.mission && r.count >= 0);
     }
     let mut best = None;
     let mut best_diff = 2.0f32;
     for r in rows {
-        if r.view.arch_id != arch || r.equipped {
+        if r.view.arch_id != arch || r.mission || r.equipped {
             continue;
         }
         let diff = 1.0 - f64::from(r.health);
@@ -541,16 +554,103 @@ fn carried_count(rows: &[LoadoutRow], arch: u32) -> i32 {
 fn cargo_occupied(rows: &[LoadoutRow]) -> f32 {
     let mut total = 0.0f32;
     for r in rows {
-        if r.hardpoint.is_some() || r.view.arch_id == 0 {
-            continue;
-        }
-        let volume = r.view.equipment.as_ref().map_or(0.0, |e| e.volume);
         #[allow(clippy::cast_possible_truncation)]
         {
-            total = (f64::from(r.count) * f64::from(volume) + f64::from(total)) as f32;
+            total = (cargo_occupied_by(r) + f64::from(total)) as f32;
         }
     }
     total
+}
+
+/// `EquipDesc::get_cargo_space_occupied`: the count times the volume of an
+/// item in the cargo bay, 0 for a mounted one.
+fn cargo_occupied_by(row: &LoadoutRow) -> f64 {
+    if row.hardpoint.is_some() || row.view.arch_id == 0 {
+        return 0.0;
+    }
+    let volume = row.view.equipment.as_ref().map_or(0.0, |e| e.volume);
+    f64::from(row.count) * f64::from(volume)
+}
+
+/// The hold bar's lengths in the full bar's frame (`NN_Inventory::Draw`,
+/// `nn_inventory.cpp:2282`): the end of the used part, and with an item
+/// under the mouse or a dealer's offer the end of what stays of it (or of
+/// it without the offer), which is where the selected bar begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct HoldBar {
+    split: Option<f32>,
+    used: f32,
+}
+
+/// The bar of a hold with `capacity` and `used`; `item` is the hold the
+/// item under the mouse or chosen takes of it, `offer` what the dealer's
+/// good would take. A hold without a capacity counts as full.
+#[allow(clippy::cast_possible_truncation)]
+fn hold_bar(half_x: f32, capacity: f32, used: f32, item: i32, offer: i32) -> HoldBar {
+    let (mut fill, mut offered, mut free) = (0.0f32, 0.0f32, 0.0f64);
+    if capacity > 0.0 {
+        let inverse = f64::from(1.0 / capacity);
+        free = (f64::from(capacity) - f64::from(used)) * inverse;
+        fill = (f64::from(item) * inverse) as f32;
+        offered = (f64::from(offer) * inverse) as f32;
+    }
+    let width = f64::from(half_x + half_x);
+    let right = (f64::from(half_x) - width * free) as f32;
+    if item > 0 {
+        // At least 0.025 of the bar.
+        let fill = fill.max(0.025);
+        HoldBar {
+            split: Some((f64::from(right) - width * f64::from(fill)) as f32),
+            used: right,
+        }
+    } else if offer > 0 {
+        HoldBar {
+            split: Some(right),
+            used: (width * f64::from(offered) + f64::from(right)) as f32,
+        }
+    } else {
+        HoldBar {
+            split: None,
+            used: right,
+        }
+    }
+}
+
+/// `NnInventoryDrawBarQuad` with the render states around it: black at
+/// alpha 0x0a from the left end to `x` in the frame of `bar`, at z 0.001,
+/// the depth test always passing and the depth written; the depth function
+/// is less-equal after it.
+fn bar_mask(ui: &Ui, host: &mut dyn DrawHost, bar: NodeId, x: f32, half: Vector) {
+    let (Some(node), Some(control)) = (ui.node(bar), ui.win_control(bar)) else {
+        return;
+    };
+    let (o, p) = (control.offset, node.position);
+    let at = v(o.x + p.x, o.y + p.y, o.z + p.z);
+    let Some(imm) = host.immediate() else {
+        return;
+    };
+    imm.set_render_state(render_state::ZENABLE, 1);
+    imm.set_render_state(render_state::ZFUNC, 8);
+    imm.set_render_state(render_state::ZWRITEENABLE, 1);
+    imm.bind_modelview(&Transform::new(node.orientation, at));
+    imm.disable(capability::TEXTURE_2D);
+    imm.enable(capability::BLEND);
+    imm.set_blend_func(2, 4);
+    imm.color4ubv([0, 0, 0, 0x0a]);
+    imm.begin(primitive::QUADS);
+    imm.vertex(x, half.y, 0.001);
+    imm.vertex(x, -half.y, 0.001);
+    imm.vertex(-half.x, -half.y, 0.001);
+    imm.vertex(-half.x, half.y, 0.001);
+    imm.end();
+    imm.set_render_state(render_state::ZFUNC, 4);
+}
+
+/// `RenderInstance(camera, instance, 1.0, 0)` of a bar's mesh.
+fn submit_bar(ui: &Ui, host: &mut dyn DrawHost, bar: NodeId) {
+    if let Some(mesh) = ui.win_control(bar).and_then(|c| c.mesh.as_deref()) {
+        host.submit_mesh(mesh, MeshPass::Render { flags: 0 });
+    }
 }
 
 /// `NnListHasLauncherFor(list, ammo)`: a gun, mine dropper or
@@ -563,13 +663,14 @@ fn has_launcher_for(rows: &[LoadoutRow], ammo: u32) -> bool {
 /// rows: a combinable good folds into the first row of its archetype
 /// (the counts added and the healths joined as the list does), anything
 /// else is appended. A combinable row whose first match differs in its
-/// mission flag or hardpoint, where the reference never returns, is
+/// mission flag, owner or hardpoint, where the reference never returns, is
 /// appended.
 fn add_equipment_row(rows: &mut Vec<LoadoutRow>, row: LoadoutRow) {
     let combinable = row.view.arch_good.as_ref().is_some_and(|g| g.combinable);
     if combinable
         && let Some(found) = rows.iter_mut().find(|r| r.view.arch_id == row.view.arch_id)
         && found.mission == row.mission
+        && found.owner == row.owner
         && found.hardpoint.as_deref().map(<[u8]>::to_ascii_lowercase)
             == row.hardpoint.as_deref().map(<[u8]>::to_ascii_lowercase)
     {
@@ -799,6 +900,8 @@ pub struct NnInventory {
     /// `+0x970` / `+0x96c`: the own window's trade-route button and label.
     pub trade_route_button: Option<NodeId>,
     pub trade_route_text: Option<NodeId>,
+    /// Slot 46: the window never offers a trade route (`NN_Scanner`'s).
+    pub no_trade_route: bool,
     pub filter_weapons: Option<NodeId>,
     pub filter_cargo_bay: Option<NodeId>,
     pub filter_equipment: Option<NodeId>,
@@ -813,6 +916,13 @@ pub struct NnInventory {
     pub jettison_button: Option<NodeId>,
     /// `FInventoryShipModel::ShipView` (`ShipView_Control`).
     pub ship_view: Option<NodeId>,
+    /// Its `InfoText` (`ShipView_Info`, "View Ship Infocard").
+    pub ship_info_button: Option<NodeId>,
+    /// `+0x948`: the item the equip toggle moved, whose row the next list
+    /// refresh keeps selected and in view.
+    pub focus_item: Option<u16>,
+    /// That row, as the last fill of the list counted it (`FocusCounter`).
+    focus_row: Option<i32>,
     /// `+0x394`: the hardpoint the partner dealer's selected good would go
     /// on (`FindHardpointForGood(good, 0)`), `None` for the empty string.
     pub hint_hardpoint: Option<Vec<u8>>,
@@ -897,19 +1007,26 @@ pub struct PackageHull {
 }
 
 /// `NnLoadoutResaleValue(list, owner, saved)` docked at a base with a
-/// market: for each item with a good, a non-commodity, non-combinable good
-/// held in `saved` at the used-goods rate (`ftol(price * 0.3 + 0.499999)`)
-/// times its count and health, anything else at its truncated price times
-/// its count. Every item counts as the list's own (the owner test: items
-/// do not change windows before the purchase).
-pub fn loadout_resale_value(rows: &[LoadoutRow], saved: &[u16], market: &MarketView) -> i32 {
+/// market: for each item with a good (of `owner` only, when one is given),
+/// a non-commodity, non-combinable good held in `saved` (without a list,
+/// any) at the used-goods rate (`ftol(price * 0.3 + 0.499999)`) times its
+/// count and health, anything else at its truncated price times its count.
+pub fn loadout_resale_value(
+    rows: &[LoadoutRow],
+    owner: Option<RowOwner>,
+    saved: Option<&[u16]>,
+    market: &MarketView,
+) -> i32 {
     let mut total: i32 = 0;
     for row in rows {
         let Some(good) = row.view.arch_good.as_ref() else {
             continue;
         };
+        if owner.is_some_and(|o| o != row.owner) {
+            continue;
+        }
         let price = client_market::price(&market.market, good.id);
-        let held = saved.contains(&row.id);
+        let held = saved.is_none_or(|s| s.contains(&row.id));
         if row.view.filter_mode != 4 && !good.combinable && held {
             let unit =
                 trunc_to_i32(f64::from(price) * 0.300_000_011_920_928_96 + 0.499_998_986_721_038_8);
@@ -1196,8 +1313,7 @@ impl NnInventory {
     // ---- Slot45: the controls ------------------------------------------
 
     /// `NN_Inventory::Slot45`: the controls of the inventory next to a
-    /// dealer (the own window's and the out-of-base jettison panel are
-    /// D1148's).
+    /// dealer, of the own window and of its jettison panel out of a base.
     #[allow(clippy::too_many_lines)]
     fn create_inventory_controls(&mut self, ui: &mut Ui, id: NodeId) {
         let mut show_filters = true;
@@ -2356,8 +2472,7 @@ impl NnInventory {
     // ---- BindControls -----------------------------------------------------
 
     /// `NN_Inventory::BindControls`: the controls, found by name; the rows'
-    /// priorities and properties; the filter; the ship (none: D1148) and
-    /// the list.
+    /// priorities and properties; the filter; the ship and the list.
     pub(crate) fn bind_controls(&mut self, ui: &mut Ui, id: NodeId) {
         self.need_bind = false;
         self.slot45(ui, id);
@@ -2400,6 +2515,7 @@ impl NnInventory {
         self.filter_commodity = find(ui, b"Filter_Commodity");
         self.filter_ammo = find(ui, b"Filter_Ammo");
         self.ship_view = find(ui, b"ShipView_Control");
+        self.ship_info_button = find(ui, b"ShipView_Info");
         let last_mode = self.input.last_mode;
         self.set_mode(ui, id, last_mode, true);
         self.jettison_button = find(ui, b"JettisonButton");
@@ -2425,16 +2541,34 @@ impl NnInventory {
     /// docked and without a dealer or next to an equipment dealer, the
     /// player's list is sent. Another item, next to an equipment dealer,
     /// is equipped alone of its class (or unequipped) through the server.
-    /// The changes that stay in the window's own copy of the list (another
-    /// dealer, or another item without the equipment dealer) are not made
-    /// (D1148).
+    /// The window's own copy of the list changes at once; it is all that
+    /// changes next to another dealer (the ship dealer's package), and for
+    /// another item without the equipment dealer.
     fn toggle_equip(&mut self, ui: &mut Ui, item: &LoadoutRow, state: i32) {
         let filter = item.view.filter_mode;
         let dealer_trade = self.dealer_trade_mode(ui);
         let through_server = dealer_trade == Some(3);
         let mut change = EquipChange::default();
+        let Some(at) = self.ship_loadout.iter().position(|r| {
+            r.id == item.id
+                && r.view.arch_id == item.view.arch_id
+                && r.hardpoint == item.hardpoint
+                && r.equipped == item.equipped
+        }) else {
+            return;
+        };
         if filter != 0 && filter != 2 {
             if !through_server {
+                let class = |r: &LoadoutRow| r.view.equipment.as_ref().map(|e| e.class_type);
+                let own = class(item);
+                if state == 0 && own.is_some() {
+                    for other in &mut self.ship_loadout {
+                        if class(other) == own {
+                            other.equipped = false;
+                        }
+                    }
+                }
+                self.ship_loadout[at].equipped = state == 0;
                 return;
             }
             let modify = |row: &LoadoutRow, equipped: bool| ItemChange {
@@ -2463,6 +2597,8 @@ impl NnInventory {
             ui.request(crate::client::ClientRequest::EquipChange(change));
             return;
         }
+        self.focus_item =
+            Some(item.id).filter(|&id| id != game_sim::data::equip_desc::SUB_OBJECT_ID_NONE);
         if state != 0 {
             let volume = item.view.equipment.as_ref().map_or(0.0, |e| e.volume);
             let count = item.count.max(1);
@@ -2471,11 +2607,7 @@ impl NnInventory {
             #[allow(clippy::cast_possible_truncation)]
             // `Ship.GetCargoCapacityAndUsed`: the ship's hold and the cargo
             // of the window's list.
-            let (capacity, used) = if self.ship_arch_id == 0 {
-                (0.0, 0.0)
-            } else {
-                (self.input.hold_size, cargo_occupied(&self.ship_loadout))
-            };
+            let (capacity, used) = self.hold(ui);
             #[allow(clippy::cast_possible_truncation)]
             let free = (f64::from(capacity) - f64::from(used)) as i64 as u32;
             if need > free {
@@ -2501,6 +2633,7 @@ impl NnInventory {
             };
             let flag = self.show_flag(ui);
             let _ = self.show_item(ui, Some(&moved), flag);
+            self.ship_loadout[at] = moved;
         } else {
             let hardpoint = self
                 .ship_view
@@ -2541,10 +2674,14 @@ impl NnInventory {
             });
             let flag = self.show_flag(ui);
             let _ = self.show_item(ui, Some(&mounted), flag);
+            self.ship_loadout[at] = mounted;
         }
-        // Next to another dealer the change stays in the window's copy.
+        // Next to another dealer the change stays in the window's copy
+        // (`RefreshView`).
         if dealer_trade.is_some() && !through_server {
             change.loadout.clear();
+            let rows = self.ship_loadout.clone();
+            self.view_load_equipment(ui, &rows);
         }
         if !self.input.docked() {
             change.loadout.clear();
@@ -2612,8 +2749,7 @@ impl NnInventory {
     /// `FInventoryShipModel::LoadShip(player's list)`'s view: the view
     /// emptied (`Reset`); with the player's ship, its model
     /// (`ShipViewControl::LoadShip`) and the list's items on their
-    /// hardpoints (`LoadEquipment`). The mesh, the name label and the
-    /// damage bar are D1143's and D1148's.
+    /// hardpoints (`LoadEquipment`).
     fn load_ship(&mut self, ui: &mut Ui) {
         let model = Rc::clone(&self.input.ship_model);
         let loadout = self.input.loadout.clone();
@@ -2665,7 +2801,9 @@ impl NnInventory {
     ) {
         let ship = self.ship_arch_id;
         let damage = damaged.then(|| Rc::clone(&self.input.ship_damage));
-        self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
+        // `Reset` and `LoadShip` leave the hardpoint list, which only
+        // `BuildHardpointList` makes.
+        self.with_ship_view(ui, |view| view.reload(ShipHardpoints::default()));
         if let Some(view) = self
             .ship_view
             .and_then(|v| ui.widget_mut::<ShipViewControl>(v))
@@ -2680,7 +2818,7 @@ impl NnInventory {
         self.ship_loadout.clear();
         if model.ship_arch_id == ship {
             self.with_ship_view(ui, |view| {
-                *view = model.view();
+                view.reload(model.view());
                 view.load_equipment(attached_hardpoints(loadout));
             });
             // `ShipView->LoadShip(ship, true, flag)` and `LoadEquipment(source)`.
@@ -2706,9 +2844,20 @@ impl NnInventory {
             }
         }
         self.sort_from(ui, loadout);
+        // Every item with a good is this model's from here on (`set_owner`).
+        let owner = if self.dealer_mode {
+            RowOwner::Dealer
+        } else {
+            RowOwner::Inventory
+        };
+        for row in &mut self.ship_loadout {
+            if row.view.arch_good.is_some() {
+                row.owner = owner;
+            }
+        }
     }
 
-    /// `FInventoryShipModel::MountItem(desc, hardpoint, count, false)` on
+    /// `FInventoryShipModel::MountItem(desc, hardpoint, count, sound)` on
     /// this window's list: `count` (0: the row's) of `row` onto the
     /// hardpoint (`None`: the cargo bay) of a hull with `hold` of space.
     /// Into the cargo bay it needs the room (the volume of at least one
@@ -2717,6 +2866,8 @@ impl NnInventory {
     /// have it, and it goes mounted. The row is added as
     /// `add_equipment_item` adds it (a combinable good onto its first line
     /// of the same archetype), and the view shows the list's items again.
+    /// With `sound`, the click's: a refusal is the "insufficient_cargo_space"
+    /// voice, a success the bay's sound (0x10) or the item's mount sound.
     fn mount_item(
         &mut self,
         ui: &mut Ui,
@@ -2724,6 +2875,7 @@ impl NnInventory {
         hardpoint: Option<&[u8]>,
         count: i32,
         hold: f32,
+        sound: bool,
     ) -> bool {
         if self.ship_view.is_none() {
             return false;
@@ -2739,12 +2891,20 @@ impl NnInventory {
         };
         let free = trunc_to_i32(f64::from(capacity) - used).cast_unsigned();
         let no_room = need > free;
+        let refuse = |ui: &mut Ui| {
+            if sound {
+                ui.request(crate::client::ClientRequest::NnVoice(
+                    neuron_core::id::create_id(b"insufficient_cargo_space"),
+                ));
+            }
+            false
+        };
         let mut added = row.clone();
         added.count = mount;
         match hardpoint {
             None => {
                 if no_room {
-                    return false;
+                    return refuse(ui);
                 }
                 added.hardpoint = None;
                 added.equipped = false;
@@ -2760,10 +2920,24 @@ impl NnInventory {
                             .any(|(n, _)| n.eq_ignore_ascii_case(name))
                     });
                 if !has {
-                    return false;
+                    return refuse(ui);
                 }
                 added.hardpoint = Some(name.to_vec());
                 added.equipped = true;
+            }
+        }
+        if sound {
+            let slot = if added.hardpoint.is_none() {
+                Some(BAY_SOUND)
+            } else {
+                added
+                    .view
+                    .equipment
+                    .as_ref()
+                    .and_then(|e| mount_sound_slot(e.class_type))
+            };
+            if let Some(slot) = slot {
+                ui.services.play_or_rewind_ui_sound_slot(slot);
             }
         }
         add_equipment_row(&mut self.ship_loadout, added);
@@ -2779,6 +2953,15 @@ impl NnInventory {
         let Some(index) = self.ship_loadout.iter().position(|r| r.id == id) else {
             return false;
         };
+        self.remove_item_at(ui, index, count)
+    }
+
+    /// `RemoveItem` of the row at `index`: a package's items have no ids of
+    /// their own yet, and the reference finds the item by its address.
+    fn remove_item_at(&mut self, ui: &mut Ui, index: usize, count: i32) -> bool {
+        if index >= self.ship_loadout.len() {
+            return false;
+        }
         let take = if count == 0 {
             self.ship_loadout[index].count
         } else {
@@ -2897,7 +3080,7 @@ impl NnInventory {
                 mount = limit;
             }
             let mut moved = 0;
-            if self.mount_item(ui, &row, hardpoint.as_deref(), mount, hull.hold_size) {
+            if self.mount_item(ui, &row, hardpoint.as_deref(), mount, hull.hold_size, false) {
                 moved = mount;
             } else if row.count > 1 && row.view.arch_id != 0 {
                 let volume = row.view.equipment.as_ref().map_or(0.0, |e| e.volume);
@@ -2907,7 +3090,14 @@ impl NnInventory {
                         as f32;
                     let fit = trunc_to_i32(f64::from(free) / f64::from(volume)).min(mount);
                     if fit > 0
-                        && self.mount_item(ui, &row, hardpoint.as_deref(), fit, hull.hold_size)
+                        && self.mount_item(
+                            ui,
+                            &row,
+                            hardpoint.as_deref(),
+                            fit,
+                            hull.hold_size,
+                            false,
+                        )
                     {
                         moved = fit;
                     }
@@ -2924,6 +3114,69 @@ impl NnInventory {
         ui.lend(id, self, |ui| {
             let _ = with_window(ui, Some(dealer), |d, ui, did| d.clear_selection(ui, did));
         });
+    }
+
+    /// `NnInventory::TakeDealerSelection` (`nn_inventory.cpp:1406`): the
+    /// chosen quantity of the ship dealer's selected item, first taken off
+    /// its hardpoint, onto this window's ship: the first free hardpoint
+    /// that takes it, else the cargo bay. The dealer loses what went over.
+    fn take_dealer_selection(&mut self, ui: &mut Ui, id: NodeId) {
+        let Some(dealer) = self.dealer else { return };
+        let mut chosen = None;
+        ui.lend(id, self, |ui| {
+            chosen = with_window(ui, Some(dealer), |d, ui, _| {
+                let index = d.selected_loadout_index(ui)?;
+                if d.field_988 == 0 {
+                    return None;
+                }
+                let row = &mut d.ship_loadout[index];
+                row.hardpoint = None;
+                row.equipped = false;
+                Some((index, row.clone(), d.field_988))
+            })
+            .flatten();
+        });
+        let Some((index, row, count)) = chosen else {
+            return;
+        };
+        let hardpoint: Option<Vec<u8>> = self
+            .ship_view
+            .and_then(|v| ui.widget::<ShipViewControl>(v))
+            .and_then(|v| v.hardpoints.find_for_good(&row.view.mount, false))
+            .map(<[u8]>::to_vec);
+        let (hold, _) = self.hold(ui);
+        if self.mount_item(ui, &row, hardpoint.as_deref(), count, hold, true) {
+            ui.lend(id, self, |ui| {
+                let _ = with_window(ui, Some(dealer), |d, ui, _| {
+                    d.remove_item_at(ui, index, count)
+                });
+            });
+        }
+    }
+
+    /// The other way (`NnDealer::SetProperty`, `nn_dealer.cpp:1147`): the
+    /// chosen quantity of this window's selected item, no longer mounted,
+    /// back into the ship dealer's list (`AddItem`, sound 0x10), and this
+    /// window's selection cleared.
+    fn give_selection_to_dealer(&mut self, ui: &mut Ui, id: NodeId) {
+        let (Some(dealer), Some(index)) = (self.dealer, self.selected_loadout_index(ui)) else {
+            return;
+        };
+        let count = ui.widget::<NnInventory>(dealer).map_or(0, |d| d.field_988);
+        if count == 0 {
+            return;
+        }
+        self.ship_loadout[index].equipped = false;
+        let mut row = self.ship_loadout[index].clone();
+        row.count = count;
+        ui.lend(id, self, |ui| {
+            let _ = with_window(ui, Some(dealer), |d, ui, _| {
+                add_equipment_row(&mut d.ship_loadout, row);
+                ui.services.play_or_rewind_ui_sound_slot(BAY_SOUND);
+            });
+        });
+        self.remove_item_at(ui, index, count);
+        self.clear_selection(ui, id);
     }
 
     /// `NnDealer::ShowShipPackage(good)`: only the ship dealer (trade mode
@@ -3122,46 +3375,48 @@ impl NnInventory {
     /// filter first (an empty hardpoint's row has none), then the items of
     /// the filter, an equipped weapon or equipment not among them.
     fn selected_loadout_item(&self, ui: &Ui) -> Option<LoadoutRow> {
+        self.selected_loadout_index(ui)
+            .map(|index| self.ship_loadout[index].clone())
+    }
+
+    /// The place of [`Self::selected_loadout_item`] in the window's list.
+    fn selected_loadout_index(&self, ui: &Ui) -> Option<usize> {
         // A ship dealer's rows are its package's loadout, every filter.
         let all_modes = self.dealer_mode && self.trade_mode == 2;
         if (self.dealer_mode && !all_modes) || self.selected_index == -1 || self.ship_arch_id == 0 {
             return None;
         }
-        let rows = self.ship_loadout.clone();
+        let rows = &self.ship_loadout;
         let mut index = usize::try_from(self.selected_index).ok()?;
-        if all_modes {
-            return rows
-                .into_iter()
-                .filter(|r| r.view.filter_mode != 5)
-                .filter(|r| !(r.equipped && (self.mode == 0 || self.mode == 2)))
-                .nth(index);
-        }
-        // The hardpoint rows of the mode first: an empty one selects none.
-        let list = self
-            .ship_view
-            .and_then(|v| ui.widget::<ShipViewControl>(v))
-            .map(|v| v.hardpoints.list().to_vec())
-            .unwrap_or_default();
-        for entry in list
-            .iter()
-            .filter(|e| (if e.group == 1 { 2 } else { 0 }) == self.mode)
-        {
-            if index == 0 {
-                return rows
-                    .iter()
-                    .find(|r| {
+        if !all_modes {
+            // The hardpoint rows of the mode first: an empty one selects none.
+            let list = self
+                .ship_view
+                .and_then(|v| ui.widget::<ShipViewControl>(v))
+                .map(|v| v.hardpoints.list())
+                .unwrap_or_default();
+            for entry in list
+                .iter()
+                .filter(|e| (if e.group == 1 { 2 } else { 0 }) == self.mode)
+            {
+                if index == 0 {
+                    return rows.iter().position(|r| {
                         r.hardpoint
                             .as_deref()
                             .is_some_and(|h| h.eq_ignore_ascii_case(&entry.name))
-                    })
-                    .cloned();
+                    });
+                }
+                index -= 1;
             }
-            index -= 1;
         }
-        rows.into_iter()
-            .filter(|r| r.view.filter_mode != 5 && r.view.filter_mode == self.mode)
-            .filter(|r| !(r.equipped && (self.mode == 0 || self.mode == 2)))
+        rows.iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.view.filter_mode != 5 && (all_modes || r.view.filter_mode == self.mode)
+            })
+            .filter(|(_, r)| !(r.equipped && (self.mode == 0 || self.mode == 2)))
             .nth(index)
+            .map(|(at, _)| at)
     }
 
     /// `NN_Inventory::SelectRow(row)` of the player's inventory: the row at
@@ -3170,6 +3425,7 @@ impl NnInventory {
     /// up to it when above 1) and its selection cleared; then the item on
     /// the ship model (`ShowItem`).
     fn select_row(&mut self, ui: &mut Ui, id: NodeId, row: i32) {
+        self.show_quantity_controls(ui, false);
         if row == -1 {
             self.first_row = 0;
             prop(ui, self.inventory_scroll, Property::ScrollValue(0));
@@ -3209,8 +3465,8 @@ impl NnInventory {
     /// `ftol(health * count * (price * 0.3 + 0.499999))`; anything else
     /// `ftol(price * count)`), the sale asked of the client
     /// ([`DealerSell`]), `+0x3b8` set and `+0x4e5` cleared; then the
-    /// navigation bar's repair tab refreshed. The weapon group's hardpoint
-    /// removal of the weapons filter needs the hardpoint rows (D1148).
+    /// navigation bar's repair tab refreshed. Under the weapons filter the
+    /// item's hardpoint leaves the weapon groups first.
     fn sell_selected(&mut self, ui: &mut Ui, count: i32) {
         if count == 0 {
             return;
@@ -3218,6 +3474,14 @@ impl NnInventory {
         let Some(item) = self.selected_loadout_item(ui) else {
             return;
         };
+        if self.mode == 0
+            && let Some(hardpoint) = item.hardpoint.clone()
+        {
+            ui.request(crate::client::ClientRequest::EquipChange(EquipChange {
+                weapon_group: Some(GroupChange::Remove(hardpoint)),
+                ..EquipChange::default()
+            }));
+        }
         let good_id = item.view.arch_good.as_ref().map_or(0, |g| g.id);
         let on_market = self
             .input
@@ -3575,18 +3839,28 @@ impl NnInventory {
         }
         // The dealer's buy button: a commodity dealer's selection bought
         // (`BuyFromDealer` on the partner, its hint cleared); the quantity
-        // back to 1. Selling, the equipment dealer's and the ship dealer's
-        // trades are D1148's.
+        // back to 1. The ship dealer's transfer: its selected item over to
+        // the partner's ship, or the partner's back.
         if self.dealer_mode && self.dealer_controls.buy_sell_trade_button == Some(from) {
-            if self.trade_mode != 2 && self.selected_index != -1 {
+            if self.trade_mode == 2 {
+                let take = self.selected_index != -1;
+                if let Some(partner) = self.inventory {
+                    ui.lend(id, self, |ui| {
+                        let _ = with_window(ui, Some(partner), |w, ui, pid| {
+                            if take {
+                                w.take_dealer_selection(ui, pid);
+                            } else {
+                                w.give_selection_to_dealer(ui, pid);
+                            }
+                        });
+                    });
+                }
+            } else if self.selected_index != -1 {
                 self.buy_from_dealer(ui, id, self.field_988);
                 if let Some(p) = self.inventory.and_then(|i| ui.widget_mut::<NnInventory>(i)) {
                     p.hint_hardpoint = None;
                 }
-            } else if self.trade_mode != 2
-                && self.selected_index == -1
-                && let Some(partner) = self.inventory
-            {
+            } else if let Some(partner) = self.inventory {
                 // The partner's selected item sold.
                 let count = self.field_988;
                 ui.lend(id, self, |ui| {
@@ -3660,6 +3934,17 @@ impl NnInventory {
             self.jettison_selected(ui);
             return 1;
         }
+        // "View Ship Infocard": the list back at its top with nothing
+        // selected, and the card shows the ship.
+        if self.ship_info_button == Some(from) {
+            if self.dealer_mode {
+                self.select_dealer_row(ui, id, -1);
+            } else {
+                self.select_row(ui, id, -1);
+            }
+            self.field_4e0 = true;
+            return 0;
+        }
         let mode = [
             (self.filter_cargo_bay, 3),
             (self.filter_weapons, 0),
@@ -3693,10 +3978,16 @@ impl NnInventory {
     /// the dealer outside trade mode 1, and the ship view's mode.
     pub(crate) fn set_mode(&mut self, ui: &mut Ui, id: NodeId, mode: i32, propagate: bool) {
         self.mode = mode;
-        // The own inventory's `G_NnInventoryLastMode` store: D1148.
+        // Without a dealer, the filter the next inventory opens with
+        // (`G_NnInventoryLastMode`), which the client keeps.
+        if self.dealer.is_none() && !self.dealer_mode && self.input.last_mode != mode {
+            self.input.last_mode = mode;
+            ui.request(crate::client::ClientRequest::InventoryLastMode(mode));
+        }
         self.first_row = 0;
         self.selected_index = -1;
         self.update_filter_buttons(ui);
+        self.show_quantity_controls(ui, false);
         prop(
             ui,
             self.inventory_scroll,
@@ -3822,9 +4113,12 @@ impl NnInventory {
             self.info_card_info = Some(card);
         }
         let reset_partners = |this: &Self, ui: &mut Ui| {
-            if let Some(d) = this.dealer.and_then(|d| ui.widget_mut::<NnInventory>(d)) {
-                d.field_4e8 = 0;
-                d.field_4ec = 0;
+            let inventory = this.inventory.filter(|_| this.dealer_mode);
+            for partner in [this.dealer, inventory].into_iter().flatten() {
+                if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+                    p.field_4e8 = 0;
+                    p.field_4ec = 0;
+                }
             }
         };
         if arch == 0 {
@@ -4055,8 +4349,7 @@ impl NnInventory {
     fn clear_selection(&mut self, ui: &mut Ui, id: NodeId) {
         self.selected_index = -1;
         let _ = self.show_item(ui, None, false);
-        // `ShowQuantityControls(false)`: only the jettison panel, which a
-        // docked window does not have.
+        self.show_quantity_controls(ui, false);
         if let Some(dealer) = self.dealer {
             if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
                 d.field_4e8 = 0;
@@ -4164,7 +4457,12 @@ impl NnInventory {
     /// its equip toggle and its usable test; then a row for each launcher's
     /// projectile the list does not carry, once each.
     fn fill_loadout_rows(&mut self, ui: &mut Ui, counter: &mut i32) {
+        self.focus_row = None;
         self.card_choice = None;
+        self.field_910 = 0;
+        // The item of the row under the mouse (`Hovered`).
+        let mut hovered: Option<LoadoutRow> = None;
+        let hover_index = self.hover_index;
         // A ship dealer lists its package's loadout, every filter at once.
         let all_modes = self.dealer_mode && self.trade_mode == 2;
         if (self.dealer_mode && !all_modes) || self.ship_arch_id == 0 {
@@ -4202,6 +4500,12 @@ impl NnInventory {
                     .as_deref()
                     .is_some_and(|h| h.eq_ignore_ascii_case(&entry.name))
             });
+            if row_mode == self.mode && *counter == hover_index && hovered.is_none() {
+                hovered = item.cloned();
+            }
+            if item.is_some_and(|r| self.focus_item == Some(r.id)) {
+                self.focus_row = Some(*counter);
+            }
             let empty = StockedGood::default();
             let (view, args) = match item {
                 Some(row) => {
@@ -4287,6 +4591,9 @@ impl NnInventory {
             if (filter == 0 || filter == 2) && equipped {
                 continue;
             }
+            if self.focus_item == Some(row.id) {
+                self.focus_row = Some(*counter);
+            }
             let usable = if !equipped
                 && !self.dealer_mode
                 && good.is_some()
@@ -4298,6 +4605,9 @@ impl NnInventory {
             } else {
                 true
             };
+            if (all_modes || filter == self.mode) && *counter == hover_index && hovered.is_none() {
+                hovered = Some(row.clone());
+            }
             let selected = self.fill_item_row(
                 ui,
                 counter,
@@ -4329,6 +4639,10 @@ impl NnInventory {
             let Some(view) = self.input.ammo_views.get(&ammo).cloned() else {
                 continue;
             };
+            // The missing ammunition's row stands for its launcher.
+            if (all_modes || self.mode == 1) && *counter == hover_index && hovered.is_none() {
+                hovered = Some(row.clone());
+            }
             let selected = self.fill_item_row(
                 ui,
                 counter,
@@ -4347,12 +4661,19 @@ impl NnInventory {
             }
             listed.push(ammo);
         }
+        // The hold the hovered item takes, none for a mounted weapon or
+        // equipment and everything on a dealer.
+        if let Some(item) = hovered
+            && !(matches!(self.mode, 0 | 2) && (self.dealer_mode || item.equipped))
+        {
+            let volume = cargo_occupied_by(&item);
+            self.field_910 = trunc_to_i32(volume);
+        }
     }
 
     /// `RefreshItemList` over the ship model's loadout. Without a ship the
     /// loadout is empty (`LoadShip` keeps nothing), so the list has no row:
-    /// the credits, the rows hidden, the scroll range, the info card. The
-    /// hardpoint, loadout and ammo rows of a ship are D1148's.
+    /// the credits, the rows hidden, the scroll range, the info card.
     fn refresh_item_list(&mut self, ui: &mut Ui) {
         if let Some(cash) = self.player_cash {
             let text = format_grouped_number(ui, self.input.credits, IDS_CREDITS);
@@ -4361,7 +4682,6 @@ impl NnInventory {
         let mut counter = 0;
         self.fill_loadout_rows(ui, &mut counter);
         self.field_4e6 = false;
-        self.field_910 = 0;
         self.update_row_visibility(ui, counter);
         // The jettison button (out of a base) needs a selected item that is
         // not mounted, not a mission item and lootable, and no jettison's
@@ -4374,12 +4694,26 @@ impl NnInventory {
         }
         // The ship's damage bar comes with the jettison button.
         if counter != self.row_count {
-            self.selected_index = -1;
+            self.selected_index = self.focus_row.unwrap_or(-1);
             prop(
                 ui,
                 self.inventory_scroll,
                 Property::ScrollRange(0, counter - 1),
             );
+            // The focused row stays on the page (unsigned compares).
+            if let Some(focus) = self.focus_row {
+                if focus.cast_unsigned() > (self.first_row + 4).cast_unsigned() {
+                    self.first_row = focus - 4;
+                }
+                if self.first_row.cast_unsigned() > focus.cast_unsigned() {
+                    self.first_row = focus;
+                }
+                prop(
+                    ui,
+                    self.inventory_scroll,
+                    Property::ScrollValue(self.first_row),
+                );
+            }
             if self.first_row != 0 && (self.first_row + 5).cast_unsigned() > counter.cast_unsigned()
             {
                 self.first_row = if counter.cast_unsigned() > 5 {
@@ -4438,6 +4772,8 @@ impl NnInventory {
                 self.clear_info_card(ui);
             }
         }
+        // The focus request is spent.
+        self.focus_item = None;
     }
 
     /// `ClearInfoCard`: the dealer's card and panes scrolled back and
@@ -4529,10 +4865,20 @@ impl NnInventory {
             }
         }
         // The own window's trade-route pair: shown for a selected commodity
-        // (the selection, a mission item, `Slot46` and the quantity
-        // controls out of a base are D1148's: nothing is selected).
+        // that no mission gave, not by the scanner (slot 46) and not beside
+        // the jettison's quantity panel.
         if self.trade_route_button.is_some() && self.trade_route_text.is_some() {
-            let show = self.mode == 4 && self.selected_index != -1;
+            let quantity_shown = self.quantity_controls[0]
+                .and_then(|q| ui.node(q))
+                .is_some_and(|n| n.flags & VISIBLE != 0);
+            let mission = self
+                .selected_loadout_item(ui)
+                .is_some_and(|item| item.mission);
+            let show = self.mode == 4
+                && self.selected_index != -1
+                && !mission
+                && !self.no_trade_route
+                && !quantity_shown;
             hide(ui, self.trade_route_button, !show);
             hide(ui, self.trade_route_text, !show);
         }
@@ -4857,10 +5203,158 @@ impl NnInventory {
 
     // ---- the dealer's market list -------------------------------------------
 
+    /// `FInventoryShipModel::GetCargoCapacityAndUsed`: the hold of the
+    /// window's ship (the player's, or the ship dealer's package) and the
+    /// cargo of its list.
+    fn hold(&self, ui: &Ui) -> (f32, f32) {
+        if self.ship_arch_id == 0 {
+            return (0.0, 0.0);
+        }
+        let capacity = if self.ship_arch_id == self.input.ship_arch_id {
+            self.input.hold_size
+        } else {
+            let dealers = self
+                .dealer
+                .and_then(|d| ui.widget::<NnInventory>(d))
+                .and_then(|d| d.package.as_ref());
+            self.package
+                .as_ref()
+                .or(dealers)
+                .map_or(0.0, |p| p.hold_size)
+        };
+        (capacity, cargo_occupied(&self.ship_loadout))
+    }
+
+    /// `GetEquipment(arch)` and its good as a row of this window, of its
+    /// partner or of the market shows it; `None` for one none has.
+    fn view_of<'a>(&'a self, ui: &'a Ui, arch: u32) -> Option<&'a StockedGood> {
+        let partner = |id: Option<NodeId>| id.and_then(|d| ui.widget::<NnInventory>(d));
+        let windows = [Some(self), partner(self.dealer), partner(self.inventory)];
+        let rows = windows
+            .into_iter()
+            .flatten()
+            .flat_map(|w| w.ship_loadout.iter().map(|r| &r.view));
+        let stocked = self.input.market.iter().flat_map(|m| m.stocked.iter());
+        rows.chain(stocked).find(|v| v.arch_id == arch)
+    }
+
+    /// The volume of the equipment `arch` ([`Self::view_of`]).
+    fn volume_of(&self, ui: &Ui, arch: u32) -> Option<f32> {
+        self.view_of(ui, arch)?.equipment.as_ref().map(|e| e.volume)
+    }
+
+    /// `SetProperty(0x4f)`: a child under the mouse asks for its tool tip.
+    /// The hold's full bar shows the free and the whole hold (ids 0x49b);
+    /// the button of a row whose equip toggle is shown its text with
+    /// "(Mounted)" or "(Cargo)" (0x52a, 0x52b); any other child shows its
+    /// own.
+    fn child_tool_tip(&self, ui: &mut Ui, from: NodeId) -> bool {
+        if self.cargo_bars[1] == Some(from) {
+            let (capacity, used) = self.hold(ui);
+            let free = trunc_to_i32(f64::from(capacity) - f64::from(used));
+            let total = trunc_to_i32(f64::from(capacity));
+            let format = Self::catalog_text(ui, 0x49b, 0xff);
+            let mut text = super::ship_trader::format_number(&format, free);
+            text = super::ship_trader::format_number(&text, total);
+            text.truncate(0xfe);
+            let Some(control) = ui.win_control(from) else {
+                return false;
+            };
+            let (o, half) = (control.offset, control.half_extents);
+            let p = ui.node(from).map_or(Vector::ZERO, |n| n.position);
+            ui.feed_tooltip_hover(&ToolTipHover {
+                key: HoverKey::Ids(0x43b),
+                ids_alt: 0x43b,
+                caption: Some(text),
+                world_pos: v(o.x + p.x, o.y + p.y, o.z + p.z),
+                half_extents: half,
+                live: true,
+                ..ToolTipHover::default()
+            });
+            return true;
+        }
+        let Some(row) = self.rows.iter().find(|r| r.button == Some(from)) else {
+            return false;
+        };
+        let shown = |t: &NodeId| ui.node(*t).is_some_and(|n| n.flags & VISIBLE != 0);
+        let Some(toggle) = row.toggle.filter(shown) else {
+            return false;
+        };
+        let (ids, half) = ui
+            .win_control(from)
+            .map_or((0, Vector::ZERO), |c| (c.tooltip_ids, c.half_extents));
+        if ids == 0 {
+            return false;
+        }
+        let mut state = 0;
+        ui.property(toggle, Property::GetToggleState(&mut state));
+        let mut text = Self::catalog_text(ui, ids.cast_unsigned(), SCRATCH_CHARS);
+        let place = if state != 0 { 0x52a } else { 0x52b };
+        text.extend(Self::catalog_text(ui, place, SCRATCH_CHARS));
+        let world_pos = ui
+            .widget::<WireWidget>(from)
+            .map_or(Vector::ZERO, |w| w.wire.wire_center);
+        ui.feed_tooltip_hover(&ToolTipHover {
+            key: HoverKey::Object(from),
+            caption: Some(text),
+            world_pos,
+            half_extents: half,
+            live: true,
+            ..ToolTipHover::default()
+        });
+        true
+    }
+
+    /// The hold's bar (`Draw`, `nn_inventory.cpp:2246`), with its three
+    /// controls: the full bar's mesh is drawn with the children; a quad of
+    /// black at alpha 0x0a, 0.001 in front of it, writes the depth over
+    /// the used part, so that the empty bar's mesh, drawn after it with
+    /// the depth function less-equal, covers the free part only. With an
+    /// item under the mouse or a dealer's offer the selected bar's mesh
+    /// goes over what lies past the first quad before that.
+    fn draw_hold(&mut self, ui: &Ui, host: &mut dyn DrawHost) {
+        let [Some(empty), Some(full), Some(selected)] = self.cargo_bars else {
+            return;
+        };
+        let mut offer = 0;
+        let dealer = self.dealer.and_then(|d| ui.widget::<NnInventory>(d));
+        if self.field_910 == 0
+            && let Some(dealer) = dealer
+            && let Some(volume) = self.volume_of(ui, dealer.transfer_arch)
+        {
+            let take = trunc_to_i32(f64::from(dealer.field_988) * f64::from(volume));
+            let mounts = matches!(self.mode, 0 | 2);
+            if self.selected_index != -1 {
+                let mounted = || {
+                    self.dealer_mode || self.selected_loadout_item(ui).is_some_and(|i| i.equipped)
+                };
+                self.field_910 = if mounts && mounted() { 0 } else { take };
+            } else if self.hint_hardpoint.is_none() && !mounts {
+                offer = take;
+            }
+        }
+        let Some(half) = ui.win_control(full).map(|c| c.half_extents) else {
+            return;
+        };
+        let (capacity, used) = self.hold(ui);
+        let bar = hold_bar(half.x, capacity, used, self.field_910, offer);
+        let mut frame = full;
+        if let Some(split) = bar.split {
+            bar_mask(ui, host, full, split, half);
+            if let Some(imm) = host.immediate() {
+                imm.set_render_state(render_state::ZWRITEENABLE, 0);
+            }
+            submit_bar(ui, host, selected);
+            frame = selected;
+        }
+        bar_mask(ui, host, frame, bar.used, half);
+        submit_bar(ui, host, empty);
+    }
+
     /// `CanBuyGood`: always outside the equipment dealer; the base's
     /// feeling and rank requirements, then a hardpoint for it in the
-    /// partner's weapons and equipment filters (none without a ship:
-    /// D1148) and a launcher in its ammo filter (none in an empty loadout).
+    /// partner's weapons and equipment filters (none without a ship) and a
+    /// launcher in its ammo filter (none in an empty loadout).
     fn can_buy_good(&self, ui: &Ui, good_id: u32) -> bool {
         if self.trade_mode != 3 {
             return true;
@@ -5111,8 +5605,25 @@ impl NnInventory {
         if counter == 0 || self.selected_index.cast_unsigned() >= counter.cast_unsigned() {
             self.selected_index = -1;
         }
-        // The equipment dealer's selected good on the partner's 3D view:
-        // D1148.
+        // The equipment dealer points the partner's ship view at the good:
+        // the hardpoints it can go on light up.
+        if self.trade_mode == 3 {
+            let good = self.selected_market_good(ui);
+            let mount = market
+                .stocked
+                .iter()
+                .find(|g| good != 0 && g.good_id == good)
+                .map(|g| g.mount.clone());
+            if let Some(mount) = mount
+                && let Some(view) = self
+                    .inventory
+                    .and_then(|i| ui.widget::<NnInventory>(i))
+                    .and_then(|p| p.ship_view)
+                && let Some(view) = ui.widget_mut::<ShipViewControl>(view)
+            {
+                view.select_mount(mount, true);
+            }
+        }
     }
 
     // ---- Update ---------------------------------------------------------------
@@ -5184,10 +5695,11 @@ impl NnInventory {
         self.field_4e2 = false;
         let own = self.selected_index != -1;
         // The partner's selected item (`GetSelectedItem`).
-        let mut partner = self
+        let partner_item = self
             .inventory
             .and_then(|i| ui.widget::<NnInventory>(i))
-            .is_some_and(|i| i.selected_loadout_item(ui).is_some());
+            .and_then(|i| i.selected_loadout_item(ui));
+        let mut partner = partner_item.is_some();
         let mut any = own || partner;
         if self.field_98c {
             any = false;
@@ -5249,14 +5761,14 @@ impl NnInventory {
         let hide_transfer = !any;
         if self.field_9f4 != hide_transfer {
             self.field_9f4 = hide_transfer;
-            self.field_988 = 1;
+            // The partner's selected stack whole, 1 without one.
+            self.field_988 = partner_item.as_ref().map_or(1, |item| item.count);
             prop(ui, c.quantity_slider, Property::ScrollValue(self.field_988));
             let digits: Vec<u16> = self.field_988.to_string().encode_utf16().collect();
             prop(ui, c.quantity_edit, Property::SetText(Some(&digits)));
         }
         // With a selection: the unit price, the quantity and its limits,
-        // the reasons nothing can be bought and the total. The ship
-        // dealer's price lines: trade mode 2 (D1148).
+        // the reasons nothing can be bought and the total.
         let mut max_count = 0;
         if any {
             let price = super::repair::format_grouped_number(ui, self.transfer_price, -1);
@@ -5270,8 +5782,7 @@ impl NnInventory {
                 );
             }
             if own {
-                max_count = self.transfer_count;
-                let mut why = 0;
+                let mut why;
                 let mut rank_required = 0.0f32;
                 if self.trade_mode != 2 {
                     let good = self.selected_market_good(ui);
@@ -5314,6 +5825,8 @@ impl NnInventory {
                             }
                         }
                     }
+                } else {
+                    (max_count, why) = self.transfer_limit(ui, self.transfer_count);
                 }
                 if max_count != 0 {
                     prop(ui, c.quantity_slider, Property::ScrollRange(1, max_count));
@@ -5352,15 +5865,35 @@ impl NnInventory {
                     prop(ui, c.quantity_edit, Property::Other(0x43, 0, 0));
                     hide(ui, c.quantity_prompt, true);
                 }
-                // The ship dealer's engine line: trade mode 2 (D1148).
+                // A ship keeps its engine.
+                if self.trade_mode == 2 && self.shows_engine(ui) {
+                    self.show_error_text(ui, 0x52d, 0);
+                }
             } else {
-                // The partner's item sold, up to its stack: the partner's
-                // selection needs its ship (D1148).
+                // The partner's item sold, up to its stack; not a mission's,
+                // nor an engine.
                 prop(
                     ui,
                     c.quantity_slider,
                     Property::ScrollRange(1, self.transfer_count),
                 );
+                if matches!(self.trade_mode, 1 | 3)
+                    && partner_item.as_ref().is_some_and(|item| item.mission)
+                {
+                    self.show_error_text(ui, 0x575, 0);
+                }
+                if self.shows_engine(ui) {
+                    let ids = if self.trade_mode == 2 { 0x52d } else { 0x52c };
+                    self.show_error_text(ui, ids, 0);
+                }
+                let digits: Vec<u16> = self.transfer_count.to_string().encode_utf16().collect();
+                prop(ui, c.transfer_quantity, Property::SetText(Some(&digits)));
+                let edit = if self.transfer_count > 1 {
+                    Property::Other(0x43, 1, 8)
+                } else {
+                    Property::Other(0x43, 0, 0)
+                };
+                prop(ui, c.quantity_edit, edit);
             }
             let total = super::repair::format_grouped_number(
                 ui,
@@ -5414,13 +5947,68 @@ impl NnInventory {
         }
     }
 
-    /// `NnDealer::Update`'s ship dealer lines: the help shown with nothing
-    /// chosen on either window; the ship's price (the hull's, less what the
-    /// market pays for the package's loadout, plus what it pays for the
-    /// player's, not below 0, ids 0x3c9); and with the problem line, a cost
-    /// (that less the player's ship's trade-in) above the player's credits
-    /// hides the continue button and names the shortfall (ids 0x630), else
-    /// the button shows and the line empties.
+    /// `NnDealer::Update`'s limit on what the ship dealer hands over
+    /// (`nn_dealer.cpp:800`), from the item's `count`: what fits the
+    /// partner's hold (reason 4 for none), and of the nanobots and shield
+    /// batteries what the new ship still takes (reasons 9 and 10).
+    fn transfer_limit(&self, ui: &Ui, count: i32) -> (i32, i32) {
+        let (mut count, mut why) = (count, 0);
+        let partner = self.inventory.and_then(|i| ui.widget::<NnInventory>(i));
+        let (Some(item), Some(partner)) = (self.selected_loadout_item(ui), partner) else {
+            return (count, why);
+        };
+        let volume = item.view.equipment.as_ref().map_or(0.0, |e| e.volume);
+        if volume > 0.0 {
+            // `GetCargoCapacityAndUsed` of the partner, whose dealer this
+            // window is.
+            let capacity = if partner.ship_arch_id == partner.input.ship_arch_id {
+                partner.input.hold_size
+            } else {
+                self.package.as_ref().map_or(0.0, |p| p.hold_size)
+            };
+            let free = f64::from(capacity) - f64::from(cargo_occupied(&partner.ship_loadout));
+            count = count.min(trunc_to_i32(free / f64::from(volume)));
+            if count == 0 {
+                why = 4;
+            }
+        }
+        let arch = item.view.arch_id;
+        let nanobots = arch == neuron_core::id::create_id(b"ge_s_repair_01");
+        if nanobots || arch == neuron_core::id::create_id(b"ge_s_battery_01") {
+            // The limits of the ship the partner shows.
+            let limits = if partner.ship_arch_id == partner.input.ship_arch_id {
+                partner.input.packed_limits
+            } else {
+                self.package
+                    .as_ref()
+                    .map(|p| (p.nanobot_limit, p.battery_limit))
+            };
+            if let Some((nanobot_limit, battery_limit)) = limits {
+                let limit = if nanobots {
+                    nanobot_limit
+                } else {
+                    battery_limit
+                };
+                let room = limit.wrapping_sub(carried_count(&partner.ship_loadout, arch));
+                if count > room && limit >= 0 {
+                    count = room;
+                }
+                if count <= 0 {
+                    count = 0;
+                    why = if nanobots { 9 } else { 10 };
+                }
+            }
+        }
+        (count, why)
+    }
+
+    /// The transfer panel shows an engine (`GetEquipment(+0x390)`).
+    fn shows_engine(&self, ui: &Ui) -> bool {
+        self.view_of(ui, self.transfer_arch)
+            .and_then(|v| v.equipment.as_ref())
+            .is_some_and(|e| e.class_type == ENGINE_CLASS)
+    }
+
     /// `NnDealer::BuyShip`: the cost (the package's price less the
     /// trade-in, less what the market pays for this window's loadout, plus
     /// what it pays for the partner's, both against the partner's saved
@@ -5438,13 +6026,15 @@ impl NnInventory {
         let partner_rows = partner.ship_loadout.clone();
         let saved = partner.saved_ids.clone();
         let market = self.input.market.clone();
-        let resale = |rows: &[LoadoutRow]| {
-            market
-                .as_deref()
-                .map_or(0, |m| loadout_resale_value(rows, &saved, m))
+        // Each window's own items alone: what went over to the other one
+        // is neither sold nor bought.
+        let resale = |rows: &[LoadoutRow], owner: RowOwner| {
+            market.as_deref().map_or(0, |m| {
+                loadout_resale_value(rows, Some(owner), Some(&saved), m)
+            })
         };
-        let own = resale(&self.ship_loadout);
-        let player = resale(&partner_rows);
+        let own = resale(&self.ship_loadout, RowOwner::Dealer);
+        let player = resale(&partner_rows, RowOwner::Inventory);
         let cost = self
             .field_9f8
             .wrapping_sub(self.field_9fc)
@@ -5470,6 +6060,13 @@ impl NnInventory {
         ui.post_command(0x6b);
     }
 
+    /// `NnDealer::Update`'s ship dealer lines: the help shown with nothing
+    /// chosen on either window; the ship's price (the hull's, less what the
+    /// market pays for the package's loadout, plus what it pays for the
+    /// player's, not below 0, ids 0x3c9); and with the problem line, a cost
+    /// (that less the player's ship's trade-in) above the player's credits
+    /// hides the continue button and names the shortfall (ids 0x630), else
+    /// the button shows and the line empties.
     fn ship_dealer_lines(&mut self, ui: &mut Ui) {
         let c = self.dealer_controls;
         let partner = self.inventory.and_then(|i| ui.widget::<NnInventory>(i));
@@ -5485,13 +6082,15 @@ impl NnInventory {
             }
         }
         let market = self.input.market.clone();
-        let resale = |rows: &[LoadoutRow]| {
-            market
-                .as_deref()
-                .map_or(0, |m| loadout_resale_value(rows, &saved, m))
+        // Each window's own items alone: what went over to the other one
+        // is neither sold nor bought.
+        let resale = |rows: &[LoadoutRow], owner: RowOwner| {
+            market.as_deref().map_or(0, |m| {
+                loadout_resale_value(rows, Some(owner), Some(&saved), m)
+            })
         };
-        let own = resale(&self.ship_loadout);
-        let player = resale(&partner_rows);
+        let own = resale(&self.ship_loadout, RowOwner::Dealer);
+        let player = resale(&partner_rows, RowOwner::Inventory);
         let ship_price = self.field_9f8.wrapping_sub(own).wrapping_add(player).max(0);
         let text = format_grouped_number(ui, ship_price, 0x3c9);
         prop(ui, c.ship_price, Property::SetText(Some(&text)));
@@ -5542,8 +6141,8 @@ impl NnInventory {
         }
     }
 
-    /// Property 0x48: the window opens (the result callback, the saved
-    /// loadout and the bar's 0x66 command are D1148's and D1135's).
+    /// Property 0x48: the window opens (the result callback, which no
+    /// caller gives, is not kept).
     fn open(&mut self, ui: &mut Ui, id: NodeId) {
         let trade = self.dealer_trade_mode(ui).unwrap_or(0);
         if let Some(dealer) = self.dealer {
@@ -5655,8 +6254,8 @@ impl Widget for NnInventory {
     /// bind or without the HUD; the rows' draw layers, the two wire columns
     /// joined, `WinControl::Draw` (:2244): the frame mesh `Create` set
     /// (the own window's `CHAR_infowindow.cmp`, a dealer's
-    /// `INV_biginforcard.cmp`, :1763-1784), then the children. (The hold's
-    /// bar quads after it: D1148.)
+    /// `INV_biginforcard.cmp`, :1763-1784), then the children, then the
+    /// hold's bar ([`NnInventory::draw_hold`]).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
         if ui.services.game_option(GAME_OPT_HUD) == 0 || self.need_bind {
             return;
@@ -5695,14 +6294,15 @@ impl Widget for NnInventory {
             join_column(ui, &views);
         }
         base::draw(ui, id, &self.control, host);
+        self.draw_hold(ui, host);
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
     /// `NN_Inventory::Slot23`: 0xEF02 is `Close` (the attached dealer
     /// hidden with its trade mode reset, the window unlinked and deleted with
-    /// its subtree; the saved loadout's reload and the result callback are
-    /// D1148's); anything else is `WinControl`'s.
+    /// its subtree; its ship view, loaded once more just before in the
+    /// reference, goes with it); anything else is `WinControl`'s.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
         if msg == 0xef02 {
             let dealer_shown = |d: &NodeId| ui.node(*d).is_some_and(|n| n.flags & VISIBLE != 0);
@@ -5723,12 +6323,11 @@ impl Widget for NnInventory {
     }
     /// `NN_Inventory::SetProperty` / `NN_Dealer::SetProperty`: no message
     /// reaches `WinControl`'s. A row's hover (0x2c, 0x2d; the dealer's goes
-    /// to the inventory's), the list's scroll (0x3e) and the clicks (0x26,
-    /// 0x1a) of the close button and the filter buttons; the selection, the
-    /// trade, the quantity controls, the drag and drop and the ship dealer's
-    /// buttons are D1148's.
+    /// to the inventory's), the list's scroll (0x3e), the quantity edits
+    /// and sliders (0x45, 0x3e) and the clicks (0x26, 0x1a).
     fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
+            Property::ChildToolTip(from) => isize::from(self.child_tool_tip(ui, from)),
             Property::FromChild {
                 msg: msg @ (0x2c | 0x2d),
                 from,
@@ -6198,6 +6797,7 @@ pub fn restore_player_ship_view(ui: &mut Ui, dealer: NodeId) {
         if let Some(hull) = &package {
             p.load_ship_from(ui, &rows, &hull.model, true);
         }
+        let _ = p.with_ship_view(ui, ShipHardpoints::build_list);
         p.transfer_equipment_from_dealer(ui, pid);
         p.update(ui, pid);
     });
@@ -6450,6 +7050,49 @@ mod tests {
             ui.node(dealer).is_none_or(|n| n.flags & VISIBLE == 0),
             "the dealer hidden"
         );
+    }
+
+    /// PT208: a scroll bar's arrow held down takes the rows along, in the
+    /// dealer's window and in the player's beside it.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_dealers_rows_along() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 3, 0, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        ui.frame_time = 1.0 / 30.0;
+        for window in [dealer, inventory] {
+            let get = |ui: &Ui| {
+                ui.widget::<NnInventory>(window)
+                    .expect("a window")
+                    .first_row
+            };
+            let scroll = ui.widget::<NnInventory>(window).unwrap().inventory_scroll;
+            let scroll = scroll.expect("the scroll");
+            let mut rows = Vec::new();
+            for frame in 0..4 {
+                // More rows than the window has.
+                ui.property(scroll, Property::ScrollRange(0, 30));
+                ui.node_mut(scroll).unwrap().flags |= 3;
+                if frame == 0 {
+                    let hold = ui.widget_mut::<UiScroll>(scroll).unwrap();
+                    (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+                }
+                // The bar's own draw would close the panel here.
+                ui.draw_node(window, &mut neuron_client::ui::tree::QuadHost::default());
+                rows.push(get(&ui));
+            }
+            assert_eq!(rows, [1, 2, 3, 4]);
+            ui.widget_mut::<UiScroll>(scroll).unwrap().drag_part = -1;
+        }
     }
 
     /// `ShowInfoCard`'s item mode: an archetype with a stat table fills the
@@ -6806,6 +7449,7 @@ mod tests {
             has_launcher: false,
             ammo: None,
             hardpoint: None,
+            owner: RowOwner::None,
         }
     }
 
@@ -6939,6 +7583,9 @@ mod tests {
             "the best health, the first of equal ones"
         );
         assert_eq!(carried_count(&rows, 31), 0);
+        let mut given = rows.clone();
+        given[2].mission = true;
+        assert_eq!(carried_count(&given, 30), 9, "a mission's item left out");
         let mut combinable = rows.clone();
         for r in &mut combinable {
             if let Some(g) = r.view.arch_good.as_mut() {
@@ -7004,9 +7651,15 @@ mod tests {
         let rows = [gun.clone(), ore, loose];
         // Held: ftol(1000 * 0.3 + 0.499999) = 300, times 1 * 0.5; the
         // commodity at 50 * 4.
-        assert_eq!(loadout_resale_value(&rows, &[1], &market), 150 + 200);
+        assert_eq!(
+            loadout_resale_value(&rows, None, Some(&[1]), &market),
+            150 + 200
+        );
         // Not held: the gun at its full price.
-        assert_eq!(loadout_resale_value(&rows, &[], &market), 1000 + 200);
+        assert_eq!(
+            loadout_resale_value(&rows, None, Some(&[]), &market),
+            1000 + 200
+        );
     }
 
     /// The ship dealer's price lines: the ship's price is the hull's less
@@ -7029,8 +7682,10 @@ mod tests {
         };
         let inventory = open_dealer(&mut ui, button, 2, 0, &input).expect("NN_Inventory");
         let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        // The package's own gun.
         let mut gun = cargo(1, 30, 0, 0x11);
         gun.count = 1;
+        gun.owner = RowOwner::Inventory;
         if let Some(i) = ui.widget_mut::<NnInventory>(inventory) {
             i.ship_loadout = vec![gun];
         }
@@ -7154,6 +7809,7 @@ mod tests {
         let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
         let mut gun = cargo(1, 30, 0, 0x11);
         gun.count = 1;
+        gun.owner = RowOwner::Inventory;
         let drain = |ui: &mut Ui| {
             let mut asked = Vec::new();
             let mut posted = Vec::new();
@@ -7415,6 +8071,26 @@ mod tests {
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
         (ui, window)
+    }
+
+    /// PT294: the view's hardpoint list is made with the window
+    /// (`BuildHardpointList`), and the loads of the ship that follow (a
+    /// dealer's opening, a sale) leave it.
+    #[test]
+    fn a_ship_loaded_again_keeps_its_hardpoint_rows() {
+        let (mut ui, mut window) = armed_window(12.0);
+        let rows = |ui: &Ui, window: &NnInventory| {
+            let view = ui.widget::<ShipViewControl>(window.ship_view.unwrap());
+            view.unwrap().hardpoints.list().to_vec()
+        };
+        let made = rows(&ui, &window);
+        assert_eq!(made.len(), 2);
+        window.load_ship(&mut ui);
+        assert_eq!(rows(&ui, &window), made);
+        window.mode = 0;
+        window.selected_index = 0;
+        let item = window.selected_loadout_item(&ui);
+        assert_eq!(item.map(|i| i.id), Some(1), "the mounted gun's row");
     }
 
     fn card_requests(ui: &mut Ui) -> Vec<(u32, bool)> {
@@ -8072,5 +8748,443 @@ mod tests {
             }]
         );
         assert!(window.field_3b8 && !window.result_4e5);
+    }
+    /// A ship dealer (its view and list, on hull 9) beside the player's
+    /// window showing the new hull, with a hold of `hold` units.
+    fn ship_dealer(hold: f32) -> (Ui, NodeId, NodeId) {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let partner_view = ui.alloc(Some(Box::new(ShipViewControl::default())));
+        let dealer_view = ui.alloc(Some(Box::new(ShipViewControl::default())));
+        let mut partner = NnInventory::new_inventory();
+        partner.ship_view = Some(partner_view);
+        partner.input.ship_arch_id = 7;
+        partner.input.market = Some(Rc::new(priced(&[(1030, 500.0), (1031, 10.0)])));
+        let partner_id = ui.alloc(Some(Box::new(partner)));
+        let mut dealer = NnInventory::new_dealer();
+        dealer.trade_mode = 2;
+        dealer.inventory = Some(partner_id);
+        dealer.ship_view = Some(dealer_view);
+        dealer.input.market = Some(Rc::new(priced(&[(1030, 500.0), (1031, 10.0)])));
+        let sell = ui.alloc(None);
+        dealer.dealer_controls.buy_sell_trade_button = Some(sell);
+        let dealer_id = ui.alloc(Some(Box::new(dealer)));
+        let model = Rc::new(super::super::ship_hardpoints::ShipModel {
+            ship_arch_id: 9,
+            legal: vec![(0x0f, vec![b"HpWeapon01".to_vec()])],
+            names: vec![b"HpWeapon01".to_vec()],
+            ..Default::default()
+        });
+        for id in [partner_id, dealer_id] {
+            let _ = with_window(&mut ui, Some(id), |w, ui, _| {
+                w.ship_arch_id = 9;
+                w.load_ship_from(ui, &[], &model, false);
+            });
+        }
+        if let Some(p) = ui.widget_mut::<NnInventory>(partner_id) {
+            p.dealer = Some(dealer_id);
+        }
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer_id) {
+            d.package = Some(PackageHull {
+                model,
+                hold_size: hold,
+                nanobot_limit: 5,
+                battery_limit: 3,
+            });
+        }
+        (ui, partner_id, dealer_id)
+    }
+
+    /// The gun and the ore the ship dealer's tests move.
+    fn gun_and_ore() -> (LoadoutRow, LoadoutRow) {
+        let mut gun = cargo(1, 30, 0, 0x11);
+        gun.count = 1;
+        gun.view.mount.hp_class = 0x0f;
+        let mut ore = cargo(2, 31, 4, 0);
+        ore.count = 6;
+        for row in [&mut gun, &mut ore] {
+            row.view.equipment.as_mut().unwrap().volume = 1.0;
+        }
+        (gun, ore)
+    }
+
+    fn click_transfer(ui: &mut Ui, dealer: NodeId, selected: i32, count: i32) {
+        let _ = with_window(ui, Some(dealer), |d, ui, id| {
+            d.selected_index = selected;
+            d.field_988 = count;
+            let button = d.dealer_controls.buy_sell_trade_button.unwrap();
+            assert_eq!(d.click(ui, id, button), 1);
+            assert_eq!(d.field_988, 1, "the quantity back at 1");
+        });
+    }
+
+    fn list(ui: &Ui, window: NodeId) -> Vec<(u16, i32, Option<Vec<u8>>, RowOwner)> {
+        let rows = &ui.widget::<NnInventory>(window).unwrap().ship_loadout;
+        rows.iter()
+            .map(|r| (r.id, r.count, r.hardpoint.clone(), r.owner))
+            .collect()
+    }
+
+    /// The ship dealer's transfer button (PT196): a gun of the player's
+    /// left on the dealer goes onto the new hull's free hardpoint, a part
+    /// of a stack into its hold; with the item selected on the player's
+    /// side it comes back. An item that has no room stays, with the
+    /// "insufficient_cargo_space" voice.
+    #[test]
+    fn the_transfer_button_moves_items_between_the_ships() {
+        let (mut ui, partner, dealer) = ship_dealer(4.0);
+        let (gun, ore) = gun_and_ore();
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.ship_loadout = [gun, ore]
+                .map(|r| LoadoutRow {
+                    owner: RowOwner::Dealer,
+                    ..r
+                })
+                .to_vec();
+        }
+        let hp = Some(b"HpWeapon01".to_vec());
+        click_transfer(&mut ui, dealer, 0, 1);
+        assert_eq!(list(&ui, partner), [(1, 1, hp.clone(), RowOwner::Dealer)]);
+        click_transfer(&mut ui, dealer, 0, 4);
+        assert_eq!(
+            list(&ui, partner),
+            [
+                (1, 1, hp.clone(), RowOwner::Dealer),
+                (2, 4, None, RowOwner::Dealer)
+            ]
+        );
+        assert_eq!(list(&ui, dealer), [(2, 2, None, RowOwner::Dealer)]);
+        // The hold is full.
+        ui.drain_requests(&mut |_, _| {});
+        click_transfer(&mut ui, dealer, 0, 1);
+        assert_eq!(list(&ui, dealer).len(), 1);
+        let mut voices = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                && let crate::client::ClientRequest::NnVoice(id) = *r
+            {
+                voices.push(id);
+            }
+        });
+        assert_eq!(
+            voices,
+            [neuron_core::id::create_id(b"insufficient_cargo_space")]
+        );
+        // Back again: three of the ore, joined with what was left.
+        if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+            p.mode = 4;
+            p.selected_index = 0;
+        }
+        click_transfer(&mut ui, dealer, -1, 3);
+        assert_eq!(list(&ui, partner)[1], (2, 1, None, RowOwner::Dealer));
+        assert_eq!(list(&ui, dealer).len(), 2);
+        assert_eq!(
+            ui.widget::<NnInventory>(partner).unwrap().selected_index,
+            -1
+        );
+    }
+
+    /// The player's own equipment on the new ship costs nothing, what stays
+    /// with the dealer is paid, and a package's item given back lowers the
+    /// price (PT196).
+    #[test]
+    fn the_ships_price_leaves_out_the_players_own_equipment() {
+        let (mut ui, partner, dealer) = ship_dealer(100.0);
+        let (gun, ore) = gun_and_ore();
+        let model = {
+            let d = ui.widget::<NnInventory>(dealer).unwrap();
+            Rc::clone(&d.package.as_ref().unwrap().model)
+        };
+        // The player's gun and ore saved at the open; the package's own gun.
+        let _ = with_window(&mut ui, Some(partner), |p, ui, _| {
+            p.saved_ids = vec![1, 2];
+            let package = LoadoutRow {
+                id: 0,
+                ..gun.clone()
+            };
+            p.load_ship_from(ui, &[package], &model, false);
+        });
+        let _ = with_window(&mut ui, Some(dealer), |d, ui, _| {
+            d.load_ship_from(ui, &[gun.clone(), ore.clone()], &model, false);
+            d.field_9f8 = 10_000;
+            d.input.credits = 100_000;
+        });
+        let cost = |ui: &mut Ui| {
+            ui.drain_requests(&mut |_, _| {});
+            let saved = [partner, dealer]
+                .map(|w| ui.widget::<NnInventory>(w).unwrap().ship_loadout.clone());
+            let _ = with_window(ui, Some(dealer), |d, ui, _| d.buy_ship(ui));
+            let mut cost = None;
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::BuyShip(p) = *r
+                {
+                    cost = Some(p.cost);
+                }
+            });
+            for (w, rows) in [partner, dealer].into_iter().zip(saved) {
+                ui.widget_mut::<NnInventory>(w).unwrap().ship_loadout = rows;
+            }
+            cost.expect("the purchase")
+        };
+        // The hull and its gun (500), less the own gun at the used-goods
+        // rate (150) and six ore at 10.
+        assert_eq!(cost(&mut ui), 10_000 + 500 - 150 - 60);
+        // The ore onto the new ship: neither sold nor bought.
+        let _ = with_window(&mut ui, Some(dealer), |d, _, _| d.mode = 4);
+        let at = list(&ui, dealer).iter().position(|r| r.0 == 2).unwrap();
+        click_transfer(&mut ui, dealer, i32::try_from(at).unwrap(), 6);
+        assert_eq!(cost(&mut ui), 10_000 + 500 - 150);
+        // The package's gun given back.
+        if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+            p.mode = 0;
+            p.selected_index = 0;
+        }
+        click_transfer(&mut ui, dealer, -1, 1);
+        assert_eq!(cost(&mut ui), 10_000 - 150);
+    }
+
+    /// What the ship dealer hands over: no more than the new hold takes
+    /// (reason 4 for nothing), nor more nanobots and shield batteries than
+    /// the new ship's limits (reasons 9 and 10).
+    #[test]
+    fn the_new_ship_limits_what_it_takes() {
+        let (mut ui, partner, dealer) = ship_dealer(4.0);
+        let (_, mut ore) = gun_and_ore();
+        let limit = |ui: &mut Ui, row: &LoadoutRow| {
+            with_window(ui, Some(dealer), |d, ui, _| {
+                d.ship_loadout = vec![row.clone()];
+                d.selected_index = 0;
+                d.transfer_limit(ui, row.count)
+            })
+            .unwrap()
+        };
+        assert_eq!(limit(&mut ui, &ore), (4, 0));
+        ore.view.equipment.as_mut().unwrap().volume = 5.0;
+        assert_eq!(limit(&mut ui, &ore), (0, 4));
+        for (name, most, why) in [
+            (&b"ge_s_repair_01"[..], 5, 9),
+            (&b"ge_s_battery_01"[..], 3, 10),
+        ] {
+            let mut bots = cargo(3, neuron_core::id::create_id(name), 3, 0);
+            bots.count = 50;
+            if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+                p.ship_loadout.clear();
+            }
+            assert_eq!(limit(&mut ui, &bots), (most, 0));
+            bots.count = most;
+            if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+                p.ship_loadout = vec![bots.clone()];
+            }
+            assert_eq!(limit(&mut ui, &bots), (0, why));
+        }
+    }
+
+    /// Next to the ship dealer the toggle changes the window's own list and
+    /// nothing is sent, and the moved item's row stays selected (PT195,
+    /// PT196).
+    #[test]
+    fn the_equip_toggle_keeps_its_item_selected() {
+        let (mut ui, mut window) = armed_window(12.0);
+        let mut dealer = NnInventory::new_dealer();
+        dealer.trade_mode = 2;
+        window.dealer = Some(ui.alloc(Some(Box::new(dealer))));
+        window.input.market = Some(Rc::new(MarketView::default()));
+        window.mode = 0;
+        window.refresh_item_list(&mut ui);
+        assert_eq!(window.row_count, 3, "two hardpoints and the gun in the bay");
+        window.selected_index = 2;
+        let bay = window.selected_loadout_item(&ui).expect("the bay's gun");
+        window.toggle_equip(&mut ui, &bay, 0);
+        let [change] = &equip_changes(&mut ui)[..] else {
+            panic!("one change");
+        };
+        assert!(change.loadout.is_empty(), "nothing for the server");
+        window.refresh_item_list(&mut ui);
+        assert_eq!((window.row_count, window.selected_index), (2, 1));
+        assert_eq!(window.selected_loadout_item(&ui).map(|r| r.id), Some(2));
+        assert_eq!(window.focus_item, None, "spent");
+    }
+
+    /// Without a dealer the filter chosen last is kept for the next
+    /// inventory; a change of filter or row hides the jettison's quantity
+    /// panel (PT195).
+    #[test]
+    fn the_last_filter_is_kept_and_hides_the_quantity_panel() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        let mut window = NnInventory::new_inventory();
+        window.quantity_controls = std::array::from_fn(|_| Some(ui.alloc(None)));
+        let id = ui.alloc(None);
+        let shown = |ui: &Ui, w: &NnInventory| {
+            ui.node(w.quantity_controls[0].unwrap()).unwrap().flags & VISIBLE != 0
+        };
+        let kept = |ui: &mut Ui| {
+            let mut modes = Vec::new();
+            ui.drain_requests(&mut |_, r| {
+                if let Ok(r) = r.downcast::<crate::client::ClientRequest>()
+                    && let crate::client::ClientRequest::InventoryLastMode(mode) = *r
+                {
+                    modes.push(mode);
+                }
+            });
+            modes
+        };
+        window.show_quantity_controls(&mut ui, true);
+        window.set_mode(&mut ui, id, 4, true);
+        assert!(!shown(&ui, &window));
+        window.show_quantity_controls(&mut ui, true);
+        window.select_row(&mut ui, id, 0);
+        assert!(!shown(&ui, &window));
+        assert_eq!(kept(&mut ui), [4]);
+        window.dealer = Some(ui.alloc(Some(Box::new(NnInventory::new_dealer()))));
+        window.set_mode(&mut ui, id, 0, true);
+        assert!(kept(&mut ui).is_empty(), "a dealer's filter is not kept");
+    }
+
+    /// "View Ship Infocard": nothing selected, and the card shows the ship.
+    /// A card shown on the dealer makes its partner show its own again
+    /// (PT195).
+    #[test]
+    fn the_ships_infocard_button_shows_the_ship() {
+        let (mut ui, partner, dealer) = ship_dealer(4.0);
+        let info = ui.alloc(None);
+        let _ = with_window(&mut ui, Some(partner), |p, ui, id| {
+            p.ship_info_button = Some(info);
+            p.selected_index = 3;
+            p.field_4e8 = 30;
+            p.click(ui, id, info);
+            assert_eq!((p.selected_index, p.field_4e0), (-1, true));
+        });
+        let _ = with_window(&mut ui, Some(dealer), |d, ui, _| {
+            d.show_info_card(ui, 31, 0, InfoCardTexts::default());
+        });
+        assert_eq!(ui.widget::<NnInventory>(partner).unwrap().field_4e8, 0);
+    }
+
+    /// An engine and a mission's cargo stay with the player (PT197): the
+    /// line that says so stands in place of the price, the quantity and the
+    /// button, which a click then can't reach; an ordinary item shows them.
+    /// The ship dealer refuses the engine on both sides and lets a mission's
+    /// cargo move to the new ship.
+    #[test]
+    fn an_engine_and_a_missions_cargo_are_not_sold() {
+        let (mut ui, partner, dealer) = ship_dealer(100.0);
+        let (_, ore) = gun_and_ore();
+        let mut engine = ore.clone();
+        engine.view.arch_id = 40;
+        engine.view.equipment.as_mut().unwrap().class_type = ENGINE_CLASS;
+        let mission = LoadoutRow {
+            mission: true,
+            ..ore.clone()
+        };
+        let [error, price, edit] = [(); 3].map(|()| ui.alloc(None));
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.dealer_controls.error_help = Some(error);
+            d.dealer_controls.transfer_price_text = Some(price);
+            d.dealer_controls.quantity_edit = Some(edit);
+        }
+        for w in [partner, dealer] {
+            ui.node_mut(w).unwrap().flags |= ACTIVE | VISIBLE;
+        }
+        let button = {
+            let d = ui.widget::<NnInventory>(dealer).unwrap();
+            d.dealer_controls.buy_sell_trade_button.unwrap()
+        };
+        let mut offered = |trade: i32, own: bool, item: &LoadoutRow| {
+            let selected = |on: bool| if on { 0 } else { -1 };
+            if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+                p.mode = 4;
+                p.selected_index = selected(!own);
+                p.ship_loadout = vec![item.clone()];
+            }
+            let _ = with_window(&mut ui, Some(dealer), |d, ui, id| {
+                d.trade_mode = trade;
+                d.mode = 4;
+                d.selected_index = selected(own);
+                d.row_count = 1;
+                d.ship_loadout = if trade == 2 {
+                    vec![item.clone()]
+                } else {
+                    Vec::new()
+                };
+                // As the selected row's fill leaves it.
+                d.transfer_arch = item.view.arch_id;
+                d.transfer_count = item.count;
+                d.dealer_update(ui, id);
+            });
+            let shown = |id: NodeId| ui.node(id).unwrap().flags & VISIBLE != 0;
+            let controls = [button, price, edit].map(shown);
+            assert_eq!(controls, [!shown(error); 3], "one or the other");
+            controls[0]
+        };
+        // The goods and the equipment dealer.
+        for trade in [1, 3] {
+            assert!(!offered(trade, false, &engine));
+            assert!(!offered(trade, false, &mission));
+            assert!(offered(trade, false, &ore));
+        }
+        // The ship dealer, from the new ship and onto it.
+        for own in [false, true] {
+            assert!(!offered(2, own, &engine));
+            assert!(offered(2, own, &mission));
+            assert!(offered(2, own, &ore));
+        }
+    }
+
+    /// Selling (PT197): the player's selected stack is offered whole, a
+    /// mission's item is refused (0x575), and a mounted weapon leaves the
+    /// weapon groups as it is sold.
+    #[test]
+    fn a_sale_offers_the_stack_and_refuses_a_missions_item() {
+        let (mut ui, partner, dealer) = ship_dealer(4.0);
+        crate::neuronet::register(&mut ui.factory);
+        let (gun, ore) = gun_and_ore();
+        let error = ui.alloc(None);
+        let edit = ui.alloc(None);
+        if let Some(d) = ui.widget_mut::<NnInventory>(dealer) {
+            d.trade_mode = 1;
+            d.dealer_controls.error_help = Some(error);
+            d.dealer_controls.quantity_edit = Some(edit);
+        }
+        for w in [partner, dealer] {
+            ui.node_mut(w).unwrap().flags |= ACTIVE | VISIBLE;
+        }
+        for mission in [false, true] {
+            if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+                p.mode = 4;
+                p.selected_index = 0;
+                p.ship_loadout = vec![LoadoutRow {
+                    mission,
+                    ..ore.clone()
+                }];
+            }
+            let _ = with_window(&mut ui, Some(dealer), |d, ui, id| {
+                d.field_9f4 = true;
+                d.dealer_update(ui, id);
+                assert_eq!(d.field_988, 6, "the whole stack");
+            });
+            let refused = ui.node(error).unwrap().flags & VISIBLE != 0;
+            assert_eq!(refused, mission);
+        }
+        if let Some(p) = ui.widget_mut::<NnInventory>(partner) {
+            p.mode = 0;
+            p.selected_index = 0;
+            p.ship_loadout = vec![LoadoutRow {
+                hardpoint: Some(b"HpWeapon01".to_vec()),
+                equipped: true,
+                ..gun
+            }];
+        }
+        let _ = with_window(&mut ui, Some(partner), |p, ui, _| {
+            let _ = p.with_ship_view(ui, ShipHardpoints::build_list);
+        });
+        ui.drain_requests(&mut |_, _| {});
+        let _ = with_window(&mut ui, Some(partner), |p, ui, _| p.sell_selected(ui, 1));
+        let [change] = &equip_changes(&mut ui)[..] else {
+            panic!("the weapon groups' change");
+        };
+        assert_eq!(
+            change.weapon_group,
+            Some(GroupChange::Remove(b"HpWeapon01".to_vec()))
+        );
     }
 }

@@ -104,6 +104,15 @@ pub trait SceneModels {
     fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
         let _ = (model, flags, bind);
     }
+    /// The waypoint marker's draw in place of the model's own
+    /// ([`neuron_client::engine::Engine::set_model_marker`]).
+    fn set_model_marker(
+        &mut self,
+        model: usize,
+        marker: Option<neuron_client::engine::ModelMarker>,
+    ) {
+        let _ = (model, marker);
+    }
     /// `SetInstanceUserData`: the five floats the model's materials read.
     fn set_model_user_floats(&mut self, model: usize, floats: [f32; 5]) {
         let _ = (model, floats);
@@ -156,6 +165,11 @@ pub trait SceneModels {
     ) {
         let _ = (handle, level, near, far, flags);
     }
+    /// `SolarSpheresApplyDetail` on a planet's sphere
+    /// ([`neuron_client::engine::Engine::set_model_sphere_detail`]).
+    fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+        let _ = (model, max_level, lod_scale);
+    }
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
@@ -163,6 +177,10 @@ pub trait SceneModels {
     /// joint parameters of the instances below the model's root, in the
     /// tree's depth-first order. Nothing by default.
     fn set_model_joint_params(&mut self, _model: usize, _params: &[Vec<f32>]) {}
+    /// [`neuron_client::engine::Engine::set_model_part_joints`]: the joint
+    /// parameters of the model's parts, by their name CRCs. Nothing by
+    /// default.
+    fn set_model_part_joints(&mut self, _model: usize, _parts: &[(u32, Vec<f32>)]) {}
     /// `LoadSolarStarArchIni`: the star sphere's shapes from `path`.
     fn load_star_shapes(&mut self, _path: &[u8]) -> bool {
         false
@@ -255,6 +273,14 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
         let id = neuron_client::engine::ModelId::from_index(model);
         neuron_client::engine::Engine::set_model_draw(self, id, flags, bind);
     }
+    fn set_model_marker(
+        &mut self,
+        model: usize,
+        marker: Option<neuron_client::engine::ModelMarker>,
+    ) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        neuron_client::engine::Engine::set_model_marker(self, id, marker);
+    }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
             .map(neuron_client::engine::ModelId::index)
@@ -301,11 +327,22 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             self, handle, level, near, far, flags,
         );
     }
+    fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        neuron_client::engine::Engine::set_model_sphere_detail(self, id, max_level, lod_scale);
+    }
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
         neuron_client::engine::Engine::set_model_lighting(
             self,
             neuron_client::engine::ModelId::from_index(model),
             lighting,
+        );
+    }
+    fn set_model_part_joints(&mut self, model: usize, parts: &[(u32, Vec<f32>)]) {
+        neuron_client::engine::Engine::set_model_part_joints(
+            self,
+            neuron_client::engine::ModelId::from_index(model),
+            parts,
         );
     }
     fn set_model_joint_params(&mut self, model: usize, params: &[Vec<f32>]) {
@@ -436,6 +473,8 @@ struct ObjectModel {
     /// The companion's `LodPick`: beyond it the object is not drawn (-1
     /// for none).
     lod_pick: f32,
+    /// Its model is a part taken from another object's.
+    piece: bool,
     /// Drawn this frame.
     visible: bool,
     /// Its effect list swept this frame (`GameobjSubmitDraw` with a LOD
@@ -452,6 +491,11 @@ struct ObjectModel {
     equipment: Vec<EquipmentDraw>,
     /// A ship's pilot mesh (`FClientShipGameobj` +0x108 and +0x118).
     pilot: Option<PilotDraw>,
+    /// How many of its parts that went in place are out of the model
+    /// ([`ObjectView::vanished_parts`]).
+    vanished: usize,
+    /// It has parts that move on joints ([`ObjectView::moving_parts`]).
+    moving: bool,
 }
 
 /// A ship's pilot (`FClientShipGameobj::AttachPilotMesh`): the model of
@@ -459,6 +503,8 @@ struct ObjectModel {
 /// the ship's `HpPilot` with `HpConnect`'s position taken off.
 #[derive(Clone, Debug, PartialEq)]
 struct PilotDraw {
+    /// Its `[Simple]` archetype.
+    archetype: u32,
     /// The engine's model.
     model: usize,
     /// `+0x118`.
@@ -498,25 +544,39 @@ fn make_pilot(
             pilot.translation.z - connect.z,
         ),
     );
-    if let Some(lod) = lods.archetypes.get(&simple)
-        && !lod.nodes.is_empty()
-    {
-        let context = lod.context(lod_globals);
-        let mut pick = -1.0;
-        for (part, handle, count) in models.model_lod_parts(model) {
-            if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
-                for (level, near, far) in applied.ranges {
-                    models.set_archetype_lod_range(handle, level, near, far, 1);
-                }
-            }
-        }
-    }
+    recompute_lod_pick(models, model, lods.archetypes.get(&simple), lod_globals, 1);
     models.set_model_visible(model, false);
     Some(PilotDraw {
+        archetype: simple,
         model,
         local,
         visible: false,
     })
+}
+
+/// `RecomputeLodPick`: the companion's ranges onto the parts of a model of
+/// its archetype, with the root selection's `flags`; the largest is the
+/// companion's `LodPick`, -1 without ranges.
+fn recompute_lod_pick(
+    models: &mut dyn SceneModels,
+    model: usize,
+    lod: Option<&crate::arch_lod::CliObjLod>,
+    lod_globals: (bool, f32),
+    flags: u32,
+) -> f32 {
+    let mut pick = -1.0;
+    let Some(lod) = lod.filter(|lod| !lod.nodes.is_empty()) else {
+        return pick;
+    };
+    let context = lod.context(lod_globals);
+    for (part, handle, count) in models.model_lod_parts(model) {
+        if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
+            for (level, near, far) in applied.ranges {
+                models.set_archetype_lod_range(handle, level, near, far, flags);
+            }
+        }
+    }
+    pick
 }
 
 /// One mounted item's model: the reference's child instance of its
@@ -647,6 +707,85 @@ pub struct SceneNote {
     pub ival: Option<u32>,
 }
 
+/// The type bit of a waypoint solar (`CSimple::TypeBits` bit 9).
+const TYPE_WAYPOINT: u32 = 0x200;
+/// The type bits `FClientSolarGameobj::Slot188` tests before it: a planet,
+/// star or moon, and the kind it draws nothing for.
+const TYPES_BEFORE_WAYPOINT: u32 = 0xf;
+/// Beyond this distance of the player the marker grows with it.
+const MARKER_NEAR: f64 = 2500.0;
+/// Its size over the distance there.
+const MARKER_SIZE_PER_METER: f32 = 0.0005;
+/// Its largest size.
+const MARKER_SIZE_MAX: f32 = 99.0;
+/// The marker's colour: `G_NnPaletteArgb_679b80` in memory order.
+const MARKER_COLOR: [u8; 4] = neuron_client::ui::pulse::palette::ORANGE.to_le_bytes();
+
+/// `SolarSpheresApplyDetail`: a sphere's largest tessellation level and
+/// the distance scale of its levels for the `level_of_detail` scale.
+fn sphere_detail(scale: f32) -> (i32, f32) {
+    let scale = f64::from(scale);
+    let t = (scale + scale - 1.0).clamp(0.0, 1.0);
+    let level = neuron_core::num::trunc_to_i32(3.5 - (t + t));
+    #[allow(clippy::cast_precision_loss)]
+    let level = level as f32;
+    (neuron_core::num::trunc_to_i32(3.0 * t + 7.0), level)
+}
+
+/// The HUD's waypoint as the scene's draw finds it (`GetHudWaypoint`), and
+/// what decides about its marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaypointMark {
+    /// The solar's id (`HudWaypointGetObject`).
+    pub object: u32,
+    /// Its spin at the draw.
+    pub orientation: neuron_core::math::Matrix,
+    /// `HUD_Waypoint::IsActive`.
+    pub active: bool,
+    /// `HUD_Waypoint::GetScale`: the marker's opacity.
+    pub fade: f32,
+    /// `GetClientMouseCursorDrawFlag`.
+    pub cursor_drawn: bool,
+    /// The `SHIP WIRES` option, which the outline is behind.
+    pub outline: bool,
+}
+
+impl WaypointMark {
+    /// `FClientSolarGameobj::Slot188`'s waypoint branch: the marker of the
+    /// waypoint at `at` for the player's ship at `player`, or none while
+    /// the waypoint is not active or the cursor not drawn.
+    fn marker(
+        &self,
+        at: Vector,
+        player: Option<Vector>,
+    ) -> Option<neuron_client::engine::ModelMarker> {
+        if !self.cursor_drawn || !self.active {
+            return None;
+        }
+        let mut size = 1.0;
+        if let Some(player) = player {
+            let d = |a: f32, b: f32| f64::from(a) - f64::from(b);
+            let (dx, dy, dz) = (d(at.x, player.x), d(at.y, player.y), d(at.z, player.z));
+            let distance = ((dy * dy + dx * dx) + dz * dz).sqrt();
+            if distance > MARKER_NEAR {
+                let scaled = distance * f64::from(MARKER_SIZE_PER_METER);
+                size = if scaled > f64::from(MARKER_SIZE_MAX) {
+                    MARKER_SIZE_MAX
+                } else {
+                    narrow_f32(scaled)
+                };
+            }
+        }
+        let alpha = neuron_core::num::trunc_to_i32(255.0 * f64::from(self.fade)).to_le_bytes()[0];
+        let [r, g, b, _] = MARKER_COLOR;
+        Some(neuron_client::engine::ModelMarker {
+            color: [r, g, b, alpha],
+            outline: self.outline.then_some([0xff, 0x80, 0xff, alpha]),
+            size,
+        })
+    }
+}
+
 /// `kDefaultZFar`: the far plane `EnqueueObject` picks a far solar's LOD
 /// against.
 const FAR_SOLAR_Z_FAR: f32 = 250_000.0;
@@ -667,6 +806,9 @@ pub struct SpaceScene {
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
+    /// The HUD's waypoint, which the caller sets each frame; `None` while
+    /// there is no waypoint solar.
+    pub waypoint: Option<WaypointMark>,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
     /// The last update drew the jump arm (`SpaceObjDrawPass` returns
@@ -700,6 +842,9 @@ pub struct SpaceScene {
     pub lods: crate::arch_lod::ArchLodDb,
     /// `SetArchLodGlobals`: the low setting and the distance scale.
     pub lod_globals: (bool, f32),
+    /// The `level_of_detail` option moved while in space: the next update
+    /// takes [`SpaceScene::lod_globals`] onto the models already there.
+    pub lod_globals_changed: bool,
     /// The star sphere layers last handed to the engine.
     starspheres: Vec<usize>,
     /// Each object's model.
@@ -755,6 +900,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             effect_swept: Vec::new(),
             envmap_slot: 0.0,
+            waypoint: None,
             notes: Vec::new(),
             jump_arm: false,
             light_notes: Vec::new(),
@@ -769,6 +915,7 @@ impl Default for SpaceScene {
             graphs: GraphLibrary::default(),
             lods: crate::arch_lod::ArchLodDb::default(),
             lod_globals: (false, 1.0),
+            lod_globals_changed: false,
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             arch_lod_picks: BTreeMap::new(),
@@ -797,14 +944,32 @@ impl SpaceScene {
         self.background_read
     }
 
-    /// `StarSysLoadIni`'s `[Background]`: the layers' names (all three
-    /// empty without a section).
+    /// `StarSysLoadIni`'s `[Background]`: the layers' names. Only a section
+    /// writes them, so a system without one shows the last one's stars
+    /// (PT248).
     pub fn set_background(&mut self, background: Option<&Background>) {
-        let bg = background.cloned().unwrap_or_default();
-        self.layers[0].name = bg.nebulae;
-        self.layers[1].name = bg.basic_stars;
-        self.layers[2].name = bg.complex_stars;
+        if let Some(bg) = background {
+            self.set_layer_names(bg);
+        }
         self.background_read = true;
+    }
+
+    /// The layers' names (`G_StarSphereBackground`), which the client keeps
+    /// from one space state to the next.
+    #[must_use]
+    pub fn layer_names(&self) -> Background {
+        Background {
+            nebulae: self.layers[0].name.clone(),
+            basic_stars: self.layers[1].name.clone(),
+            complex_stars: self.layers[2].name.clone(),
+        }
+    }
+
+    /// The names as the last space state left them ([`Self::layer_names`]).
+    pub fn set_layer_names(&mut self, names: &Background) {
+        self.layers[0].name.clone_from(&names.nebulae);
+        self.layers[1].name.clone_from(&names.basic_stars);
+        self.layers[2].name.clone_from(&names.complex_stars);
     }
 
     /// The system's stars (`FClientSolarGameobj`'s `star` value with
@@ -846,14 +1011,12 @@ impl SpaceScene {
     }
 
     /// `StarSysLeave`'s parts the scene keeps: the star sphere's layers
-    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0), the stars
+    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0; their names
+    /// stay), the stars
     /// destroyed (`StarSphereDestroyAll`) and the system's lights gone
     /// (`GameLightLeaveSystem`), so the next system's `StarSysLoadIni`
     /// reads its own.
     pub fn leave_system(&mut self) {
-        for layer in &mut self.layers {
-            layer.name.clear();
-        }
         self.current_quality = 0;
         self.layers_released = true;
         self.background_read = false;
@@ -1018,6 +1181,110 @@ impl SpaceScene {
         }
     }
 
+    /// `DetachInstanceInPlace`: the parts that went in place since the last
+    /// update leave their object's model with all that hangs on them and
+    /// are destroyed, before the frame is drawn (PT149). It comes after the
+    /// frame's pieces took their parts from the models: a part that hung on
+    /// one of them is the piece's by then, a piece that hung on a part has
+    /// its own model. An object whose groups are whole again has its model
+    /// made anew in the next update.
+    fn take_vanished_parts(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let mut whole = Vec::new();
+        let mut changed = Vec::new();
+        for (key, object) in frame.objects.iter() {
+            let Some(entry) = self.objects.get(&key) else {
+                continue;
+            };
+            let parts = frame.view.vanished_parts(object);
+            if parts.len() < entry.vanished {
+                whole.push(key);
+            } else if parts.len() > entry.vanished {
+                changed.push((key, parts));
+            }
+        }
+        for (key, parts) in changed {
+            let Some(entry) = self.objects.get_mut(&key) else {
+                continue;
+            };
+            entry.vanished = parts.len();
+            let (model, handle) = (entry.model, entry.handle);
+            let pieces: Vec<usize> = frame
+                .pieces
+                .iter()
+                .filter(|&&(_, owner, _)| handle == Some(owner))
+                .filter_map(|(piece, ..)| self.objects.get(piece)?.model)
+                .collect();
+            for part in parts {
+                let gone = model
+                    .into_iter()
+                    .chain(pieces.iter().copied())
+                    .find_map(|m| models.detach_part(m, part));
+                if let Some(gone) = gone {
+                    models.destroy_model(gone);
+                }
+            }
+        }
+        for key in whole {
+            if let Some(mut entry) = self.objects.remove(&key) {
+                if let Some(m) = entry.model {
+                    models.destroy_model(m);
+                }
+                if let Some(p) = entry.pilot.take() {
+                    models.destroy_model(p.model);
+                }
+                destroy_equipment(models, &mut entry.equipment);
+            }
+        }
+    }
+
+    /// `ApplyLevelOfDetail`'s applies with the globals changed: every
+    /// companion's ranges again (`CliObjRecomputeLodPick`; an archetype
+    /// without a model here takes them with its next one), then
+    /// `SolarSpheresApplyDetail` on the planets, stars and moons. A sphere
+    /// made later keeps its own detail, as in the reference.
+    fn apply_level_of_detail(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let globals = self.lod_globals;
+        let (max_level, lod_scale) = sphere_detail(globals.1);
+        for (key, entry) in &mut self.objects {
+            let object = frame.objects.get(*key);
+            if let (Some(model), Some(object)) = (entry.model, object) {
+                let lod = self.lods.archetypes.get(&object.archetype);
+                let pick = recompute_lod_pick(models, model, lod, globals, 1);
+                if !entry.piece {
+                    entry.lod_pick = pick;
+                    self.arch_lod_picks.insert(object.archetype, pick);
+                }
+                let planet = object.kind == ClientObjectKind::Solar
+                    && frame
+                        .view
+                        .pose(object)
+                        .and_then(|pose| pose.type_bits)
+                        .is_some_and(|bits| bits & 7 != 0);
+                if planet {
+                    models.set_model_sphere_detail(model, max_level, lod_scale);
+                }
+            }
+            if let Some(p) = &entry.pilot {
+                let lod = self.lods.archetypes.get(&p.archetype);
+                recompute_lod_pick(models, p.model, lod, globals, 1);
+            }
+            for item in &entry.equipment {
+                if let Some(m) = item.model {
+                    let lod = self.lods.archetypes.get(&item.archetype);
+                    recompute_lod_pick(models, m, lod, globals, 0);
+                }
+            }
+        }
+        // A piece reads its archetype's pick.
+        for (key, entry) in self.objects.iter_mut().filter(|(_, e)| e.piece) {
+            let pick = frame
+                .objects
+                .get(*key)
+                .and_then(|o| self.arch_lod_picks.get(&o.archetype));
+            entry.lod_pick = pick.copied().unwrap_or(entry.lod_pick);
+        }
+    }
+
     /// The object pass: ships (`[OBJECTS]` and `SHIPS`), the solars within
     /// the spatial query's range of the camera and every large solar
     /// (`[OBJECTS]` and `SOLAR`; with `PLANETS` off no large solar with
@@ -1039,6 +1306,9 @@ impl SpaceScene {
         self.piece_notes.clear();
         self.debris_out_of_view.clear();
         self.effect_swept.clear();
+        if std::mem::take(&mut self.lod_globals_changed) {
+            self.apply_level_of_detail(models, frame);
+        }
         // `SpaceObjDrawPass`'s camera for its walk (`CameraSetNearFar`): the
         // far plane `G_SpaceDrawFar`, or inside a field's core the
         // controller's `FogFarClamp` when that is smaller, which the LOD
@@ -1128,12 +1398,15 @@ impl SpaceScene {
                         model,
                         extent,
                         lod_pick,
+                        piece: true,
                         visible: true,
                         swept: false,
                         cloaked: None,
                         envmap: frame.view.envmap(object),
                         equipment: Vec::new(),
                         pilot: None,
+                        vanished: 0,
+                        moving: !frame.view.moving_parts(object).is_empty(),
                     },
                 );
             }
@@ -1161,20 +1434,10 @@ impl SpaceScene {
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 // `RecomputeLodPick`: the archetype's ranges onto the model's
                 // parts, the largest the object's cull distance.
-                let mut lod_pick = -1.0;
-                if let (Some(m), Some(lod)) = (model, self.lods.archetypes.get(&object.archetype))
-                    && !lod.nodes.is_empty()
-                {
-                    let context = lod.context(self.lod_globals);
-                    for (part, handle, count) in models.model_lod_parts(m) {
-                        if let Some(applied) = lod.apply_part(&part, count, context, &mut lod_pick)
-                        {
-                            for (level, near, far) in applied.ranges {
-                                models.set_archetype_lod_range(handle, level, near, far, 1);
-                            }
-                        }
-                    }
-                }
+                let lod_pick = model.map_or(-1.0, |m| {
+                    let lod = self.lods.archetypes.get(&object.archetype);
+                    recompute_lod_pick(models, m, lod, self.lod_globals, 1)
+                });
                 if model.is_some() {
                     self.arch_lod_picks.insert(object.archetype, lod_pick);
                 }
@@ -1187,12 +1450,15 @@ impl SpaceScene {
                     model,
                     extent,
                     lod_pick,
+                    piece: false,
                     visible: true,
                     swept: false,
                     cloaked: None,
                     envmap: frame.view.envmap(object),
                     equipment: Vec::new(),
                     pilot,
+                    vanished: 0,
+                    moving: !frame.view.moving_parts(object).is_empty(),
                 }
             });
             let ival = entry.cloaked;
@@ -1214,9 +1480,13 @@ impl SpaceScene {
             let large = frame.objects.is_large_solar(key);
             // The objects `SpaceObjDrawPass` hands `EnqueueObject` (and so
             // the oracle's `spaceobj` records): a small solar from the
-            // object DB's spatial fill around the camera, the large solars,
-            // and the ship, projectile and debris walks, each behind its
-            // options.
+            // object DB's spatial fill around the camera (which holds no
+            // waypoint: its type bits are out of the partition's mask), the
+            // HUD's waypoint at any distance, the large solars, and the
+            // ship, projectile and debris walks, each behind its options.
+            let waypoint =
+                solar && type_bits & (TYPE_WAYPOINT | TYPES_BEFORE_WAYPOINT) == TYPE_WAYPOINT;
+            let mark = self.waypoint.filter(|w| waypoint && w.object == object.id);
             let visited = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
@@ -1225,6 +1495,8 @@ impl SpaceScene {
                         options.projectiles
                     } else if debris || loot {
                         options.debris
+                    } else if waypoint {
+                        options.solar && mark.is_some()
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
                     } else {
@@ -1280,7 +1552,7 @@ impl SpaceScene {
             if debris
                 && drawn
                 && !frame.jump_tunnel
-                && field_keeps(frame, &pose, true)
+                && field_keeps(frame, &pose, true, 0.0)
                 && let Some((view, camera)) = &pass_camera
             {
                 let distance_render = frame.view.distance_render(object);
@@ -1311,15 +1583,23 @@ impl SpaceScene {
             let drawn = drawn
                 && pick_distance
                     .is_none_or(|d| lod_high_word(d, distance_render, entry.lod_pick) < 2);
-            let drawn = drawn && field_keeps(frame, &pose, !solar);
+            // What `EnqueueObject` takes off a near object's distance: the
+            // radius of a planet or moon (type `& 7`) without a star.
+            let planet_radius = if solar && type_bits & 7 != 0 && star_radius.is_none() {
+                radius
+            } else {
+                0.0
+            };
+            let drawn = drawn && field_keeps(frame, &pose, !solar, planet_radius);
             // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
             // equipped object picks no LOD and is not drawn.
             let cloak = frame.view.cloak_percent(object);
             let drawn = drawn && !cloak.is_some_and(|c| c >= 1.0);
             // `SpaceObjDrawPass`'s jump arm draws the player's ship alone
-            // (its `Slot188`), and no star.
+            // (its `Slot188`, which draws nothing from the cockpit camera),
+            // and no star.
             let drawn = if frame.jump_tunnel {
-                frame.player == Some(key) && frame.camera.is_some()
+                frame.player == Some(key) && frame.camera.is_some() && !frame.first_person
             } else {
                 drawn
             };
@@ -1358,6 +1638,8 @@ impl SpaceScene {
             if self.record && visited && !frame.jump_tunnel {
                 self.notes.push(note(queued, entry.lod_pick, true));
             }
+            // A waypoint draws its marker without `GameobjSubmitDraw`.
+            entry.swept &= !waypoint;
             // The swept list's live particle effects take the head flag
             // (`GameobjSweepEffectList`).
             if entry.swept {
@@ -1429,30 +1711,58 @@ impl SpaceScene {
                 }
                 continue;
             }
-            if drawn {
-                if solar && type_bits & 7 != 0 {
-                    self.planets.push((pick_centre.to_words(), pick_radius));
-                }
-                // `EnqueueObject`'s bucket: at or past the draw range the far
-                // bucket, else a near one; the key is the squared distance,
-                // less a planet's squared radius in the near pass.
-                let pass = frame.camera.map(|camera| {
+            // `EnqueueObject`'s bucket: at or past the draw range the far
+            // bucket, else a near one; the key is the squared distance,
+            // less a planet's squared radius in the near pass.
+            let bucket = || {
+                frame.camera.map(|camera| {
                     let raw = distance_sq(camera, pose.position);
-                    let mut key = narrow_f32(raw);
                     if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
-                        (neuron_client::engine::ModelPass::Far, key)
+                        (neuron_client::engine::ModelPass::Far, narrow_f32(raw))
                     } else {
-                        if solar && type_bits & 7 != 0 {
-                            key =
-                                narrow_f32(f64::from(key) - f64::from(radius) * f64::from(radius));
-                        }
+                        let key = near_key(raw, planet_radius);
                         (
                             near_pass(frame, &pose, key, frame.view.veilborn(object)),
                             key,
                         )
                     }
+                })
+            };
+            // `FClientSolarGameobj::Slot188`: a waypoint draws the HUD's
+            // marker, under the lights of the object drawn before it, and
+            // never its model as it is.
+            if waypoint {
+                let marker = mark.filter(|_| queued).and_then(|mark| {
+                    let player = frame
+                        .player
+                        .and_then(|key| frame.objects.get(key))
+                        .and_then(|o| frame.view.pose(o))
+                        .map(|p| p.position);
+                    Some((mark, mark.marker(pose.position, player)?))
                 });
+                let show = marker.is_some();
+                if let Some((mark, marker)) = marker {
+                    models.set_model_pass(model, bucket());
+                    models.place_model(model, &Transform::new(mark.orientation, pose.position));
+                    models.set_model_marker(model, Some(marker));
+                }
+                if show != entry.visible {
+                    models.set_model_visible(model, show);
+                    entry.visible = show;
+                }
+                continue;
+            }
+            if drawn {
+                if solar && type_bits & 7 != 0 {
+                    self.planets.push((pick_centre.to_words(), pick_radius));
+                }
+                let pass = bucket();
                 models.set_model_pass(model, pass);
+                // The reference draws the world's own instances, so a part
+                // stands where the animations moved its joint (PT150).
+                if entry.moving {
+                    models.set_model_part_joints(model, &frame.view.moving_parts(object));
+                }
                 models.place_model(model, &Transform::new(pose.orientation, pose.position));
                 // `EquippedObjSubmitDraw`: cloaked above 0, `1 - cloak` as the
                 // root's instance value (the Veilborn skin and the cloak
@@ -1588,7 +1898,11 @@ impl SpaceScene {
                             ),
                             None => models.set_model_cloak(p.model, None, false),
                         }
-                        models.set_model_pass(p.model, pass);
+                        // `Slot188` draws the pilot before the hull, whose
+                        // cockpit glass writes depth: the next key above
+                        // the hull's, as a pass is drawn far to near.
+                        let before = pass.map(|(pass, key)| (pass, key.next_up()));
+                        models.set_model_pass(p.model, before);
                         let at = neuron_core::math::mul_transform(
                             &Transform::new(pose.orientation, pose.position),
                             &p.local,
@@ -1625,6 +1939,7 @@ impl SpaceScene {
                 entry.visible = drawn;
             }
         }
+        self.take_vanished_parts(models, frame);
         self.objects.retain(|key, entry| {
             let keep = seen.contains(key);
             if !keep {
@@ -1891,18 +2206,8 @@ fn sync_equipment(
             // `RecomputeLodPick` on the item's companion: its archetype's
             // ranges onto the model's parts, not a solar or a ship (the root
             // selection's flag 0).
-            if let (Some(m), Some(lod)) = (model, lods.archetypes.get(&w.archetype))
-                && !lod.nodes.is_empty()
-            {
-                let context = lod.context(lod_globals);
-                let mut pick = -1.0;
-                for (part, handle, count) in models.model_lod_parts(m) {
-                    if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
-                        for (level, near, far) in applied.ranges {
-                            models.set_archetype_lod_range(handle, level, near, far, 0);
-                        }
-                    }
-                }
+            if let Some(m) = model {
+                recompute_lod_pick(models, m, lods.archetypes.get(&w.archetype), lod_globals, 0);
             }
             items.push(EquipmentDraw {
                 id: w.id,
@@ -1983,8 +2288,14 @@ pub(crate) fn object_nebula(
 /// position) decide: in another nebula deeper than 0.25 it is dropped (and
 /// otherwise counts as outside); fully inside the controller's core only
 /// objects in it are kept, outside it only those not fully in it, and
-/// partly inside those not fully in it or within the field's radius.
-fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: bool) -> bool {
+/// partly inside those not fully in it or within the field's radius by
+/// their [`near_key`] (PT244), which `planet_radius` goes into.
+fn field_keeps(
+    frame: &SceneFrame<'_>,
+    pose: &crate::objects::ObjectPose,
+    ship: bool,
+    planet_radius: f32,
+) -> bool {
     let Some(fields) = frame.fields else {
         return true;
     };
@@ -2017,8 +2328,17 @@ fn field_keeps(frame: &SceneFrame<'_>, pose: &crate::objects::ObjectPose, ship: 
     match fields.fields.enclosure {
         2 => e > 0.0,
         0 => e < 1.0,
-        _ => e < 1.0 || narrow_f32(dist_sq) <= fields.fields.radius_sq,
+        _ => e < 1.0 || near_key(dist_sq, planet_radius) <= fields.fields.radius_sq,
     }
+}
+
+/// `EnqueueObject`'s `DistSq` of an object within the draw range, which
+/// its field rule, its near bucket and its place in the bucket read: the
+/// squared distance as a float, less the squared radius of a planet or
+/// moon (0 for anything else).
+fn near_key(dist_sq: f64, planet_radius: f32) -> f32 {
+    let r = f64::from(planet_radius);
+    narrow_f32(f64::from(narrow_f32(dist_sq)) - r * r)
 }
 
 /// `EnqueueObject`'s near bucket for an object kept at the sort key `key`:
@@ -2105,9 +2425,24 @@ mod tests {
         lod_flags: Vec<(i32, u32)>,
         draws: BTreeMap<usize, (u32, Option<LodBind>)>,
         planes: Option<neuron_client::engine::ScenePlanes>,
+        markers: BTreeMap<usize, neuron_client::engine::ModelMarker>,
+        spheres: Vec<(usize, i32, f32)>,
     }
 
     impl SceneModels for Models {
+        fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+            self.spheres.push((model, max_level, lod_scale));
+        }
+        fn set_model_marker(
+            &mut self,
+            model: usize,
+            marker: Option<neuron_client::engine::ModelMarker>,
+        ) {
+            match marker {
+                Some(m) => self.markers.insert(model, m),
+                None => self.markers.remove(&model),
+            };
+        }
         fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
             self.planes = planes;
         }
@@ -2327,6 +2662,218 @@ mod tests {
         assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
     }
 
+    /// PT276: the `level_of_detail` option moved in space reaches the
+    /// models already there: the archetypes' switch distances again and the
+    /// planets' spheres, which a planet made later does not take.
+    #[test]
+    fn a_moved_level_of_detail_reaches_what_is_in_view() {
+        let mut objects = ClientObjects::default();
+        let view = View(vec![
+            (1, pose(100.0, 10.0, 0), b"ship.cmp"),
+            (2, pose(3000.0, 10.0, 1), b"planet.sph"),
+            (3, pose(300.0, 10.0, 0x100), b"station.cmp"),
+            (4, pose(4000.0, 10.0, 1), b"moon.sph"),
+        ]);
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(2, ClientObjectKind::Solar), &view);
+        objects.register(object(3, ClientObjectKind::Solar), &view);
+        let mut scene = SpaceScene::default();
+        let mut node = crate::arch_lod::LodNode::default();
+        node.ranges[..4].copy_from_slice(&[0.0, 1000.0, 2000.0, -1.0]);
+        scene.lods.archetypes.insert(
+            1,
+            crate::arch_lod::CliObjLod {
+                nodes: vec![node],
+                ..crate::arch_lod::CliObjLod::default()
+            },
+        );
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let made = std::mem::take(&mut models.lod_ranges);
+        assert!(!made.is_empty());
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.lod_ranges.is_empty() && models.spheres.is_empty());
+
+        scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(0.3);
+        scene.lod_globals_changed = true;
+        objects.register(object(4, ClientObjectKind::Solar), &view);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        // The low setting switches the finest level off (`MinSpecLOD` 1).
+        assert_eq!(models.lod_ranges.len(), made.len());
+        assert_eq!(made[0].3, 700.208);
+        assert_eq!(models.lod_ranges[0], (made[0].0, 0, 0.0, 0.0));
+        let planet = models.made.iter().position(|f| f == b"planet.sph").unwrap();
+        assert_eq!(models.spheres, [(planet, 8, 2.0)]);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.spheres.len(), 1, "once");
+        // The slider's range, from its lowest setting's scale of 0.5 up.
+        assert_eq!(sphere_detail(0.5), (7, 3.0));
+        assert_eq!(sphere_detail(0.75), (8, 2.0));
+        assert_eq!(sphere_detail(1.0), (10, 1.0));
+        assert_eq!(sphere_detail(2.0), (10, 1.0));
+    }
+
+    /// PT277: a waypoint solar is drawn as the HUD's marker, at any
+    /// distance the draw keeps, and only for the HUD's active waypoint with
+    /// the cursor drawn.
+    #[test]
+    fn a_waypoint_draws_the_huds_marker() {
+        use neuron_client::engine::{ModelMarker, ModelPass};
+        let mut objects = ClientObjects::default();
+        let turned = Matrix {
+            m: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+        };
+        let mark = WaypointMark {
+            object: 7,
+            orientation: turned,
+            active: true,
+            fade: 1.0,
+            cursor_drawn: true,
+            outline: true,
+        };
+        let run = |objects: &ClientObjects, x: f32, options, mark: Option<WaypointMark>| {
+            let view = View(vec![
+                (1, pose(0.0, 10.0, 0), b"ship.cmp"),
+                (7, pose(x, 10.0, 0x200), b"nav.3db"),
+            ]);
+            let mut scene = SpaceScene {
+                record: true,
+                waypoint: mark,
+                ..SpaceScene::default()
+            };
+            let mut models = Models::default();
+            let player = objects.find(1, 1).map(|(key, _)| key);
+            scene.update(
+                &mut models,
+                &SceneFrame {
+                    player,
+                    ..frame(objects, &view, options)
+                },
+            );
+            let noted = scene.notes.iter().any(|n| n.id == 7);
+            let model = models.made.iter().position(|f| f == b"nav.3db").unwrap();
+            let shown = !models.hidden.contains(&model);
+            assert_eq!(shown, models.markers.contains_key(&model));
+            assert!(
+                !models.lighting.contains_key(&model),
+                "no lights of its own"
+            );
+            (noted, models.markers.get(&model).copied(), models, model)
+        };
+        let view = View(Vec::new());
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(7, ClientObjectKind::Solar), &view);
+
+        let (noted, marker, models, model) = run(&objects, 2500.0, ALL, Some(mark));
+        assert!(noted);
+        let near = ModelMarker {
+            color: [0xce, 0x5a, 0xff, 0xff],
+            outline: Some([0xff, 0x80, 0xff, 0xff]),
+            size: 1.0,
+        };
+        assert_eq!(marker, Some(near));
+        assert_eq!(models.live[&model].rotation, turned, "the spin at the draw");
+        assert_eq!(models.passes[&model], (ModelPass::Near, 2500.0 * 2500.0));
+        // Out of the spatial query's reach, growing with the distance.
+        let (_, marker, ..) = run(&objects, 16_000.0, ALL, Some(mark));
+        assert_eq!(marker.unwrap().size, 8.0);
+        let (_, marker, models, model) = run(&objects, 1_000_000.0, ALL, Some(mark));
+        assert_eq!(marker.unwrap().size, 99.0);
+        assert_eq!(models.passes[&model].0, ModelPass::Far);
+        // Near it the marker fades; without the option it has no outline.
+        let faded = WaypointMark {
+            fade: 0.5,
+            outline: false,
+            ..mark
+        };
+        let (_, marker, ..) = run(&objects, 50.0, ALL, Some(faded));
+        assert_eq!(
+            marker,
+            Some(ModelMarker {
+                color: [0xce, 0x5a, 0xff, 127],
+                outline: None,
+                size: 1.0,
+            })
+        );
+        // Walked but not drawn: not active, or the cursor away.
+        for hidden in [
+            WaypointMark {
+                active: false,
+                ..mark
+            },
+            WaypointMark {
+                cursor_drawn: false,
+                ..mark
+            },
+        ] {
+            let (noted, marker, ..) = run(&objects, 100.0, ALL, Some(hidden));
+            assert!(noted && marker.is_none());
+        }
+        // Another waypoint solar than the HUD's, or solars off: not walked.
+        let other = WaypointMark { object: 8, ..mark };
+        let no_solars = SceneOptions {
+            solar: false,
+            ..ALL
+        };
+        for (options, mark) in [(ALL, None), (ALL, Some(other)), (no_solars, Some(mark))] {
+            let (noted, marker, ..) = run(&objects, 100.0, options, mark);
+            assert!(!noted && marker.is_none());
+        }
+    }
+
+    /// PT244: with the camera in a nebula's edge fog, an object fully in the
+    /// nebula is kept within the fog's reach by its squared distance, less a
+    /// planet's squared radius.
+    #[test]
+    fn a_planet_shows_through_the_edge_fog_by_its_radius() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let objects = ClientObjects::default();
+        let view = View(Vec::new());
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(50_000.0, 50_000.0, 50_000.0);
+        let fields = crate::space_effects::FieldFrame {
+            replaced: Default::default(),
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(zone, 100.0, 0.0)],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure: 1,
+                radius_sq: 6000.0 * 6000.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        let keeps = |x, radius| field_keeps(&f, &pose(x, 1500.0, 1), false, radius);
+        assert!(keeps(5990.0, 0.0) && !keeps(6010.0, 0.0));
+        // The root of 6000 squared plus 1500 squared is 6184.7.
+        assert!(keeps(6180.0, 1500.0) && !keeps(6190.0, 1500.0));
+
+        // The scene asks so for a planet, and for a station without it.
+        let view = View(vec![
+            (1, pose(6100.0, 1500.0, 1), b"solar/planet.sph"),
+            (2, pose(-6100.0, 1500.0, 0x100), b"solar/station.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let planet = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let station = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        let mut scene = SpaceScene::default();
+        scene.update(&mut Models::default(), &f);
+        assert!(scene.object_drawn(planet) && !scene.object_drawn(station));
+    }
+
     /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully
     /// inside a field the controller's `FogFarClamp` when that is smaller
     /// (the far plane the LOD picks classify against and the near pass
@@ -2465,6 +3012,77 @@ mod tests {
             [b"nebulae2.cmp".to_vec(), b"complex2.cmp".to_vec()]
         );
         assert_eq!(models.live.len(), 2);
+    }
+
+    /// PT248: a system without a `[Background]` section keeps the layer
+    /// names of the last one that had it, through a jump and into the next
+    /// space state; with no section read yet there is nothing to show. From
+    /// a nebula's core, where these systems keep the camera, none is drawn.
+    #[test]
+    fn a_system_without_a_background_shows_the_last_ones_stars() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.set_system(None, b"");
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.made.is_empty(), "no section read yet");
+        scene.release(&mut models);
+
+        let names = Background {
+            basic_stars: b"basic.cmp".to_vec(),
+            complex_stars: b"complex.cmp".to_vec(),
+            nebulae: b"nebulae.cmp".to_vec(),
+        };
+        let layers = [b"nebulae.cmp".to_vec(), b"complex.cmp".to_vec()];
+        scene.leave_system();
+        scene.set_background(Some(&names));
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made, layers);
+
+        // The jump: released, then loaded again under the same names, once
+        // the camera is out of the nebula's core.
+        scene.leave_system();
+        scene.set_system(None, b"");
+        let within = |enclosure| crate::space_effects::FieldFrame {
+            replaced: Default::default(),
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(
+                game_sim::data::zone::Zone::new(0),
+                100.0,
+                0.0,
+            )],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure,
+                radius_sq: 0.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let (core, edge) = (within(2), within(1));
+        let mut f = SceneFrame {
+            fields: Some(&core),
+            ..frame(&objects, &view, ALL)
+        };
+        scene.update(&mut models, &f);
+        assert_eq!((models.live.len(), models.made.len()), (0, 2));
+        assert!(models.starspheres.is_empty(), "none from the core");
+        f.fields = Some(&edge);
+        scene.update(&mut models, &f);
+        assert_eq!(models.made[2..], layers);
+        assert_eq!(models.starspheres.len(), 2);
+
+        // The next space state takes the names the last one left.
+        let mut next = SpaceScene::default();
+        next.set_layer_names(&scene.layer_names());
+        next.set_system(None, b"");
+        next.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made[4..], layers);
     }
 
     /// A ship's mounted items (D1418, PT5): each attached item with a root
@@ -2795,6 +3413,11 @@ mod tests {
         assert!(scene.object_drawn(player), "the player's ship");
         assert!(!scene.object_drawn(other), "no other ship");
         assert!(models.starspheres.is_empty(), "no star sphere");
+        // From the cockpit the ship's own draw answers nothing (PT154).
+        f.first_person = true;
+        scene.update(&mut models, &f);
+        assert!(!scene.object_drawn(player), "no hull around the cockpit");
+        f.first_person = false;
         f.jump_tunnel = false;
         scene.update(&mut models, &f);
         assert!(
@@ -3020,6 +3643,72 @@ mod tests {
         f.pieces = &pieces;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(piece) && !scene.object_drawn(innards));
+    }
+
+    /// A [`View`] whose object 1 lost these parts in place.
+    struct Broken(View, Vec<u32>);
+
+    impl ObjectView for Broken {
+        fn pose(&self, object: &ClientObject) -> Option<ObjectPose> {
+            self.0.pose(object)
+        }
+        fn model_file(&self, object: &ClientObject) -> Option<Vec<u8>> {
+            self.0.model_file(object)
+        }
+        fn vanished_parts(&self, object: &ClientObject) -> Vec<u32> {
+            if object.id == 1 {
+                self.1.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    /// PT149: a part that goes in place leaves its owner's model once, after
+    /// the frame's debris took its own part; an object whose parts are back
+    /// gets its model anew.
+    #[test]
+    fn a_vanished_part_leaves_the_model_after_the_debris() {
+        use game_sim::object::ObjHandle;
+        let poses = || {
+            View(vec![
+                (1, pose(100.0, 50.0, 0), b"station.cmp"),
+                (2, pose(140.0, 5.0, 0), b""),
+            ])
+        };
+        let view = Broken(poses(), vec![0x43]);
+        let mut objects = ClientObjects::default();
+        let owner = ObjHandle::from_key(7);
+        let station = objects.register(
+            ClientObject {
+                handle: Some(owner),
+                ..object(1, ClientObjectKind::Solar)
+            },
+            &view,
+        );
+        let piece = objects.register(object(2, ClientObjectKind::Object), &view);
+        let pieces = [(piece, owner, 0x42)];
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        let mut f = frame(&objects, &view, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        scene.update(&mut models, &f);
+        let model = scene.object_model(station).expect("the station");
+        assert_eq!(models.detached, [(model, 0x42), (model, 0x43)]);
+        assert_eq!(models.destroyed.len(), 1);
+        assert_eq!(models.made[models.destroyed[0]], b"part 0x43");
+        assert!(scene.object_drawn(station) && scene.object_drawn(piece));
+
+        let whole = Broken(poses(), Vec::new());
+        let mut f = frame(&objects, &whole, ALL);
+        f.pieces = &pieces;
+        scene.update(&mut models, &f);
+        assert_eq!(models.destroyed[1..], [model]);
+        scene.update(&mut models, &f);
+        let anew = scene.object_model(station).expect("the station again");
+        assert_eq!(models.made[anew], b"station.cmp");
+        assert_ne!(anew, model);
     }
 
     /// PT48: a piece split off an object keeps its owner's archetype, whose

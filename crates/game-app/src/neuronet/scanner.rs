@@ -198,6 +198,7 @@ impl NnScanner {
     pub fn new(input: &ScannerInput) -> Self {
         let mut inv = NnInventory::new_inventory();
         inv.input = input.inventory.clone();
+        inv.no_trade_route = true;
         Self {
             inv,
             items: Vec::new(),
@@ -215,7 +216,7 @@ impl NnScanner {
             && ui.find_by_name(b"NN_Trade").is_none()
             && !main_button_has_active_panel(ui)
             && !ui.services.nn_screen_up()
-            && !ui.services.skip_local_server_tick()
+            && !ui.services.server_tick_paused()
             && !ui.services.letterbox_visible()
     }
 
@@ -271,14 +272,7 @@ impl NnScanner {
                     0
                 };
                 if let Some(scroll) = self.inv.inventory_scroll {
-                    ui.property(
-                        scroll,
-                        Property::Other(
-                            0x38,
-                            (self.inv.first_row * 10).cast_unsigned() as usize,
-                            0,
-                        ),
-                    );
+                    ui.property(scroll, Property::ScrollValue(self.inv.first_row * 10));
                 }
             }
             self.inv.row_count = counter;
@@ -376,8 +370,20 @@ impl Widget for NnScanner {
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
     }
+    /// `NN_Scanner::Slot23`: 0xEF02 (the scan command again) plays the
+    /// close's sound and deletes the window; the rest is the inventory's,
+    /// whose 0xEF01 updates the window.
     fn broadcast(&mut self, ui: &mut Ui, id: NodeId, msg: u32, _a: u32, _b: u32) -> bool {
-        base::broadcast(ui, id, self, msg)
+        if msg == 0xef02 {
+            ui.lend(id, self, |ui| close(ui, id));
+            return true;
+        }
+        let answer = base::broadcast(ui, id, self, msg);
+        if msg == 0xef01 {
+            self.scanner_update(ui, id);
+            return true;
+        }
+        answer
     }
     /// `NN_Scanner::SetProperty`: the close button's click closes;
     /// 0x49 takes the scanned archetype and items (replacing the list) and
@@ -387,7 +393,8 @@ impl Widget for NnScanner {
             Property::FromChild {
                 msg: 0x26, from, ..
             } if Some(from) == self.inv.close_button => {
-                close(ui, id);
+                // The window's own destructor runs: it is back in its node.
+                ui.lend(id, self, |ui| close(ui, id));
                 return 1;
             }
             Property::Other(0x49, _, _) => {
@@ -484,5 +491,43 @@ mod tests {
             let opened = open(&mut ui, &ScannerInput::default());
             assert_eq!(opened.is_some(), opens, "screen up: {screen_up}");
         }
+    }
+
+    /// The scan command again closes the window with the close's sound, not
+    /// only hides it, and the scanner offers no trade route for a picked
+    /// commodity (PT194).
+    #[test]
+    fn the_command_again_closes_the_scanner() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Heard(Rc<RefCell<Vec<u32>>>);
+        impl UiServices for Heard {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+            fn play_or_rewind_ui_sound_slot(&mut self, slot: u32) {
+                self.0.borrow_mut().push(slot);
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        ui.services = Box::new(Heard(Rc::clone(&heard)));
+        let id = open(&mut ui, &ScannerInput::default()).expect("the scanner");
+        let route = {
+            let w = ui.widget_mut::<NnScanner>(id).unwrap();
+            w.inv.selected_index = 0;
+            w.inv.trade_route_button.expect("the trade route's button")
+        };
+        ui.with_widget(id, (), |w, ui| {
+            let w = w.as_any_mut().downcast_mut::<NnScanner>().unwrap();
+            w.inv.update_row_visibility(ui, 1);
+        });
+        let shown = |ui: &Ui| ui.node(route).unwrap().flags & VISIBLE != 0;
+        assert!(!shown(&ui), "no trade route");
+        heard.borrow_mut().clear();
+        let _ = ui.send_broadcast(id, 0xef02, 0, 0);
+        assert!(!ui.contains(id), "gone");
+        assert_eq!(*heard.borrow(), [CLOSE_SOUND]);
     }
 }

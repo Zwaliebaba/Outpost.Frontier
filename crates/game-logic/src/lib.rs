@@ -17,6 +17,7 @@ pub mod events;
 pub mod fuses;
 pub mod group;
 pub mod host;
+pub mod host_clock;
 pub mod login;
 pub mod loot;
 pub mod munitions;

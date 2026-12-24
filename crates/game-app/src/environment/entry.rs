@@ -123,6 +123,15 @@ impl EntryFields {
         }
     }
 
+    /// `FindPerfOptionByIds(0x658)->Applied` for the planet rings, which
+    /// read it at each load, the space entry's and each jump's; `None`
+    /// without the option keeps the value.
+    pub fn set_texture_detail(&mut self, applied: Option<f32>) {
+        if let Some(applied) = applied {
+            self.texture_detail = applied;
+        }
+    }
+
     /// `CliAsteroidApplyGlobalDetail(detail)` after the system entry: the
     /// detail kept and every field's `CliAsteroidApplyDetail`, in order,
     /// its draws from `rand` (the camera's cut is the caller's).
@@ -165,9 +174,9 @@ impl EntryFields {
     /// its common field takes (`CliAsteroidCreateAndLoad`'s
     /// `set_fill_dist(ftol(fill * Scale230))` and `set_empty_freq`, the fill
     /// again at each `CliAsteroidApplyDetail`), at the current asteroid
-    /// detail. In single player the server's walk fills these fields (the
-    /// shared `CmnAsteroid` registry), so the shared world takes them
-    /// (PT57). A field whose file did not open (`Flag2C` 0) sets nothing.
+    /// detail. The world's fields take them: in single player the server's
+    /// walk fills these (the shared `CmnAsteroid` registry; PT57), on a
+    /// remote server the client's own (PT242). A field whose file did not open (`Flag2C` 0) sets nothing.
     #[must_use]
     pub fn common_fills(&self) -> Vec<(u32, i32, f32)> {
         let d = f64::from(self.asteroid_detail);
@@ -176,10 +185,8 @@ impl EntryFields {
             .iter()
             .filter(|f| f.file.opened)
             .map(|f| {
-                let fill = neuron_core::num::trunc_to_i32(
-                    f64::from(f.file.field.fill_dist) * f64::from(scale),
-                );
-                (f.zone, fill, f.file.field.empty_cube_frequency)
+                let (fill, empty) = super::billboards::common_fill(&f.file, scale);
+                (f.zone, fill, empty)
             })
             .collect()
     }
@@ -389,5 +396,30 @@ mod tests {
         entry.asteroid_detail = 0.5;
         // (1 - 0.5) * 0.65 + 0.5 = 0.825 (as a float), 1500 * that.
         assert_eq!(entry.common_fills(), [(7, 1237, 0.25)]);
+    }
+
+    #[test]
+    fn a_field_is_near_by_its_own_fill_distance() {
+        // PT241: `near_field`'s margin is (cube + fill) * 1.74 with the fill
+        // at the asteroid detail. A field whose file did not open keeps the
+        // constructor's 1000.
+        use game_sim::data::zone::{Zone, ZoneShape};
+        use neuron_core::math::Vector;
+        let mut zone = Zone::new(7);
+        zone.shape = ZoneShape::Sphere;
+        zone.size = Vector::new(10_000.0, 0.0, 0.0);
+        let mut rand = CrtRand::with_seed(1);
+        let mut near = |opened, detail, beyond: f32| {
+            let mut f = field(7, 3000, opened);
+            f.common.field.cube_size = 400;
+            f.apply_detail(detail, None, &mut rand);
+            f.common
+                .near_field(Some(&zone), Vector::new(10_000.0 + beyond, 0.0, 0.0))
+        };
+        // (400 + 3000) * 1.74 = 5916, and with 1000 it is 2436.
+        assert!(near(true, 1.0, 5900.0) && !near(true, 1.0, 5930.0));
+        // At detail 0 the fill is 1950: 4089.
+        assert!(near(true, 0.0, 4080.0) && !near(true, 0.0, 4100.0));
+        assert!(near(false, 1.0, 2430.0) && !near(false, 1.0, 2450.0));
     }
 }

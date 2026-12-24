@@ -7,9 +7,9 @@
 //!
 //! Files are written in text mode (`"wt"`), so with CR LF, and read as
 //! [`read_save`] reads them. A multiplayer server keeps its accounts in
-//! [`neuron_server::registry::AccountRegistry`] (`Logic::accounts`). Of
-//! the multiplayer prologue of the character list the autosave is ported
-//! ([`crate::saves`]); leaving the system and the base is not yet.
+//! [`neuron_server::registry::AccountRegistry`] (`Logic::accounts`). The
+//! multiplayer prologue of the character list, the autosave and the way
+//! out of the world, is [`build_character_set`]'s.
 
 use std::path::{Path, PathBuf};
 
@@ -684,14 +684,15 @@ pub struct CreateCharacterInfo {
     pub pilot: u32,
 }
 
-/// `PlayerData_CreateNewCharacter`: the character's file in the account
-/// folder, named by the hash of its name, made from the executable's
-/// `NewCharacter.fl` (`MPNewCharacter.fl` outside single player) with the
-/// `%%...%%` values filled in and `%%Package%%` replaced by the package's
-/// ship and loadout; then the file is loaded as a character. `false`
-/// when none of the four choices is known, or when one is missing or the
-/// template cannot be read (the file opened for writing is left empty
-/// then, as in the C++).
+/// `PlayerData_CreateNewCharacter`, the inner half of
+/// [`create_character`], without its checks: a file of that name is
+/// written over. The character's file in the account folder, named by the
+/// hash of its name, is made from the executable's `NewCharacter.fl`
+/// (`MPNewCharacter.fl` outside single player) with the `%%...%%` values
+/// filled in and `%%Package%%` replaced by the package's ship and loadout;
+/// then the file is loaded as a character. `false` when none of the four
+/// choices is known, or when one is missing or the template cannot be read
+/// (the file opened for writing is left empty then, as in the C++).
 pub fn create_new_character(
     cx: &mut Cx<'_>,
     files: &ServerFiles,

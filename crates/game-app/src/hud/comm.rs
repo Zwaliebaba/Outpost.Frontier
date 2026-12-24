@@ -17,6 +17,7 @@
 
 use std::collections::VecDeque;
 
+use game_sim::object::ObjHandle;
 use neuron_core::math::Vector;
 
 /// `kCommInboxCapacity`.
@@ -561,6 +562,13 @@ pub trait CommHost {
     /// The object of an id (`CommObjectOf`, the client's objects): its
     /// position and radius, `None` without one.
     fn object(&self, id: u32) -> Option<(Vector, f32)>;
+    /// The world's object of an id (`WatchableOf(CommObjectOf(id))`), which
+    /// the channel watches: it lives on when the client lets go of it, as
+    /// with a ship that goes to another system.
+    fn watch(&self, id: u32) -> Option<ObjHandle>;
+    /// The place of a watched object while it lives
+    /// (`SimpleOfWatchable`), wherever it is.
+    fn watched(&self, speaker: ObjHandle) -> Option<Vector>;
     /// The player's object id (`GetPlayerObjRW()->get_id()`), its
     /// position (the HUD's target), `None` without one.
     fn player(&self) -> Option<(u32, Vector)>;
@@ -626,6 +634,8 @@ pub struct CommChannel {
     /// (`bWatchSpeaker`).
     speaker: u32,
     watch_speaker: bool,
+    /// The speaker's object in the world, which the watch follows.
+    watched: Option<ObjHandle>,
     timer: f32,
     ducking: bool,
     attenuation: f32,
@@ -772,6 +782,7 @@ impl CommChannel {
             self.ducking = false;
         }
         self.speaker = 0;
+        self.watched = None;
         self.timer = 0.0;
         self.attenuation = 0.0;
         self.duck_db = 0.0;
@@ -842,6 +853,7 @@ impl CommChannel {
         }
         self.complete = (msg.sender, msg.receiver, last);
         self.speaker = msg.sender;
+        self.watched = (msg.sender != 0).then(|| host.watch(msg.sender)).flatten();
         self.watch_speaker = msg.sender != 0;
         self.timer = 0.0;
         self.cursor = 0;
@@ -895,16 +907,17 @@ impl CommChannel {
         single_player: bool,
         completed: &mut Vec<CommCompleted>,
     ) -> bool {
-        let speaker_gone = |host: &dyn CommHost, s: u32| host.object(s).is_none();
-        if (self.watch_speaker && speaker_gone(host, self.speaker)) || self.lines.is_empty() {
+        let speaker_gone =
+            |host: &dyn CommHost, s: Option<ObjHandle>| s.and_then(|h| host.watched(h)).is_none();
+        if (self.watch_speaker && speaker_gone(host, self.watched)) || self.lines.is_empty() {
             self.stop_voice(host);
         } else {
             let current = self.lines[self.cursor];
             let mut pan_value = 0.0;
             if !host.space_script_camera()
                 && self.positional
-                && let (Some((speaker, _)), Some(view)) =
-                    (host.object(self.speaker), host.listener())
+                && let (Some(speaker), Some(view)) =
+                    (self.watched.and_then(|h| host.watched(h)), host.listener())
             {
                 pan_value = speaker_pan(speaker, &view, &host.sound());
             }
@@ -940,7 +953,7 @@ impl CommChannel {
             }
         }
         let mut busy = self.window_open && !self.window_close_request;
-        if !self.watch_speaker || !speaker_gone(host, self.speaker) {
+        if !self.watch_speaker || !speaker_gone(host, self.watched) {
             busy = true;
         } else if !busy {
             if self.linger > 0.0 {
@@ -1015,6 +1028,7 @@ impl CommChannel {
         self.was_busy = false;
         self.complete = (0, 0, 0);
         self.speaker = speaker;
+        self.watched = host.watch(speaker);
         self.window_open_request = true;
         self.window_close_request = false;
         self.window_open = true;
@@ -1095,7 +1109,10 @@ impl CommChannel {
                 }
             }
         }
-        if self.watch_speaker && host.object(self.speaker).is_none() && !self.window_close_request {
+        if self.watch_speaker
+            && self.watched.and_then(|h| host.watched(h)).is_none()
+            && !self.window_close_request
+        {
             self.close_window();
         }
     }
@@ -1263,6 +1280,12 @@ impl CommHost for DuckHost<'_> {
     }
     fn object(&self, id: u32) -> Option<(Vector, f32)> {
         self.inner.object(id)
+    }
+    fn watch(&self, id: u32) -> Option<ObjHandle> {
+        self.inner.watch(id)
+    }
+    fn watched(&self, speaker: ObjHandle) -> Option<Vector> {
+        self.inner.watched(speaker)
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.inner.player()
@@ -1677,6 +1700,8 @@ pub struct ClientComm<'a> {
     /// The sound listener (the active space camera): its orientation and
     /// position.
     pub listener: Option<[f32; 12]>,
+    /// `GetSpaceScriptCameraLatch`: a scene's camera has the view.
+    pub script_camera: bool,
     /// `GetIdsStringWWithRawFallback(ids, buffer, 0x100)`.
     pub ids_text: &'a dyn Fn(u32) -> Vec<u16>,
     /// The messages dispatched this update, for the oracle (PT20).
@@ -1769,6 +1794,9 @@ impl CommHost for ClientComm<'_> {
     fn listener(&self) -> Option<[f32; 12]> {
         self.listener
     }
+    fn space_script_camera(&self) -> bool {
+        self.script_camera
+    }
     fn sound(&self) -> CommSound {
         CommSound::from(&self.sound.sound_config())
     }
@@ -1843,6 +1871,13 @@ impl CommHost for ClientComm<'_> {
         let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
         let o = world.get(h)?;
         Some((o.engine.position, world.centered_radius(h)?.0))
+    }
+    fn watch(&self, id: u32) -> Option<ObjHandle> {
+        let h = self.objects.find(id, 0).and_then(|(_, o)| o.handle)?;
+        self.watched(h).map(|_| h)
+    }
+    fn watched(&self, speaker: ObjHandle) -> Option<Vector> {
+        self.world?.get(speaker).map(|o| o.engine.position)
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.player

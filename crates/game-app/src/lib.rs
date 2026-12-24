@@ -92,6 +92,7 @@ pub mod space_scene;
 pub mod space_state;
 pub mod star_sphere;
 pub mod star_system;
+pub mod start_folder;
 pub mod startup_config;
 pub mod story_star_model;
 pub mod sun_effect;
@@ -100,11 +101,13 @@ pub mod system_preloads;
 pub mod table_layouts;
 #[cfg(test)]
 mod test_fonts;
+pub mod thruster_sound;
 pub mod timing;
 pub mod tractor_beam;
 pub mod tradelane;
 pub mod ui_sounds;
 pub mod weapons_fx;
+pub mod window_gate;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
 /// log id up to severity 7, installed as the process's `tracing`
@@ -127,7 +130,7 @@ pub fn open_spew_log(user_root: &std::path::Path) {
 
 /// Start the client application: off Windows, only the banner.
 #[cfg(not(windows))]
-pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
+pub fn run(_start_server: session::StartLocalServer<'_>, _icon: &[u8]) -> io::Result<()> {
     writeln!(
         io::stdout().lock(),
         "Outpost:Frontier client (Neuron {})",
@@ -142,7 +145,7 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// work package P4.16: the renderer on the first hardware adapter or WARP,
 /// the audio device, the fonts and the UI manager, built from
 /// `NeuronComponents.ini` and `OutpostFrontier.ini` in the working
-/// directory and the data path), `PerfOptions.ini` saved with the mode the
+/// directory ([`start_folder`]) and the data path), `PerfOptions.ini` saved with the mode the
 /// device took, the startup movies, and the engine's frame on the client
 /// clock until the window closes. Then, as `WinMain` ends its start-up,
 /// the client's context ([`client::ClientContext`]) is built over the
@@ -162,12 +165,14 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// screens' event handlers; dumps take the renderer's screenshot and `key`
 /// posts to the window.
 ///
+/// `icon` is the program's `.ico` file, for the window.
+///
 /// An error that ends it goes to `FLSpew.txt` and into a box, as
 /// `ShowEngineFatalError` shows one: the game has no console (PT139). An
 /// oracle run shows no box, which would hold it.
 #[cfg(windows)]
-pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
-    let ended = run_client(start_server);
+pub fn run(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::Result<()> {
+    let ended = start_folder::enter().and_then(|()| run_client(start_server, icon));
     if let Err(e) = &ended {
         neuron_core::diag::dump(
             neuron_core::diag::DumpFlags::ERROR,
@@ -187,13 +192,13 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 
 /// [`run`] without its end.
 #[cfg(windows)]
-fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
+fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
     use neuron_client::platform::window::{Pump, Window, pump};
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};
     use neuron_client::render::ff::device::Backend as _;
     use neuron_client::user_state::{LEGACY_REGISTRY_KEY, UserPaths};
-    use neuron_client::window::{DisplayMode, WindowEvent};
+    use neuron_client::window::DisplayMode;
     use neuron_core::diag::tick_profile::{self, ClientTickSection};
     use neuron_core::time::InstantClock;
 
@@ -291,7 +296,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         height: taken.height,
         fullscreen: taken.fullscreen,
     };
-    let mut window = Window::new("Outpost:Frontier", mode).map_err(|e| failure(e.to_string()))?;
+    let mut window = Window::with_icon("Outpost:Frontier", mode, Some(icon))
+        .map_err(|e| failure(e.to_string()))?;
     // The callbacks the port has: the mouse speed (P4.11). The rest of the
     // options are the game's (P5).
     if let Some(applied) = &applied
@@ -824,6 +830,7 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
             let _ = writeln!(out, "timing: {line}");
         }
     };
+    let mut gate = window_gate::WindowGate::default();
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
         loop {
             // The last frame posted the quit (`PostQuitMessage`, by the state
@@ -862,6 +869,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     .unwrap_or_default();
                 cx.core.mouse_buttons = buttons;
                 let mut ime = w.ime();
+                // What the window said during an entry's waits (D1312).
+                let waited = cx.core.entry_wait.take_events();
                 cx.core.publish_script_events();
                 let pumped = {
                     let route = input_router::KeyRoute {
@@ -912,9 +921,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         wheel,
                     )
                     .serving(&mut serve);
-                    // What the window said during an entry's waits (D1312).
-                    for event in cx.core.entry_wait.take_events() {
-                        router.window_event(&event);
+                    for event in &waited {
+                        router.window_event(event);
                     }
                     let pumped = w.pump_routed(&mut entry_wait::AfterWait {
                         wait: &mut cx.core.entry_wait,
@@ -928,6 +936,12 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     }
                     pumped
                 };
+                if let Some(run) = cx.core.oracle.as_mut() {
+                    let (Pump::Events(events) | Pump::Quit(_, events)) = &pumped;
+                    for event in waited.iter().chain(events) {
+                        run.script.note_window(event);
+                    }
+                }
                 // The sounds' pause or resume the dispatches' requests asked for.
                 client::apply_sound_pauses(&mut cx);
                 cx.core.apply_script_events();
@@ -959,10 +973,22 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                         return finish(&mut states, &mut cx, &mut out);
                     }
                     Pump::Events(events) => {
-                        if events.contains(&WindowEvent::CloseRequested)
+                        let single_player = !cx.core.multiplayer;
+                        let was_active = gate.active();
+                        gate.events(&waited, single_player, None);
+                        if gate.events(&events, single_player, cx.interface.ui_mut())
                             && let Some(w) = window.take()
                         {
                             w.destroy();
+                        }
+                        // The C++'s DirectSound buffers have no global focus:
+                        // they are silent behind another application. An
+                        // oracle run is not.
+                        if gate.active() != was_active
+                            && cx.core.oracle.is_none()
+                            && let Some(audio) = cx.interface.audio_device()
+                        {
+                            audio.set_muted(!gate.active());
                         }
                     }
                 }
@@ -982,6 +1008,15 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     writeln!(out, "{line}")?;
                 }
                 return finish(&mut states, &mut cx, &mut out);
+            }
+
+            // `ClientPresentAllowed`: in single player no frame runs while
+            // another application is in front. An oracle run goes on.
+            if !gate.frame_runs() && cx.core.oracle.is_none() {
+                if let Some(t) = timer.as_mut() {
+                    t.drop_turn();
+                }
+                continue;
             }
 
             // TickClientFrame: the oracle's tick, the interface update, the
@@ -1051,6 +1086,9 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     taken.width.cast_signed(),
                     taken.height.cast_signed(),
                 );
+                if let Some(w) = window.as_ref() {
+                    w.mouse_after_reset();
+                }
             }
             if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
                 && let Some(w) = window.take()

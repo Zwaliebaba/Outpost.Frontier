@@ -277,6 +277,14 @@ fn compared(lines: &[String], last: u32) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// The `persistent = space` sounds of the data, and how many of them are
+/// held loaded (`PreloadClientSoundArchesByCategory(1)`).
+fn space_sounds(sound: &ClientSound) -> (usize, usize) {
+    let space = || sound.sounds.iter().filter(|a| a.persistence() & 1 != 0);
+    let held = space().filter(|a| a.use_count > 0);
+    (space().count(), held.count())
+}
+
 #[test]
 fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
     let text_dir = outdir().join("data/text");
@@ -325,6 +333,7 @@ fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
             keymap: Vec::new(),
             layout: Vec::new(),
             audio: game_app::oracle::audio::AudioLog::new(),
+            sources: Vec::new(),
             effects: Vec::new(),
             rand: Vec::new(),
             mission: Vec::new(),
@@ -355,10 +364,16 @@ fn the_opening_reaches_the_first_base_on_the_cpp_clients_frames() {
         &mut |_, _, _| {},
     );
     let mut frame = FrameState::default();
+    let mut in_space = (0, 0);
     while !cx.core.quit_posted && cx.core.frame < LAST_FRAME {
         tick_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         states.after_draw_current(&mut cx);
+        if cx.core.frame == LAND_FRAME - 10 {
+            in_space = space_sounds(&cx.interface.sound);
+        }
     }
+    // PT203: space holds its sounds loaded for the stay.
+    assert_eq!(in_space, (20, 20), "the space's sounds and those held");
     let _ = fs::remove_dir_all(&user);
     let lines = cx
         .core

@@ -390,13 +390,7 @@ impl<'a, B: Backend + 'static> UiHost<'a, B> {
     fn render(&mut self, instance: usize, mut flags: u32, scale: f32, extra: Option<u32>) {
         let matrix = (scale != 1.0).then(|| {
             flags |= 0x30;
-            let mut m = Matrix::IDENTITY;
-            for (i, row) in m.m.iter_mut().enumerate() {
-                for (j, v) in row.iter_mut().enumerate() {
-                    *v = ((if i == j { 1.0f64 } else { 0.0 }) * f64::from(scale)) as f32;
-                }
-            }
-            Transform::new(m, Vector::ZERO)
+            super::marker::scaled_identity(scale)
         });
         let request = DrawRequest {
             flags,
@@ -456,10 +450,7 @@ impl<'a, B: Backend + 'static> UiHost<'a, B> {
         let Some(id) = self.material_id(index) else {
             return;
         };
-        let mut words = [0u32; 4];
-        for (w, b) in words.iter_mut().zip(rgba) {
-            *w = ((f64::from(b) * 0.003_921_568_627_450_98) as f32).to_bits();
-        }
+        let mut words = super::marker::colour_words(rgba);
         let alpha = f64::from(f32::from_bits(words[3])) * f64::from(self.layer.opacity);
         words[3] = (alpha as f32).to_bits();
         let colour = PropertyValue {

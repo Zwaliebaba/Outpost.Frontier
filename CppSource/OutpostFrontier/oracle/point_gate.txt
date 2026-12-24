@@ -6,7 +6,7 @@
 # (AGENTS.md, decision O15).
 # The mission's scene at the start gives the ship back in frame 565 and ends an autopilot
 # before that, so the dock command comes after it. In the port's client the server lets the ship go in
-# frame 1485, when the tunnel makes its draws, and it is in ve03 from frame 1741 on.
+# frame 1485, when the tunnel makes its draws, and it is in ve03 from the end of frame 1741 on.
 # The options are the owner's with DIFFICULTY_SCALE = 0.00, so nothing damages the player's ship:
 # this run shows the pictures, it proves nothing about the player surviving here.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_gate.txt <out>
@@ -41,6 +41,13 @@ waitframe 1485
 srand 1
 waitframe 1587
 shot tunnel
+# The arrival's draws, as in jump_gate.txt: the angle at which the server puts the ship on the circle
+# about the gate, and the ships there. IT HIDES NOTHING BEFORE THE SWITCH: up to here every record is
+# compared with the numbers the run itself has drawn. shipview: the player's place and attitude from
+# the switch to the picture, in the log.
+waitframe 1742
+srand 1
+shipview player 185
 waitframe 1927
 dump arrival
 

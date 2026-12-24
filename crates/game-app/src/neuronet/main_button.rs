@@ -24,6 +24,7 @@ use neuron_client::ui::controls::button::ButtonWidget;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::hud::button_mover::{ButtonMover, ButtonScaler};
@@ -478,7 +479,7 @@ impl NnMainButton {
     pub fn mouse_pick_blocked(&self, ui: &mut Ui) -> bool {
         if self.gates.nn_screen_up
             || !ui.cursor_drawn
-            || ui.services.skip_local_server_tick()
+            || ui.services.server_tick_paused()
             || self.gates.in_transition
         {
             return true;
@@ -495,7 +496,7 @@ impl NnMainButton {
         if msg == 0x67 {
             if self.gates.nn_screen_up
                 || !ui.cursor_drawn
-                || ui.services.skip_local_server_tick()
+                || ui.services.server_tick_paused()
                 || self.gates.in_transition
             {
                 return false;
@@ -785,6 +786,11 @@ impl NnMainButton {
             );
         });
         self.scaled_background = made;
+        // It grows into the frame of the panel in the middle
+        // (`IsCentredChild`).
+        if let Some(n) = made.and_then(|b| ui.node_mut(b)) {
+            n.anchor = Anchor::Centre;
+        }
         let Some(mesh) = made
             .and_then(|b| ui.win_control_mut(b))
             .and_then(|c| c.mesh.as_mut())
@@ -814,6 +820,32 @@ impl NnMainButton {
             let lit =
                 button.is_some() && (button == self.open_button || button == self.closing_button);
             ui.property(root, Property::Other(0xc, usize::from(lit), 0));
+        }
+        self.sync_anchors(ui);
+    }
+
+    /// `NeuroNetShare` (`hud_widescreen.cpp`): on a wide surface the bar
+    /// sits at the right edge. The button that opens a panel leaves the
+    /// edge with its slide, so that the panel under it stands in the
+    /// middle, and a closing one goes back to it. The reference asks at
+    /// each call; here the share is set as the state changes.
+    fn sync_anchors(&self, ui: &mut Ui) {
+        let progress = if self.mover.is_active() && self.mover.duration > 0.0 {
+            Some(self.mover.elapsed / self.mover.duration)
+        } else {
+            None
+        };
+        for button in self.buttons.into_iter().flatten() {
+            let share = if self.open_button == Some(button) {
+                Anchor::Edge(progress.map_or(0.0, |p| 1.0 - p))
+            } else if self.closing_button == Some(button) {
+                Anchor::Edge(progress.unwrap_or(0.0))
+            } else {
+                Anchor::Inherit
+            };
+            if let Some(n) = ui.node_mut(button) {
+                n.anchor = share;
+            }
         }
     }
 
@@ -886,12 +918,12 @@ impl Widget for NnMainButton {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
-    /// `NN_MainButton::Update`: the base update, the slide and the scale
+    /// `NN_MainButton::Update` after the forced mission log (the client's,
+    /// `open_forced_mission_log`): the base update, the slide and the scale
     /// (with their finish handlers), the story star's tick (the client's,
     /// asked as `StoryStarTick` is called: decision O70), then the
     /// inventory re-open once the dealer window has gone, or while it is
-    /// still there. The multiplayer forced mission log is P6.1's; the
-    /// voice queue runs in the client (D2022).
+    /// still there. The voice queue runs in the client (D2022).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
         let dt = ui.frame_time;
@@ -901,6 +933,7 @@ impl Widget for NnMainButton {
         if self.scaler.update(ui, dt) {
             self.on_scale_finished(ui, id);
         }
+        self.sync_anchors(ui);
         ui.request(crate::client::ClientRequest::StoryStarTick);
         for after in [true, false] {
             let flag = if after {
@@ -1028,6 +1061,9 @@ pub fn system_init(
         ui.factory.register(CLASS_NAME, multiplayer_bar);
     }
     *window = ui.create_by_class(Some(CLASS), CLASS, None, &mut Payload::None);
+    if let Some(n) = window.and_then(|id| ui.node_mut(id)) {
+        n.anchor = Anchor::Edge(1.0);
+    }
     if !single_player {
         ui.factory.unregister(CLASS_NAME);
     }

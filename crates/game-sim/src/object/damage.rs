@@ -46,10 +46,13 @@ pub const CAUSE_GUN: DamageCause = 1;
 pub const CAUSE_MISSILE: DamageCause = 2;
 /// `DamageCause::Mine`.
 pub const CAUSE_MINE: DamageCause = 3;
-/// `DamageCause::Collision`.
+/// `DamageCause::Collision`: the explosion of an object that is destroyed
+/// (`EqObj::explode`, a container's, a counter-measure's).
 pub const CAUSE_COLLISION: DamageCause = 4;
-/// `DamageCause::Explosion`.
+/// `DamageCause::Explosion`: a guided munition's.
 pub const CAUSE_EXPLOSION: DamageCause = 5;
+/// A shield battery's list (`EqObj::use_shield_batteries`).
+pub const CAUSE_SHIELD_BATTERY: DamageCause = 0x13;
 
 /// `DamageEntry` (0xc bytes).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -526,10 +529,7 @@ pub fn destroy_equip(t: &DamageTarget<'_>, id: SubObjId, fate: Fate, list: &mut 
 /// (the server's, [`PendingLoot`]), and the stack is destroyed. Then the
 /// pod's entry with the fate (which the server may make a separation).
 pub fn destroy_cargo(t: &DamageTarget<'_>, id: SubObjId, fate: Fate, list: &mut DamageList) {
-    let cargo = match t.equipment.by_id(id).map(|e| &e.kind) {
-        Some(EquipKind::CargoPod(p)) => p.contents,
-        _ => None,
-    };
+    let cargo = t.equipment.pod_contents(id);
     if let Some(cargo) = cargo {
         if matches!(fate, Fate::Loot | Fate::LootSilent) {
             list.add_damage_entry(cargo, 0.0, Fate::Destroyed);
@@ -1298,12 +1298,10 @@ mod tests {
     fn hold() -> EquipManager {
         let mut m = EquipManager::default();
         let mut pod = equipment(crate::equip::classes::CARGO_POD, 0x30, 1);
-        if let EquipKind::CargoPod(p) = &mut pod.kind {
-            p.contents = Some(0x31);
-        }
         // Mounted (an unconnected external item reads as destroyed).
         if let Some(m) = &mut pod.mount {
             m.connected = true;
+            m.hardpoint = b"HpCargo01".to_vec();
         }
         if let Some(a) = &mut pod.attached {
             a.attachment = Some(crate::equip::Attachment::NonPhysical {
@@ -1313,8 +1311,9 @@ mod tests {
             });
         }
         m.add(pod);
-        m.add(equipment(crate::equip::classes::COMMODITY, 0x31, 2));
-        m.add(equipment(crate::equip::classes::COMMODITY, 0x32, 3));
+        let commodity = |id, nickname| equipment(crate::equip::classes::COMMODITY, id, nickname);
+        m.add_cargo(commodity(0x31, 2), Some(b"hpcargo01"));
+        m.add_cargo(commodity(0x32, 3), None);
         m
     }
 

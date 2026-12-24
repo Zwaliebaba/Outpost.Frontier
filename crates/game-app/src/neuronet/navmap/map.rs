@@ -27,6 +27,7 @@ const SPACE_OBJECTS_MAT: &[u8] =
 const ZOOMED_MAP: &[u8] = b"Interface\\NeuroNet\\NavMap\\NewNavMap\\zoomedmap_liberty.3db";
 /// The universe view's map.
 const PRETTY_MAP: &[u8] = b"Interface\\NeuroNet\\NavMap\\NewNavMap\\NAV_prettymap.3db";
+const LEGEND: &[u8] = b"Interface\\NeuroNet\\NavMap\\NewNavMap\\NAV_legend.3db";
 
 /// `kNavMapSystemExtent`: the system view's extents.
 const SYSTEM_EXTENT: f32 = 112_000.0;
@@ -149,9 +150,18 @@ fn set_colour(mesh: &dyn ControlMesh, rgba: [u8; 4]) {
 }
 
 /// `NavMapScaleMeshRotation`: the rotation times `factor`.
-fn scale_rotation(mesh: &mut dyn ControlMesh, factor: f32) {
+pub(super) fn scale_rotation(mesh: &mut dyn ControlMesh, factor: f32) {
     let t = mesh.transform();
     mesh.set_transform(Transform::new(scale(&t.rotation, factor), t.translation));
+}
+
+/// The mesh at `at`, its rotation's [0] times 1.175 and [4] times 1.5.
+fn place_stretched(mesh: &mut dyn ControlMesh, at: Vector) {
+    mesh.set_position(at);
+    let mut t = mesh.transform();
+    t.rotation.m[0][0] = (f64::from(t.rotation.m[0][0]) * 1.175) as f32;
+    t.rotation.m[1][1] = (f64::from(t.rotation.m[1][1]) * 1.5) as f32;
+    mesh.set_transform(t);
 }
 
 /// `ClientMeshLoadFromPath(path, material, 1)` through the interface's
@@ -208,6 +218,9 @@ pub(super) struct MapState {
     zoomed: Option<Box<dyn ControlMesh>>,
     zoomed2: Option<Box<dyn ControlMesh>>,
     pretty: Option<Box<dyn ControlMesh>>,
+    /// `LegendMesh`, loaded on its first draw.
+    legend: Option<Box<dyn ControlMesh>>,
+    legend_loaded: bool,
     /// `DigitMeshes`: the waypoint numbers 0 to 9.
     digits: Vec<Option<Box<dyn ControlMesh>>>,
     /// `Items`, in their list's order.
@@ -305,6 +318,8 @@ impl Default for MapState {
             zoomed: None,
             zoomed2: None,
             pretty: None,
+            legend: None,
+            legend_loaded: false,
             digits: Vec::new(),
             items: Vec::new(),
             player_item: None,
@@ -523,11 +538,7 @@ impl MapState {
             mesh.set_position(at);
         }
         if let Some(mesh) = self.pretty.as_deref_mut() {
-            mesh.set_position(at);
-            let mut t = mesh.transform();
-            t.rotation.m[0][0] = (f64::from(t.rotation.m[0][0]) * 1.175) as f32;
-            t.rotation.m[1][1] = (f64::from(t.rotation.m[1][1]) * 1.5) as f32;
-            mesh.set_transform(t);
+            place_stretched(mesh, at);
         }
     }
 
@@ -725,7 +736,11 @@ impl MapState {
         view_mode: i32,
         current_system: u32,
     ) {
-        let (pos, heading) = self.player_map_position(place);
+        let (pos, mut heading) = self.player_map_position(place);
+        if view_mode == 0 {
+            // Among the stars `PlayerMapPosition` gives no heading.
+            heading = 0.0;
+        }
         self.player_item = self.add_item(
             ui,
             2,
@@ -1109,8 +1124,8 @@ impl MapState {
     /// its size); in modes 4, 6 and 7 the zoomed map flat at -0.71. In a
     /// system the zones' shading, the terrain patches and the trade lanes
     /// come between the map and the markers, and the route lines after
-    /// them in both views; the group's markers come last. The legend is the
-    /// follow-ups'.
+    /// them in both views; the group's markers come last. Mode 4 draws the
+    /// legend over the flat map.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -1160,8 +1175,32 @@ impl MapState {
             ));
             host.submit_mesh(&*mesh, MeshPass::Render { flags: MAP_FLAGS });
             mesh.set_transform(saved);
+            if filter_mode == 4 {
+                self.draw_legend(ui, host);
+            }
         }
         host.window_view(None);
+    }
+
+    /// The legend (mode 4), loaded on its first use and placed at
+    /// `MeshPosition` with its rotation's [0] times 1.175 and [4] times 1.5
+    /// (`nn_navmap_draw.cpp:893-912`).
+    fn draw_legend(&mut self, ui: &mut Ui, host: &mut dyn DrawHost) {
+        if !self.legend_loaded {
+            self.legend_loaded = true;
+            self.legend = load(ui, LEGEND, b"");
+            let at = Vector::new(
+                self.mesh_position[0],
+                self.mesh_position[1],
+                self.mesh_position[2],
+            );
+            if let Some(mesh) = self.legend.as_deref_mut() {
+                place_stretched(mesh, at);
+            }
+        }
+        if let Some(mesh) = self.legend.as_deref() {
+            host.submit_mesh(mesh, MeshPass::Render { flags: MAP_FLAGS });
+        }
     }
 
     fn draw_items(

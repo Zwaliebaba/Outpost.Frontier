@@ -482,7 +482,7 @@ impl UiScroll {
         if let Some(back) = ui.take_scroll_value(id) {
             self.set_value(back);
         }
-        if ui.win_control(parent).is_some() {
+        if ui.is_win_control(parent) {
             let value = trunc_to_i32(f64::from(self.value));
             ui.property(parent, Property::ScrollChanged(id, value));
         }

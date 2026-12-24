@@ -767,4 +767,24 @@ fn with_pvp_off_players_ships_do_not_damage_each_other() {
     let before_blast = health(&cx, p2);
     world::destroy_object(&mut cx, mine, 1, 0);
     assert!(health(&cx, p2) < before_blast);
+
+    // PT273: off again, and the shooter has jumped out: `find_object` looks
+    // in the target's system, so nobody holds back what it left behind.
+    cx.logic.server_world.forbid_pvp = true;
+    let mine = cx
+        .world
+        .create_mine(
+            he01(),
+            &launch(MINE, p1_id, at(0.0, 0.0, 10.0), Vector::ZERO),
+        )
+        .unwrap();
+    assert!(cx.world.leave_system(p1).is_some());
+    let before_blast = health(&cx, p2);
+    let _ = cx.world.take_events();
+    shoot(&mut cx, p1_id);
+    assert_eq!(hits(cx.world.take_events()), 1);
+    let after_shot = health(&cx, p2);
+    assert!(after_shot < before_blast);
+    world::destroy_object(&mut cx, mine, 1, 0);
+    assert!(health(&cx, p2) < after_shot, "its mine");
 }

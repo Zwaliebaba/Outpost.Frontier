@@ -8,6 +8,7 @@
 //! interface (the tree, the screenshot, the key-map command, the key, the
 //! click) goes through [`OracleHost`].
 
+use neuron_client::window::WindowEvent;
 use neuron_core::math::Vector;
 
 use super::json::OracleJson;
@@ -1190,6 +1191,23 @@ impl OracleScript {
     /// its colour's brightest byte `byte`.
     pub fn note_nebula_flash(&mut self, byte: u8) {
         self.flash = (self.frame, byte);
+    }
+
+    /// The port's own `window` record: the desktop gave the window the
+    /// keyboard focus or took it, or made the program active or inactive,
+    /// between the frame named and the next. No comparison reads it: it is
+    /// there to tell a run that another program disturbed.
+    pub fn note_window(&mut self, event: &WindowEvent) {
+        let what = match event {
+            WindowEvent::FocusGained => "focus",
+            WindowEvent::FocusLost => "focus-lost",
+            WindowEvent::Activated(true) => "active",
+            WindowEvent::Activated(false) => "inactive",
+            _ => return,
+        };
+        let mut j = self.head("window");
+        j.str("event", what);
+        self.session.push(j.finish());
     }
 
     /// `Dump(label, tree, shot, cause)`.
@@ -2916,6 +2934,35 @@ wait 1
                 format!(
                     r#"{{"frame":1,"rec":"script","line":2,"text":"select he01_Trade_Lane_Ring_34","ok":true,"note":"id={id}"}}"#
                 ),
+            ]
+        );
+    }
+
+    /// The desktop's changes to the window are in the session's log.
+    #[test]
+    fn the_windows_focus_is_recorded() {
+        let mut s = OracleScript::start("wait 9\n", "s", "o");
+        s.frame_tick(&mut Host::default());
+        let before = s.session().len();
+        for event in [
+            WindowEvent::Activated(false),
+            WindowEvent::FocusLost,
+            WindowEvent::Resized {
+                width: 1,
+                height: 1,
+            },
+            WindowEvent::Activated(true),
+            WindowEvent::FocusGained,
+        ] {
+            s.note_window(&event);
+        }
+        assert_eq!(
+            s.session()[before..],
+            [
+                r#"{"frame":1,"rec":"window","event":"inactive"}"#,
+                r#"{"frame":1,"rec":"window","event":"focus-lost"}"#,
+                r#"{"frame":1,"rec":"window","event":"active"}"#,
+                r#"{"frame":1,"rec":"window","event":"focus"}"#,
             ]
         );
     }

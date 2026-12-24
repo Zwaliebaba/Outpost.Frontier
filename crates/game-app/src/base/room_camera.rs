@@ -56,6 +56,10 @@ pub struct CameraMove {
     pub duration: f32,
     /// `+0x1340`: the skip latch may end the move.
     pub skippable: bool,
+    /// `FRoomRuntime::OnEvent(0xf)` took the event with this move running:
+    /// the next update finishes it ([`CameraMove::skip`]) and calls its
+    /// callback, which the reference calls inside the event.
+    pub skip_asked: bool,
     /// `+0x1344`.
     pub elapsed: f32,
     pub from_quat: Quaternion,
@@ -85,6 +89,7 @@ impl Default for CameraMove {
             moving: false,
             duration: 0.0,
             skippable: false,
+            skip_asked: false,
             elapsed: 0.0,
             from_quat: identity,
             to_quat: identity,
@@ -277,6 +282,9 @@ impl CameraMove {
         dt: f32,
         skip_latch: bool,
     ) -> Option<CameraDone> {
+        if std::mem::take(&mut self.skip_asked) {
+            return self.skip(camera).flatten();
+        }
         if !self.moving {
             return None;
         }

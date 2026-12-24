@@ -203,7 +203,7 @@ impl Destruction {
         }
         // `FClientSimpleGameobj::Slot19c`: `set_hit_pts(0)` first.
         if let Some(o) = cx.world.get_mut(death.handle) {
-            o.simple.hit_pts = 0.0;
+            o.set_hit_pts(0.0);
         }
         if death.destroy_type == 0 {
             // `Slot15c(true)` in the delivery: the record and the world's
@@ -401,7 +401,8 @@ impl Destruction {
         }
     }
 
-    /// `Slot15c(true)` of a ship that landed (`Action_Land::update`): it is
+    /// `Slot15c(true)` of a ship that landed (`Action_Land::update`) or
+    /// jumped (`SetJumpState(2)`): it is
     /// marked done; the frame's reap takes the client's record and the
     /// client's hold of the world's object, whose own end is the server's.
     pub fn landed(&mut self, key: GameobjKey, h: ObjHandle, objects: &mut ClientObjects) {
@@ -436,7 +437,10 @@ impl Destruction {
                     };
                     cx.effects.clear_object_list(key.watch(), &host, cx.fx);
                 }
-                let _ = cx.objects.unregister(key);
+                let gone = cx.objects.unregister(key).and_then(|o| o.handle);
+                if let Some(h) = gone {
+                    cx.world.disconnect_client_lights(h);
+                }
                 // Its actions go with it (`~FClientGameobj`): a kept
                 // rock's explosion may still run.
                 if reap.handle.is_none() {

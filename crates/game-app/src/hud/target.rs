@@ -39,6 +39,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::immediate::{Immediate, capability};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -250,7 +251,9 @@ pub struct HudTarget {
     /// `ShownRank`, `Rank`.
     pub shown_rank: f32,
     pub rank: f32,
-    /// `bClearPlayerTarget`.
+    /// `bClearPlayerTarget`: the view object was hostile when it became the
+    /// view; without a view object then, the closest enemy is to be
+    /// targeted.
     pub clear_player_target: bool,
     /// `USER_CLEAR_TARGET` asked the player's target cleared, for the
     /// client to apply (`hud::apply_commands`).
@@ -305,7 +308,15 @@ pub struct HudTarget {
     /// id of the target found cloaked or beyond 10 km, for the client to
     /// clear when it is still the ship's target (`hud::apply_commands`).
     pub pending_lost_clear: Option<u32>,
+    /// The update found the hostile target gone (`HudPostCommand(0x26, 0)`):
+    /// the closest enemy to be targeted, with UI sound
+    /// [`TARGET_CHANGE_SOUND`] when there is one (`hud::apply_commands`,
+    /// after the clear).
+    pub pending_replacement: bool,
 }
+
+/// `ui_target_change`: the closest enemy took a lost one's place.
+pub const TARGET_CHANGE_SOUND: u32 = 0x23;
 
 /// The static controls' arguments (`0, 0, 0, 1, 0, 0, 1, 0, 0, 0`): no
 /// wire render and no clear render.
@@ -635,8 +646,38 @@ pub struct TargetView {
     /// object (`ClientObjDb_FindObject(id, 0)`; the client removes a done
     /// object at once, so "gone" covers the reference's done flag).
     pub lost: bool,
+    /// Its attitude towards the player's ship is hostile
+    /// (`GetAttitudeClass(player, view) == -1`).
+    pub hostile: bool,
     /// What the view camera and the sub-target pick read.
     pub geometry: view_camera::ViewGeometry,
+}
+
+/// `HudPostCommand(0xcc, 0)`, which the reference makes as it gives the
+/// player's ship a target: the panel's next update writes its names anew,
+/// which otherwise it does once a second. Not while the mouse pick is
+/// blocked, as the panel's handler then takes no command.
+pub fn refresh_labels(ui: &mut Ui) {
+    if super::contact_list::mouse_pick_blocked(ui) {
+        return;
+    }
+    if let Some(t) = ui
+        .find_by_name(NAME)
+        .and_then(|t| ui.widget_mut::<HudTarget>(t))
+    {
+        t.label_refresh_timer = 1.0;
+    }
+}
+
+/// The packets of a `SetTargetWithGuns` the panel hears of.
+pub(crate) fn given(
+    ui: &mut Ui,
+    change: crate::player_target::TargetChange,
+) -> Vec<game_sim::protocol::common::SetTarget> {
+    if change.post_fire_weapons {
+        refresh_labels(ui);
+    }
+    change.packets
 }
 
 /// Hands the panel the player's ship's target for its next update
@@ -687,7 +728,8 @@ impl HudTarget {
                 }
                 true
             }
-            // USER_TARGET, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            // USER_TARGET, USER_MINIMIZE_HUD (`HUD_Core` sends it): the
+            // panel toggled.
             0x5f | 0x6d => {
                 self.slot12(ui);
                 true
@@ -1473,7 +1515,8 @@ impl HudTarget {
     fn slot16(&mut self, ui: &mut Ui, view: Option<&TargetView>) {
         self.flash_sub_id = SUBOBJ_ID_NONE;
         self.sweep.cursor = 0;
-        if let Some(scanner) = ui.find_by_name(b"NN_Scanner") {
+        let scanner = ui.find_by_name(b"NN_Scanner");
+        if let Some(scanner) = scanner {
             ui.send_broadcast(scanner, 0xef02, 0, 0);
         }
         if let Some(view) = view.filter(|v| !v.lost)
@@ -1486,6 +1529,12 @@ impl HudTarget {
         other(ui, c.ship_name, 0x50, 1, 0x14);
         other(ui, c.subtarget_name, 0x50, 1, 0x14);
         self.sub_target_count = view.map_or(0, sub_target_total);
+        if let Some(view) = view.filter(|v| !v.lost) {
+            self.clear_player_target = view.hostile;
+            // `OpenScanner`: the scanner was open, so the new target is
+            // scanned at once (applied by the client).
+            self.pending_scan |= scanner.is_some();
+        }
         self.withdraw_trade = true;
     }
 
@@ -1661,6 +1710,12 @@ impl Widget for HudTarget {
         if self.mode != self.shown_mode {
             self.check_mode_buttons(ui, true);
         }
+        // The target was lost while hostile: the closest enemy next. The
+        // posted command's handler wants the mouse pick free.
+        if self.view_id.is_none() && self.clear_player_target {
+            self.clear_player_target = false;
+            self.pending_replacement = !super::contact_list::mouse_pick_blocked(ui);
+        }
         if self.expanded && self.mode != 1 {
             if self.shown_mode == 1 {
                 base::set_hidden_with_children(ui, id, true);
@@ -1784,8 +1839,8 @@ impl Widget for HudTarget {
     /// close button's and the toggle's clicks run `Slot12`; with a view
     /// object the sub-target arrows step its sub-targets and the comm
     /// button hails it, both served by the client as the click returns.
-    /// The group invite's and the trade's buttons show for another
-    /// player's ship only, which is multiplayer's (D2002). Nothing reaches
+    /// The group invite's and the trade's buttons, which show for another
+    /// player's ship, post their keys' commands (0xc9, 0xca). Nothing reaches
     /// `WinControl`'s handler.
     fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
@@ -1803,8 +1858,16 @@ impl Widget for HudTarget {
                 let next = Some(from) == self.c.next_button;
                 if next || Some(from) == self.c.previous_button {
                     self.step_sub_target(ui, next);
+                } else if Some(from) == self.c.request_group_button {
+                    if view.ship && view.caption.owner_player != 0 {
+                        ui.post_command(0xc9);
+                    }
+                    return 1;
                 } else if Some(from) == self.c.comm_button {
                     self.pending_hail = Some(view.id);
+                } else if Some(from) == self.c.trade_button {
+                    ui.post_command(0xca);
+                    return 1;
                 } else {
                     return 0;
                 }
@@ -1852,6 +1915,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     if let Some(n) = ui.node_mut(id) {
         n.set_name(Some(NAME));
         n.class_name = Some("HUD_Target");
+        // A wide surface's left edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = Anchor::Edge(-1.0);
     }
     if let Some(t) = ui.widget_mut::<HudTarget>(id) {
         t.hit_center = Vector::new(-0.387, -0.29, -1.0);
