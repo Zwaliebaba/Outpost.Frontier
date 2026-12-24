@@ -113,6 +113,7 @@ where
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a world (multiplayer, P5.10) only the
     // physics flag is raised.
+    link.receiver.player.forget_music();
     let system = player_system(link);
     match session.as_deref_mut() {
         Some(s) => {
@@ -452,6 +453,7 @@ where
         }
         None => enter(world),
     }
+    link.receiver.player.forget_music();
     link.send(ToServer::Client(ClientMessage::SystemSwitchOutComplete(
         game_sim::protocol::to_server::SystemSwitchOutComplete { value: ship_id },
     )));

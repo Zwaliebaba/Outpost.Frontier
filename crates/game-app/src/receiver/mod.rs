@@ -3855,6 +3855,14 @@ impl ClientReceiver {
 }
 
 impl PlayerState {
+    /// `StarSysEnter`'s music part (`star_sys.cpp:846-855`): what missions
+    /// ordered before, as in a base or in the system a jump leaves, and a
+    /// hit noted for the battle music are forgotten (PT266).
+    pub fn forget_music(&mut self) {
+        self.music.clear();
+        self.battle_noted = false;
+    }
+
     /// Whether the player's collisions are suppressed in the space frame of
     /// `dt` seconds, which it counts down (`StarSysCollisionFilter`'s test:
     /// up to and at the end).
