@@ -289,6 +289,19 @@ fn run_jump_steps<T>(
             } => world.beam_object(ship, position, orientation),
             crate::jump::JumpStep::Ended { ship } => world.set_control_exclusion(ship, 0),
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
+            crate::jump::JumpStep::Leave { ship } => {
+                let found = link.receiver.objects.find(ship, 1);
+                if let Some((key, h)) = found.and_then(|(k, o)| Some((k, o.handle?))) {
+                    world.set_collisions(h, false);
+                    // Its record goes in the frame's reap, and on a remote
+                    // server the client's own ship with it. In single player
+                    // the ship is the server's, which ends it now.
+                    app.destruction.landed(key, h, &mut link.receiver.objects);
+                    if world.config().single_player {
+                        world.mark_jumped_out(h);
+                    }
+                }
+            }
             crate::jump::JumpStep::DropTarget { ship } => {
                 let ship = link.receiver.objects.find(ship, 1);
                 if let Some(h) = ship.and_then(|(_, o)| o.handle) {
