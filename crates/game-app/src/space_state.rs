@@ -184,18 +184,28 @@ pub fn update_jumps<T>(
 ) {
     let player = link.receiver.player.character_id;
     let receiver = &mut link.receiver;
-    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = receiver
+    // `~FClientShipGameobj` takes the ship's jump with it.
+    let objects = &receiver.objects;
+    receiver
         .jumps
         .ships
-        .keys()
-        .filter_map(|&id| {
-            let h = receiver.objects.find(id, 1).and_then(|(_, o)| o.handle)?;
-            Some((id, h))
-        })
+        .retain(|&id, _| objects.find(id, 1).is_some());
+    // The ships in their list's order; one marked done is not updated
+    // (`Slot158`).
+    let ships: Vec<(u32, Option<game_sim::object::ObjHandle>)> = objects
+        .bucket(crate::objects::ClientObjectKind::Ship)
+        .filter(|(key, _)| !objects.is_done(*key))
+        .map(|(_, o)| (o.id, o.handle))
+        .filter(|(id, _)| receiver.jumps.ships.contains_key(id))
+        .collect();
+    let order: Vec<u32> = ships.iter().map(|(id, _)| *id).collect();
+    let handles: std::collections::BTreeMap<u32, game_sim::object::ObjHandle> = ships
+        .into_iter()
+        .filter_map(|(id, h)| Some((id, h?)))
         .collect();
     let steps = receiver
         .jumps
-        .update(&mut receiver.objects.rand, dt, player, &|id| {
+        .update(&mut receiver.objects.rand, dt, player, &order, &|id| {
             handles.get(&id).copied()
         });
     run_jump_steps(app, link, world, weapons, steps);
@@ -3589,6 +3599,19 @@ where
                     f.receive(&fuses, m, cx);
                 }
             });
+            let dying = std::mem::take(&mut app.fuses.dying);
+            let player = link
+                .receiver
+                .objects
+                .find(link.receiver.player.character_id, 1)
+                .and_then(|(_, o)| o.handle);
+            if let Some(player) = player
+                && let Some(packet) = crate::client_fuse::let_go_of_the_dying(world, player, &dying)
+            {
+                link.send(ToServer::Common(
+                    game_sim::protocol::CommonMessage::SetTarget(packet),
+                ));
+            }
         }
         // `GetClientSoundListenerObject()`: the active camera, where the
         // last frame left it; the solars around it are updated.
@@ -3623,18 +3646,35 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (requests, mut paused) = crate::space_frame::begin_simulation(
-            world,
-            &link.receiver.objects,
-            app.system,
-            local,
-            dt,
-        );
+        let requests = crate::space_frame::update_objects(world, &link.receiver.objects, local, dt);
         let mut reports = requests.messages;
         link.receiver
             .player
             .nn_voice_requests
             .extend(requests.voices);
+        // A missile near the player's ship makes its counter-measure
+        // droppers fire by themselves. The reference fires inside the
+        // object updates, the port right after them (PT181).
+        let droppers: Vec<crate::hud::fire::FireRequest> = requests
+            .droppers
+            .into_iter()
+            .map(|id| crate::hud::fire::FireRequest {
+                ids: vec![id],
+                target: None,
+            })
+            .collect();
+        player_fires(app, link, world, &mut weapons, single_player, &droppers);
+        // The rest of `FClientShipGameobj::update`, before the physics step
+        // too: a landing's clock (the ship's `ActionDB`), the bays, the jump.
+        {
+            let _profile = tick_profile::scope(ClientTickSection::Objects);
+            for (key, h) in update_lands(&mut link.receiver, world, dt) {
+                app.destruction.landed(key, h, &mut link.receiver.objects);
+            }
+            update_bays(&mut link.receiver, world, dt);
+            update_jumps(app, link, world, &mut weapons, dt);
+        }
+        let mut paused = crate::space_frame::begin_step(world, app.system, local, dt);
         // An AI traveller's lane that ends in the physics step is served
         // there, before the ship's next controller runs: the reference's
         // `LaneAction` calls the server's own wrapper (`Ship::
@@ -3684,11 +3724,6 @@ where
         physics_profile.stop();
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         speak_ship_reports(&mut link.receiver, world);
-        update_jumps(app, link, world, &mut weapons, dt);
-        for (key, h) in update_lands(&mut link.receiver, world, dt) {
-            app.destruction.landed(key, h, &mut link.receiver.objects);
-        }
-        update_bays(&mut link.receiver, world, dt);
         // `RequestLand`'s docking camera, over the landing's 3 s run.
         if let Some(frame) = link.receiver.docking_camera.take() {
             let ship = link
@@ -5302,13 +5337,39 @@ pub fn hud_fire<T, S>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     session: &mut S,
-    weapons: WeaponsFrame<'_>,
+    mut weapons: WeaponsFrame<'_>,
     fires: &[crate::hud::fire::FireRequest],
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
     S: Session + ?Sized,
 {
     let single_player = session.single_player();
+    player_fires(
+        app,
+        link,
+        session.world(),
+        &mut weapons,
+        single_player,
+        fires,
+    );
+}
+
+/// `CliShipFireWeapons` of the player's ship with the player's connection
+/// for each request, and what it sends to the server. Nothing without the
+/// player's ship.
+fn player_fires<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if fires.is_empty() {
+        return;
+    }
     let ship = link
         .receiver
         .objects
@@ -5320,12 +5381,12 @@ pub fn hud_fire<T, S>(
     let data = app.weapon_data.clone();
     let player_id = link.receiver.login.connection_id;
     let mut cx = crate::weapons_fx::FireCx {
-        world: session.world(),
+        world,
         objects: &mut link.receiver.objects,
         effects: &mut app.effects,
         db: &data.effects,
         cli: &data.cli,
-        fx: weapons.fx,
+        fx: &mut *weapons.fx,
         options: weapons.options,
         player: Some(ship),
         player_id,
@@ -5399,6 +5460,7 @@ pub fn sweep_weapons<T, S>(
         };
         app.equip_fx.sync(&mut cx);
         app.equip_fx.update(&mut cx);
+        app.weapons.destroyed_events(&mut cx);
         if !session.world_ref().config().single_player {
             app.weapons.update_sparks(&mut cx);
         }

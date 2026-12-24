@@ -790,6 +790,28 @@ impl AiWorld for World {
         )
     }
 
+    fn cargo_items(&self, h: ObjHandle) -> Vec<crate::ai::world::CargoItem> {
+        let Some(eq) = self.get(h).and_then(|o| o.as_equipped()) else {
+            return Vec::new();
+        };
+        eq.equipment
+            .traverse(crate::equip::types::CARGO, false)
+            .into_iter()
+            .filter_map(|s| {
+                let item = eq.equipment.get(s)?;
+                let EquipKind::Cargo(c) = &item.kind else {
+                    return None;
+                };
+                let arch = self.data().archetypes.equipment.get(&item.arch_id)?;
+                Some(crate::ai::world::CargoItem {
+                    id: item.id,
+                    class: arch.class(),
+                    count: c.count,
+                })
+            })
+            .collect()
+    }
+
     /// The item's state (`get_equipment_status`), the values the system
     /// manager reads (`get_equipment_val`) and a launcher's first barrel.
     /// A destroyed item, whose status call fails, reports
@@ -1154,6 +1176,16 @@ impl AiWorld for World {
                     kind,
                     target,
                     arg,
+                });
+                return 0;
+            }
+            // `EqObj::slot_58` is the server's too; its only caller reads
+            // no answer.
+            AiCommand::UseItem { equipment, count } => {
+                self.push_server_request(super::ServerRequest::UseItem {
+                    ship: h,
+                    equipment,
+                    count,
                 });
                 return 0;
             }
@@ -1840,17 +1872,24 @@ impl World {
             if self.get(h).is_none_or(|o| o.simple.owner_player != 0) {
                 continue;
             }
-            // `Slot00` returns at once without a current behaviour.
-            if self
-                .behavior_managers
-                .get(&h)
-                .is_none_or(|m| m.state.behavior == -1)
-            {
-                continue;
-            }
-            self.leaving_system_update(h, event.ship);
-            let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
+            self.dock_event_of(h, event);
         }
+    }
+
+    /// The type-3 event of one ship, as [`World::dock_event`] gives it to
+    /// each: the client gives it to the player's ship
+    /// (`IClientImpl::SendServerSystemSwitchOut`).
+    pub fn dock_event_of(&mut self, h: ObjHandle, event: &crate::ai::behavior::DockEvent) {
+        // `Slot00` returns at once without a current behaviour.
+        if self
+            .behavior_managers
+            .get(&h)
+            .is_none_or(|m| m.state.behavior == -1)
+        {
+            return;
+        }
+        self.leaving_system_update(h, event.ship);
+        let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
     }
 
     /// `StarSystem::notify_object_left(ObjId)` (`Server/server_classes.cpp:

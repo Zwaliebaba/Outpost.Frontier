@@ -50,6 +50,8 @@ pub const CAUSE_MINE: DamageCause = 3;
 pub const CAUSE_COLLISION: DamageCause = 4;
 /// `DamageCause::Explosion`.
 pub const CAUSE_EXPLOSION: DamageCause = 5;
+/// A shield battery's list (`EqObj::use_shield_batteries`).
+pub const CAUSE_SHIELD_BATTERY: DamageCause = 0x13;
 
 /// `DamageEntry` (0xc bytes).
 #[derive(Clone, Copy, Debug, PartialEq)]

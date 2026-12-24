@@ -822,6 +822,51 @@ impl PathfindManager {
         Some(Vector::new(-dir.x, -dir.y, -dir.z))
     }
 
+    /// `UserZoneContainsPoint(ProbePoint)`: whether the user zone lets a
+    /// target at `point` be chosen. Only a box looks at the point: a sphere
+    /// (modes 0 and 2) holds the ship itself or not, and one around an
+    /// object that is gone holds nothing, turned round or not.
+    pub fn user_zone_contains<W: AiWorld + ?Sized>(
+        &self,
+        world: &W,
+        ship: W::Handle,
+        point: Vector,
+    ) -> bool {
+        let Some(zone) = &self.user_zone else {
+            return true;
+        };
+        let center = match zone.mode {
+            0 => Some(zone.target_point),
+            2 => {
+                let Some(found) = world
+                    .handle_of(zone.target_key)
+                    .and_then(|h| world.inspect(h))
+                else {
+                    return false;
+                };
+                Some(found.position)
+            }
+            _ => None,
+        };
+        let inside = if let Some(center) = center {
+            let own = iface_position_or_zero(world.inspect(ship).as_ref());
+            let dx = e(own.x) - e(center.x);
+            let dy = e(own.y) - e(center.y);
+            let dz = e(own.z) - e(center.z);
+            e(zone.radius) * e(zone.radius) > (dz * dz + dy * dy) + dx * dx
+        } else {
+            zone.mode == 1 && {
+                let delta = sub(point, zone.box_center);
+                let local = neuron_core::math::transpose_transform(&zone.box_rotation, delta);
+                let (outside, clamped) = clamp_point_to_box_surface(zone.box_half_extent, local);
+                let d = sub(local, clamped);
+                // On the surface is not inside.
+                !outside && (e(d.y) * e(d.y) + e(d.z) * e(d.z)) + e(d.x) * e(d.x) > 0.0
+            }
+        };
+        inside != (zone.invert != 0)
+    }
+
     /// `ClassifyObstaclePhase` (`common_obstacleavoidance.cpp:1062`): of
     /// the scan list (mask 0xfd58) and the planets, moons and suns within
     /// 20 km, the obstacle whose inflated capsule holds the ship and lies

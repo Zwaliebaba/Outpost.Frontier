@@ -89,6 +89,10 @@ pub struct PlayerRequests {
     /// The voice lines the player's tractor asked for (`NnVoiceEnqueue(id,
     /// 0)`), in order.
     pub voices: Vec<(u32, bool)>,
+    /// The counter-measure droppers that saw a missile come at the ship
+    /// (`FCliCmDropperFx::notify`, `Event_0x19`), in order: each is fired
+    /// along its barrel (PT181).
+    pub droppers: Vec<SubObjId>,
 }
 
 /// `FCliTractorEquipFx::notify`'s lines of the player's tractor: loot
@@ -123,6 +127,11 @@ impl ServerHooks for PlayerRequests {
             && world.get(h).is_some_and(|o| o.as_ship().is_some())
         {
             self.voices.push((neuron_core::id::create_id(line), false));
+        }
+        // Only an object of this client is updated with its scanner on, so
+        // the dropper is the player's. The server fires the others'.
+        if event == EquipEvent::IncomingMissile {
+            self.droppers.push(equip);
         }
         if world.config().single_player {
             world.leave_equip_event(h, equip, event);
@@ -341,7 +350,8 @@ pub fn simulate(
     dt: f32,
     hits: &mut FrameHits,
 ) -> Vec<ToServer> {
-    let (mut out, mut paused) = begin_simulation(world, objects, system, player, dt);
+    let mut out = update_objects(world, objects, player, dt);
+    let mut paused = begin_step(world, system, player, dt);
     while paused {
         paused = world.resume_physics(system);
     }
@@ -349,21 +359,24 @@ pub fn simulate(
     out.messages
 }
 
-/// [`simulate`] up to the first lane that ends in the physics step
-/// ([`World::begin_physics`]): the messages and the lines so far, and
-/// whether it paused there for the server to serve the stop before
-/// [`World::resume_physics`].
-pub fn begin_simulation(
+/// The first part of [`simulate`], `ClientObjDb_UpdateAll`'s object
+/// updates ([`update_all`]): what the player's objects ask of the server and
+/// the client. What else the game objects' updates do (a landing's clock,
+/// the bays, the jumps) follows before [`begin_step`].
+pub fn update_objects(
     world: &mut World,
     objects: &ClientObjects,
-    system: u32,
     player: LocalPlayer,
     dt: f32,
-) -> (PlayerRequests, bool) {
-    let out = {
-        let _profile = tick_profile::scope(ClientTickSection::Objects);
-        update_all(world, objects, player.connection, dt)
-    };
+) -> PlayerRequests {
+    let _profile = tick_profile::scope(ClientTickSection::Objects);
+    update_all(world, objects, player.connection, dt)
+}
+
+/// [`simulate`] from the animations up to the first lane that ends in the
+/// physics step ([`World::begin_physics`]): whether it paused there for the
+/// server to serve the stop before [`World::resume_physics`].
+pub fn begin_step(world: &mut World, system: u32, player: LocalPlayer, dt: f32) -> bool {
     {
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
         world.update_anim(dt);
@@ -372,8 +385,7 @@ pub fn begin_simulation(
     if !world.config().single_player {
         world.set_client_collisions(system, player.connection, player.collisions_suppressed);
     }
-    let paused = world.begin_physics(system, dt);
-    (out, paused)
+    world.begin_physics(system, dt)
 }
 
 /// The tick profile's scopes over a part of the physics step, which may

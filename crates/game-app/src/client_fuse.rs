@@ -499,6 +499,22 @@ fn death_comm_to_player(key: GameobjKey, cx: &mut FuseCx<'_>) {
     }
 }
 
+/// The end of `FClientShipGameobj::Slot1c0`: the player's ship lets go of
+/// its target when that is a ship that speaks its last line (`dying`); the
+/// packet for the server (PT183).
+#[must_use]
+pub fn let_go_of_the_dying(
+    world: &mut World,
+    player: ObjHandle,
+    dying: &[ObjHandle],
+) -> Option<game_sim::protocol::common::SetTarget> {
+    let target = world.get(player)?.as_ship()?.target?;
+    if !dying.contains(&target) {
+        return None;
+    }
+    crate::player_target::set_target(world, player, None, game_sim::equip::SUBOBJ_ID_NONE)
+}
+
 /// A `SendServerBurnFuse` the receiver queued for the space frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FuseMessage {
@@ -513,6 +529,10 @@ pub struct FuseMessage {
 pub struct ClientFuses {
     /// Each object's fuses, in lighting order.
     pub lists: BTreeMap<GameobjKey, Vec<ClientFuse>>,
+    /// The ships whose `death_comm` was lit since the space frame last
+    /// looked: the player lets go of such a target
+    /// ([`let_go_of_the_dying`]).
+    pub dying: Vec<ObjHandle>,
 }
 
 impl ClientFuses {
@@ -523,6 +543,8 @@ impl ClientFuses {
         if info.lit != 0 {
             if self.ignite(db, message.key, info, cx) && info.fuse_id == create_id(b"death_comm") {
                 death_comm_to_player(message.key, cx);
+                let ship = cx.objects.get(message.key).and_then(|o| o.handle);
+                self.dying.extend(ship);
             }
         } else {
             self.unburn(message.key, info, cx);

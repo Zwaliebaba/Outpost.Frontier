@@ -806,6 +806,171 @@ fn a_destroyed_engine_puts_out_its_exhausts_and_voices_it() {
     assert_eq!(voices.len(), 1, "once");
 }
 
+/// `EquipDestroying` of the launchers (PT182): the live player hears one
+/// line for each kind, once; a gun's muzzle flash and turret sound end. A
+/// ship that is not the player's says nothing.
+#[test]
+fn a_lost_launcher_is_voiced_and_lets_go_of_its_effects() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    // The first gun with `auto_turret`, which the fighter's loadout lacks.
+    let turret = data
+        .archetypes
+        .equipment
+        .iter()
+        .find(|(_, a)| {
+            use game_sim::data::archetype::equipment::EquipmentKind;
+            matches!(&a.kind, EquipmentKind::Gun(g) if g.auto_turret)
+        })
+        .map(|(&id, _)| id)
+        .expect("an automatic turret");
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    world.load_system(create_id(b"he01"));
+    // King's ship of Mission 2 (guns, a missile launcher, a counter-measure
+    // dropper) and Juni's of Mission 5 (a mine dropper).
+    let ships = [
+        ship(&mut world, b"he_fighter", b"MSN02_King", 0.0),
+        ship(&mut world, b"ge_fighter", b"MSN05_Juni", 500.0),
+    ];
+    let mut objects = ClientObjects::default();
+    for h in ships {
+        let o = world.get(h).expect("ship");
+        let object = ClientObject {
+            id: o.simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: o.archetype,
+            handle: Some(h),
+            remote_physics: false,
+        };
+        objects.register(object, &world);
+    }
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    let mut effects = SpaceEffects::default();
+    let mut weapons = game_app::weapons_fx::WeaponsFx::default();
+    let options = SpawnOptions {
+        effects: true,
+        particles: true,
+    };
+    let lines = |world: &World,
+                 weapons: &mut game_app::weapons_fx::WeaponsFx,
+                 effects: &mut SpaceEffects,
+                 fx: &mut Hosts<Particles, RecordingSounds>,
+                 player: ObjHandle| {
+        weapons.sync_launchers(world, &objects, effects, &cli, fx);
+        let mut voices = Vec::new();
+        weapons.destroyed_events(&mut EquipFxCx {
+            world,
+            objects: &objects,
+            effects,
+            db: &db,
+            cli: &cli,
+            options,
+            fx,
+            dt: 1.0 / 30.0,
+            player_id: world.get(player).expect("ship").simple.id,
+            voices: &mut voices,
+            audio: 0,
+        });
+        voices.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let destroy = |world: &mut World, h: ObjHandle, mask: u32, seeking: Option<bool>| {
+        use game_sim::equip::EquipKind;
+        let eq = world.get_mut(h).unwrap().equipped.as_deref_mut().unwrap();
+        let slot = eq.equipment.traverse(mask, false).into_iter().find(|&s| {
+            let e = eq.equipment.get(s).unwrap();
+            !e.is_destroyed()
+                && match (&e.kind, seeking) {
+                    (EquipKind::Gun(g), Some(want)) => g
+                        .launcher
+                        .projectile
+                        .is_some_and(|p| (p.seeker != 0) == want),
+                    _ => true,
+                }
+        });
+        let item = eq.equipment.get_mut(slot.expect("the item")).unwrap();
+        item.destroy();
+        item.id
+    };
+    use game_sim::equip::types;
+    let [king, juni] = ships;
+    assert!(lines(&world, &mut weapons, &mut effects, &mut fx, king).is_empty());
+
+    // A gun with a flash at its barrel.
+    let gun = destroy(&mut world, king, types::GUN, Some(false));
+    let flash = effects
+        .particles
+        .insert(neuron_client::render::effects::particle::ParticleEffect::new(0));
+    let state = weapons.launchers.get_mut(&(king, gun)).unwrap();
+    state.muzzle = Some(flash);
+    let said = lines(&world, &mut weapons, &mut effects, &mut fx, king);
+    assert_eq!(said, [create_id(b"gun_destroyed")]);
+    assert_eq!(weapons.launchers[&(king, gun)].muzzle, None);
+    // Killed, it lives on in its bucket until the next walk.
+    let flash = effects.particles.get(flash);
+    assert!(flash.is_none_or(|f| f.base.dead()), "the flash is out");
+    assert!(lines(&world, &mut weapons, &mut effects, &mut fx, king).is_empty());
+
+    for (h, mask, seeking, line) in [
+        (king, types::GUN, Some(true), &b"launcher_destroyed"[..]),
+        (
+            king,
+            types::CM_DROPPER,
+            None,
+            b"countermeasure_dropper_destroyed",
+        ),
+        (juni, types::MINE_DROPPER, None, b"mine_dropper_destroyed"),
+    ] {
+        destroy(&mut world, h, mask, seeking);
+        let said = lines(&world, &mut weapons, &mut effects, &mut fx, h);
+        assert_eq!(said, [create_id(line)]);
+    }
+    // An automatic turret, by its archetype.
+    {
+        let eq = world
+            .get_mut(king)
+            .unwrap()
+            .equipped
+            .as_deref_mut()
+            .unwrap();
+        let slot = eq.equipment.traverse(types::GUN, false).into_iter();
+        let slot = slot.last().expect("a gun");
+        eq.equipment.get_mut(slot).unwrap().arch_id = turret;
+    }
+    let id = {
+        let eq = world.get(king).unwrap().equipped.as_deref().unwrap();
+        let slot = eq.equipment.traverse(types::GUN, false).pop().unwrap();
+        eq.equipment.get(slot).unwrap().id
+    };
+    let eq = world
+        .get_mut(king)
+        .unwrap()
+        .equipped
+        .as_deref_mut()
+        .unwrap();
+    eq.equipment.by_id_mut(id).unwrap().destroy();
+    let said = lines(&world, &mut weapons, &mut effects, &mut fx, king);
+    assert_eq!(said, [create_id(b"turret_destroyed")]);
+
+    // Another ship's gun is not the player's.
+    destroy(&mut world, juni, types::GUN, Some(false));
+    assert!(lines(&world, &mut weapons, &mut effects, &mut fx, king).is_empty());
+}
+
 /// `FClientShipGameobj::PlayCargoJettisonSound`: a jettison's cargo sound
 /// (`SND_CARGO_JETTISONED`, `cargo_jettison`) starts on the owner's ship at
 /// its `HP_bay_surface` (`ge_fighter`'s `HpBayDoor01`), in its own frame,
