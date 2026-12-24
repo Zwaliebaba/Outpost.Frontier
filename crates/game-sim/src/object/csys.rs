@@ -70,6 +70,20 @@ pub fn random_vector(radius: f32, rng: &mut CrtRand) -> Vector {
     Vector::new(r(e(x) * scale), r(e(y) * scale), r(scale * z))
 }
 
+/// `random_inside_sphere(|velocity|)`: the angular velocity
+/// `StarSystem::create_mine` and `create_counter_measure` give the new
+/// object; the length is `(x*x + y*y) + z*z` rooted and stored as a float.
+#[must_use]
+pub fn launch_spin(velocity: Vector, rng: &mut CrtRand) -> Vector {
+    let (x, y, z) = (
+        f64::from(velocity.x),
+        f64::from(velocity.y),
+        f64::from(velocity.z),
+    );
+    let speed = (x * x + y * y + z * z).sqrt() as f32;
+    random_inside_sphere(speed, rng)
+}
+
 /// `random_inside_sphere(radius)` (`Common/common_misc.cpp:527`): three
 /// draws; the radius is `u1^(1/3) * radius` (stored), `cos(theta) = 2 u2 -
 /// 1` (stored; the sine is taken of the unrounded value's arc cosine),

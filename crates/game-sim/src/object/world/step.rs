@@ -246,6 +246,17 @@ pub enum ServerRequest {
         /// The guided munitions the shot made, with their gun.
         guided: Vec<(crate::equip::SubObjId, ObjHandle)>,
     },
+    /// The same call for a mine or counter-measure dropper that fired: the
+    /// world paid for the shot and drew the spins inside the tick; the
+    /// server counts it, creates the munitions and tells the players.
+    Dropped {
+        /// The ship.
+        ship: ObjHandle,
+        /// The dropper.
+        equip: crate::equip::SubObjId,
+        /// One launch per barrel, with the munition's angular velocity.
+        shots: Vec<(crate::equip::launcher::ProjLaunchInfo, Vector)>,
+    },
     /// `slot_5c(Kind, &Target, &Second, Flag, Callback)` (`Ship::slot_5c`):
     /// a dock (0), formation (1) or trade-lane (2) request with the
     /// requesting behaviour as the callback.

@@ -416,6 +416,58 @@ fn the_mine_dropper_launches_through_create_mine() {
     launched_with(&mut cx, mines[0], expected[0].velocity);
 }
 
+/// PT332: an AI's order to its mine dropper (`UpdateMineDropState`,
+/// `DropAllMines`) lays the mine as the server's own shot does, with the
+/// same three draws, paid for once, and no second one before the refire
+/// delay.
+#[test]
+fn an_ai_order_drops_the_mine() {
+    use game_sim::ai::world::{AiCommand, AiWorld};
+    let laid = |by_ai: bool| {
+        let (mut world, mut logic) = setup("an AI's mine")?;
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let h = fighter(&mut cx, BASE, 0);
+        let dropper = item(&cx, h, types::MINE_DROPPER, None);
+        ready(&mut cx, h, dropper);
+        let mine_arch = cx.world.launcher_projectile(h, dropper).unwrap();
+        let held = stack(&cx, h, mine_arch.nickname);
+        for _ in 0..2 {
+            if by_ai {
+                let requests = cx.world.requests_of(|w| {
+                    let order = AiCommand::FireGuns {
+                        equipment: vec![dropper],
+                        target: None,
+                    };
+                    assert_eq!(AiWorld::command(w, h, order), 0);
+                });
+                game_logic::dock::server_requests(&mut cx, requests);
+            } else {
+                equip_fire::fire_weapons(&mut cx, h, &[dropper], None, -1);
+            }
+        }
+        let mines = of_kind(&cx, ObjectKind::Mine);
+        assert_eq!(mines.len(), 1, "by the AI: {by_ai}");
+        assert_eq!(fire_count(&cx, h, dropper), 1);
+        assert_eq!(
+            stack(&cx, h, mine_arch.nickname),
+            held - u32::from(mine_arch.requires_ammo)
+        );
+        let armed = cx.logic.objects.get(mines[0]);
+        assert!(armed.and_then(|o| o.mine.as_ref()).is_some());
+        let m = cx.world.get(mines[0]).unwrap();
+        let at = (m.archetype, m.engine.position, m.engine.orientation);
+        let velocity = cx.world.velocity(mines[0]);
+        Some((at, velocity, cx.world.rng().rand()))
+    };
+    let (Some(server), Some(ai)) = (laid(false), laid(true)) else {
+        return;
+    };
+    assert_eq!(ai, server);
+}
+
 #[test]
 fn the_counter_measure_dropper_launches_through_create_counter_measure() {
     let Some((mut world, mut logic)) = setup("counter-measure launch") else {

@@ -1036,6 +1036,41 @@ pub fn ai_fired(
     }
 }
 
+/// The server's part of an AI's dropper shot (the world's
+/// `ServerRequest::Dropped`, after the behaviour tick): the wrapper counts
+/// it and launches (`SrvMineDropper::launch`,
+/// `SrvCounterMeasureDropper::launch`), one munition per launch record. A
+/// dropper's shot has no fire notice; the munition's create tells of it.
+pub fn ai_dropped(
+    cx: &mut Cx<'_>,
+    ship: ObjHandle,
+    equip: SubObjId,
+    shots: &[(ProjLaunchInfo, Vector)],
+) {
+    let Listener::Live(index) = find_listener(cx, ship, equip) else {
+        return;
+    };
+    let Some((_, kind)) = wrapper_kind(cx, ship, index) else {
+        return;
+    };
+    count_shot(cx, ship, index);
+    for (shot, spin) in shots {
+        let Some((system, owner, arch)) = launch_owner(cx, ship, equip) else {
+            return;
+        };
+        let spawn = spawn_of(arch, owner, shot);
+        match kind {
+            ServerEquipKind::MineDropper(_) => {
+                crate::munitions::create_mine_spinning(cx, system, &spawn, equip, *spin);
+            }
+            ServerEquipKind::CounterMeasureDropper(_) => {
+                crate::munitions::create_counter_measure_spinning(cx, system, &spawn, equip, *spin);
+            }
+            _ => {}
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The observers' notices: each is the C++ call's site, sent through
 // replication's per-object fan-out.
