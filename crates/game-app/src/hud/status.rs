@@ -39,6 +39,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::page::EntryPayload;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -646,8 +647,14 @@ impl Status {
                 ..text(b"Normal", v(-0.513, -0.321, 0.0), 1.028, 0.03)
             },
         );
-        show_flags(ui, self.special_mode_text, false);
-        show_flags(ui, self.special_mode_text_cancel, false);
+        for caption in [self.special_mode_text, self.special_mode_text_cancel] {
+            show_flags(ui, caption, false);
+            // They span the screen and stay in its middle
+            // (`IsCentredChild`).
+            if let Some(n) = caption.and_then(|c| ui.node_mut(c)) {
+                n.anchor = Anchor::Centre;
+            }
+        }
         // `RebuildWeaponList` reads the player: the client runs it right
         // after the HUD's load ([`rebuild_at_create`]).
         self.loot_button = create_button_control(
@@ -1200,6 +1207,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     if let Some(n) = ui.node_mut(id) {
         n.set_name(Some(NAME));
         n.class_name = Some("HUD_Status");
+        // A wide surface's right edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = Anchor::Edge(1.0);
     }
     if let Some(w) = ui.widget_mut::<HudStatus>(id) {
         w.state.hit_center = v(0.418, -0.29, -1.0);

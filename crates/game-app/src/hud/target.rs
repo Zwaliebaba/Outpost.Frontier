@@ -39,6 +39,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::immediate::{Immediate, capability};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -1914,6 +1915,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     if let Some(n) = ui.node_mut(id) {
         n.set_name(Some(NAME));
         n.class_name = Some("HUD_Target");
+        // A wide surface's left edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = Anchor::Edge(-1.0);
     }
     if let Some(t) = ui.widget_mut::<HudTarget>(id) {
         t.hit_center = Vector::new(-0.387, -0.29, -1.0);

@@ -122,6 +122,181 @@ fn the_shutdown_deletes_every_elements_windows() {
     assert_eq!(events.borrow().input_focus(), None);
 }
 
+/// PT221: on a surface wider than 4:3 the HUD's corner windows, the
+/// NeuroNet's bar and the main menu's column stand at its edges, half the
+/// spare width (240 pixels at 1920x1080) from where a 4:3 one has them. The
+/// button that opens a panel takes its panel back to the middle, a closing
+/// one returns to the edge.
+#[test]
+fn a_wide_surface_has_the_corner_windows_at_its_edges() {
+    use crate::neuronet::main_button::{self, NnMainButton};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/hud.ini"
+    );
+    let text = std::fs::read_to_string(path).expect("the master copy's hud.ini");
+    for (width, height, spare) in [(1920, 1080, 240.0_f32), (1024, 768, 0.0)] {
+        let mut ui = Ui::new(Surface::new(width, height));
+        let _ = load_hud_elements(
+            &mut ui,
+            b".\\data\\interface\\hud.ini",
+            Some(text.clone().into_bytes()),
+            FACTORIES,
+            &mut |_| {},
+        );
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        main_button::system_init(&mut ui, &mut bar, true, true);
+        let bar = bar.expect("the bar");
+        let column = crate::intro::type_select::make_column(&mut ui);
+        crate::intro::type_select::build_column(&mut ui, column, false);
+        let named = |ui: &Ui, name: &str| {
+            let id = ui.find_by_name(name.as_bytes()).expect(name);
+            ui.shift_pixels_for(id) / spare.max(1.0)
+        };
+        let share = |on: f32| if spare > 0.0 { on } else { 0.0 };
+        for (name, edge) in [
+            ("HUD_Status", 1.0),
+            ("LootButton", 1.0),
+            ("SpecialModeText", 0.0),
+            ("SpecialModeTextCancel", 0.0),
+            ("HUD_Target", -1.0),
+            ("HUD_ContactList", -1.0),
+            ("HUD_Core", 0.0),
+            ("HUD_Maneuvers", 0.0),
+            ("NN_MainButton", 1.0),
+            ("NNInventoryButton", 1.0),
+            ("Version", 1.0),
+        ] {
+            assert_eq!(named(&ui, name), share(edge), "{name} at {width}");
+        }
+        let receiver = receiver::find(&ui).expect("the receiver");
+        assert_eq!(ui.shift_pixels_for(receiver) / spare.max(1.0), share(-1.0));
+        assert_eq!(ui.shift_pixels_for(column) / spare.max(1.0), share(-1.0));
+
+        // The inventory's button slides to the middle and back.
+        let button = ui.find_by_name(b"NNInventoryButton").unwrap();
+        let at_button = |ui: &Ui| ui.shift_pixels_for(button) / spare.max(1.0);
+        ui.with_widget(bar, (), |w, ui| {
+            let b = w.as_any_mut().downcast_mut::<NnMainButton>().unwrap();
+            b.open_panel(ui, bar, button, 0x66);
+        });
+        let mut way = vec![at_button(&ui)];
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+            way.push(at_button(&ui));
+        }
+        assert_eq!((way[0], way[60]), (share(1.0), 0.0));
+        assert!(way.windows(2).all(|w| w[1] <= w[0]), "{way:?}");
+        assert_eq!(named(&ui, "NNNavmapButton"), share(1.0), "the others stay");
+        main_button::on_modal_open(&mut ui);
+        way = vec![at_button(&ui)];
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+            way.push(at_button(&ui));
+        }
+        assert_eq!((way[0], way[60]), (0.0, share(1.0)));
+        assert!(way.windows(2).all(|w| w[1] >= w[0]), "{way:?}");
+    }
+}
+
+/// PT221: on every wide surface each control of the corner windows has the
+/// place on the screen that it has on a 4:3 surface of the same height,
+/// counted from its own edge; the cursor there finds the same control. On a
+/// 4:3 surface nothing is moved, to the bit.
+#[test]
+fn a_wide_surface_keeps_the_corner_windows_places_and_picks() {
+    use neuron_client::ui::tree::VISIBLE;
+    struct InFlight;
+    impl neuron_client::ui::services::UiServices for InFlight {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+    }
+    let load = |width: i32, height: i32| {
+        let mut ui = Ui::new(Surface::new(width, height));
+        ui.services = Box::new(InFlight);
+        ui.cursor_drawn = true;
+        let ini = &mut neuron_core::ini::IniReader::new();
+        let roots = [status::create, target::create, contact_list::create]
+            .map(|create| create(ini, &mut ui).and_then(|i| i.window()).expect("made"));
+        for _ in 0..60 {
+            ui.update_all(1.0 / 30.0);
+        }
+        (ui, roots)
+    };
+    // Each shown control's place and what the cursor finds there.
+    let places = |ui: &mut Ui, roots: [NodeId; 3]| {
+        let mut out = Vec::new();
+        for root in roots {
+            for id in ui.children(root) {
+                let node = ui.node(id).unwrap();
+                if node.flags & VISIBLE == 0 {
+                    continue;
+                }
+                let (name, offset) = (node.name().to_vec(), node.position);
+                let Some(control) = ui.win_control(id) else {
+                    continue;
+                };
+                let at = neuron_core::math::Vector::new(
+                    offset.x + control.offset.x,
+                    offset.y + control.offset.y,
+                    offset.z + control.offset.z,
+                );
+                let shift = ui.shift_pixels_for(id);
+                let (x, y, _) = ui
+                    .with_shift(shift, |ui| ui.camera.project(at))
+                    .expect("on the screen");
+                ui.cursor = (x.round() as i32, y.round() as i32);
+                let _ = ui.handle(neuron_client::ui::message::Input::Move {
+                    x: ui.cursor.0,
+                    y: ui.cursor.1,
+                });
+                let found = ui.hover().and_then(|h| ui.node(h));
+                out.push((name, x, y, found.map(|n| n.name().to_vec())));
+            }
+        }
+        out
+    };
+    for (width, height) in [
+        (1024, 768),
+        (1440, 1080),
+        (1280, 800),
+        (1920, 1200),
+        (1280, 720),
+        (1366, 768),
+        (1920, 1080),
+        (2560, 1440),
+        (2560, 1080),
+        (3440, 1440),
+    ] {
+        let narrow = height * 4 / 3;
+        let (mut plain, roots) = load(narrow, height);
+        let expected = places(&mut plain, roots);
+        let (mut wide, roots) = load(width, height);
+        let found = places(&mut wide, roots);
+        assert_eq!(expected.len(), found.len());
+        assert!(expected.len() > 10, "{}", expected.len());
+        let mut picked = 0;
+        for (e, f) in expected.iter().zip(&found) {
+            let name = String::from_utf8_lossy(&e.0).into_owned();
+            // The windows on the right end at the right edge.
+            let right = e.1 > narrow as f32 / 2.0;
+            let edge = if right { (width - narrow) as f32 } else { 0.0 };
+            let what = format!("{name} at {width}x{height}: {e:?}, {f:?}");
+            if width == narrow {
+                assert_eq!((e.1.to_bits(), e.2), (f.1.to_bits(), f.2), "{what}");
+            }
+            assert!((f.1 - e.1 - edge).abs() <= 1.5, "{what}");
+            // (1066 is not quite 4:3 of 800.)
+            assert!((f.2 - e.2).abs() <= 0.5, "{what}");
+            picked += usize::from(e.3.is_some());
+            assert_eq!(e.3, f.3, "{what}");
+        }
+        assert!(picked > 5, "{picked} controls under the cursor");
+    }
+}
+
 /// D1287, D2002 (decision O70): the target and status panels' handlers
 /// ask the client to apply what they left as they return; another
 /// handler asks nothing.

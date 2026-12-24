@@ -184,9 +184,14 @@ fn drop_recorded_draws(engine: &Engine<RecordingBackend>) {
 }
 
 fn engine() -> Engine<RecordingBackend> {
+    engine_of(1024, 768)
+}
+
+/// [`engine`] with a surface of the size.
+fn engine_of(width: u32, height: u32) -> Engine<RecordingBackend> {
     let mode = DisplayMode {
-        width: 1024,
-        height: 768,
+        width,
+        height,
         fullscreen: false,
     };
     let mut config = EngineConfig::new(outdir().join("data"), mode);
@@ -4055,13 +4060,17 @@ impl Played<'_, '_> {
     /// The left button pressed and released on a control, the pointer moved
     /// there first.
     fn click(&mut self, spec: &str) {
-        use neuron_client::input::mouse::MouseEvent;
         self.until(spec, |g| g.shows(spec));
         // The window's slide or growth over.
         self.frames(30);
-        let ui = self.ui();
-        let at = game_app::oracle::tree::aim_at(ui, spec).expect(spec);
-        ui.cursor = at;
+        let at = game_app::oracle::tree::aim_at(self.ui(), spec).expect(spec);
+        self.click_at(at);
+    }
+
+    /// The left button pressed and released with the cursor at a pixel.
+    fn click_at(&mut self, at: (i32, i32)) {
+        use neuron_client::input::mouse::MouseEvent;
+        self.ui().cursor = at;
         self.route(&mut |router| router.mouse_event(MouseEvent::Moved));
         self.frames(2);
         for down in [true, false] {
@@ -4189,6 +4198,16 @@ impl Played<'_, '_> {
 /// The game started without a script on the user folder `user` and played by
 /// `play`; `servers` counts the servers it starts.
 fn play_game(user: &Path, servers: &std::cell::Cell<u32>, play: &dyn Fn(&mut Played<'_, '_>)) {
+    play_game_with(engine(), user, servers, play);
+}
+
+/// [`play_game`] on an engine.
+fn play_game_with(
+    engine: Engine<RecordingBackend>,
+    user: &Path,
+    servers: &std::cell::Cell<u32>,
+    play: &dyn Fn(&mut Played<'_, '_>),
+) {
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         servers.set(servers.get() + 1);
         let info = LocalStartupInfo {
@@ -4202,7 +4221,7 @@ fn play_game(user: &Path, servers: &std::cell::Cell<u32>, play: &dyn Fn(&mut Pla
     };
     let mut t = 0.0;
     let mut cx = ClientContext::new(
-        engine(),
+        engine,
         ClientTiming::new(ManualClock::new(Some(1000))),
         None,
         &mut start,
@@ -4512,6 +4531,56 @@ fn the_bars_windows_close_by_their_own_button() {
             }
             assert_eq!(windows(game, window), [], "{window} at the end");
         }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PT221 in the whole client on a 1920x1080 surface: the main menu's column
+/// at the left edge and the NeuroNet's buttons at the right one are clicked
+/// where they are drawn, and the inventory opens in the middle and closes
+/// by its own button there.
+#[test]
+fn a_wide_picture_is_played_with_the_mouse_at_its_edges() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-wide-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let servers = std::cell::Cell::new(0);
+    play_game_with(engine_of(1920, 1080), &made, &servers, &|game| {
+        let at = |g: &mut Played<'_, '_>, spec: &str| {
+            game_app::oracle::tree::aim_at(g.ui(), spec).expect(spec).0
+        };
+        game.at_the_menu();
+        // 240 pixels are free on each side of the 4:3 picture.
+        let load = {
+            use game_app::oracle::tree;
+            let ui = game.ui();
+            let id = tree::resolve_target(ui, "text:LOAD GAME").expect("the button");
+            // The upper left corner of its text, and a little into it.
+            let p = ui.node(id).expect("the button").position;
+            let p = [p.x + 0.02, p.y - 0.005, p.z].map(f64::from);
+            tree::pixel_of(ui, id, p).expect("in view")
+        };
+        assert!(load.0 < 240, "{load:?}");
+        game.click_at(load);
+        game.until("the list", |g| g.shows("CharSelDesc"));
+        game.frames(60);
+        game_app::oracle::tree::row(game.ui(), "CharSelDesc 0").expect("the row");
+        game.click("LoadCharacter");
+        game.in_the_base();
+        game.frames(60);
+        let button = at(game, "NNInventoryButtonRoot");
+        assert!(button > 1680, "{button}");
+        game.click("NNInventoryButtonRoot");
+        game.until("the inventory", |g| g.shows("NN_Inventory"));
+        game.frames(60);
+        let close = at(game, "Inventory_Close");
+        assert!((960..1700).contains(&close), "{close}");
+        game.click("Inventory_Close");
+        game.frames(60);
+        assert!(!game.shows("NN_Inventory"));
     });
     let _ = fs::remove_dir_all(&dir);
 }

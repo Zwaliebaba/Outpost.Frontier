@@ -26,6 +26,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::page::EntryPayload;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -1215,6 +1216,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     if let Some(n) = ui.node_mut(id) {
         n.set_name(Some(NAME));
         n.class_name = Some("HUD_ContactList");
+        // A wide surface's left edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = Anchor::Edge(-1.0);
     }
     if let Some(list) = ui.widget_mut::<HudContactList>(id) {
         list.scroll_pos = 0;
@@ -1579,6 +1582,80 @@ mod tests {
         let first_rows: Vec<u32> = (0..25).map(|_| draw(&mut ui)).collect();
         assert_eq!(first_rows[..4], [1, 2, 3, 4]);
         assert_eq!(first_rows[24], 22, "{first_rows:?}");
+    }
+
+    /// PT221: on a wide surface the list lies at the left edge, and the
+    /// thumb of its scroll bar is picked up there and drags the list as on a
+    /// 4:3 one.
+    #[test]
+    fn a_wide_surface_drags_the_scroll_bar_at_its_edge() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        use neuron_client::ui::message::Input;
+        struct InFlight;
+        impl neuron_client::ui::services::UiServices for InFlight {
+            fn player_ship(&mut self) -> bool {
+                true
+            }
+        }
+        // The first shown row after each step of a drag down the bar, and
+        // the column it was made in.
+        let dragged = |width: i32| {
+            let mut ui = Ui::new(Surface::new(width, 768));
+            ui.services = Box::new(InFlight);
+            ui.cursor_drawn = true;
+            ui.frame_time = 1.0 / 30.0;
+            let id = create(&mut IniReader::new(), &mut ui)
+                .and_then(|i| i.window())
+                .unwrap();
+            let list = ui.widget_mut::<HudContactList>(id).unwrap();
+            list.entries = (0..30)
+                .map(|i| rebuild::ContactEntry {
+                    id: 100 + i,
+                    kind: 4,
+                    ..rebuild::ContactEntry::default()
+                })
+                .collect();
+            let bar = list.c.scroll.unwrap();
+            let mut host = neuron_client::ui::tree::QuadHost::default();
+            let mut frame = |ui: &mut Ui| {
+                ui.widget_mut::<HudContactList>(id).unwrap().drawn = true;
+                ui.update_all(1.0 / 30.0);
+                ui.draw_all(&mut host);
+                ui.widget::<HudContactList>(id).unwrap().scroll_pos
+            };
+            frame(&mut ui);
+            let thumb = ui.widget::<UiScroll>(bar).unwrap().thumb;
+            let at = ui.node(bar).unwrap().position;
+            let middle = Vector::new(
+                at.x + (thumb.x0 + thumb.x1) / 2.0,
+                at.y + (thumb.y0 + thumb.y1) / 2.0,
+                at.z,
+            );
+            let shift = ui.shift_pixels_for(bar);
+            let (x, y, _) = ui
+                .with_shift(shift, |ui| ui.camera.project(middle))
+                .expect("on the screen");
+            let (x, y) = (x.round() as i32, y.round() as i32);
+            let mut rows = Vec::new();
+            for step in 0..6 {
+                ui.cursor = (x, y + 4 * step);
+                let _ = ui.handle(Input::Move { x, y: y + 4 * step });
+                if step == 0 {
+                    assert_eq!(ui.hover(), Some(bar));
+                    let _ = ui.handle(Input::Button(MouseButton::LEFT_DOWN));
+                }
+                rows.push(frame(&mut ui));
+            }
+            (x, rows)
+        };
+        let (x, rows) = dragged(1024);
+        assert!(rows[5] > rows[0], "{rows:?}");
+        for width in [1228, 1366, 1792] {
+            let (wide_x, wide_rows) = dragged(width);
+            // The same distance from the left edge.
+            assert!((x - wide_x).abs() <= 1, "{width}: {x} and {wide_x}");
+            assert_eq!(rows, wide_rows, "{width}");
+        }
     }
 
     /// PT82: the reference renders the HUD's elements (`HudElementListRender`)

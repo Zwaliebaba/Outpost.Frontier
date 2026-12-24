@@ -5031,24 +5031,19 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             for slot in ui_sounds {
                 ui.services.play_or_rewind_ui_sound_slot(slot);
             }
-            // `FCommChannel::WindowTick`'s layout of channel A's window, over
-            // the interface's camera (`Win3DGetCamera`).
+            // `FCommChannel::WindowTick`'s layout of channel A's window.
             let channel = &slots.a.channel;
             let window = channel
                 .window_layout_due
                 .then_some((channel.window_open, channel.window_fraction));
-            let camera = ui.camera;
             let caption_ops = std::mem::take(&mut slots.a.channel.caption_ops);
             slots.b.channel.caption_ops.clear();
             crate::hud::receiver::apply_caption(ui, node, caption_ops);
             if let Some(r) = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node) {
                 r.slots = slots;
-                if let Some((open, fraction)) = window {
-                    r.window.open = open;
-                    r.window.open_fraction = fraction;
-                    r.window
-                        .layout(&mut |v| camera.project(v).map_or([0.0; 3], |(x, y, z)| [x, y, z]));
-                }
+            }
+            if let Some((open, fraction)) = window {
+                crate::hud::receiver::layout_window(ui, node, open, fraction);
             }
         });
         if let Some(run) = core.oracle.as_mut() {
