@@ -9,7 +9,7 @@ use game_sim::equip::{EquipKind, types};
 use game_sim::object::world::{ShipSpawn, WorldConfig, WorldEvent};
 use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use neuron_core::id::create_id;
-use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::math::{Matrix, Quaternion, Transform, Vector};
 use neuron_core::physics::StepMode;
 
 fn speed(v: Vector) -> f64 {
@@ -1058,6 +1058,57 @@ fn a_scanner_in_a_zone_loses_its_interference_only() {
         assert!(world.scan_list(ship).contains(&near), "the ship 1 km off");
         assert!(world.scan_list(near).contains(&ship), "and the other way");
     }
+}
+
+/// PT270: a multiplayer server has a player's ship in the zone where its
+/// client last reported it (`CSimple::update_zones`), not where the dead
+/// reckoning flies it on to between two reports: a client that falls silent
+/// on the way to a zone is not in it. Without a report there is no zone.
+#[test]
+fn a_players_zone_is_the_one_its_client_reports() {
+    let config = WorldConfig {
+        server_physics: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let system = create_id(b"he04");
+    let zone = create_id(b"Zone_he04_East_Dallas_radioactive_area");
+    world.load_system(system);
+    let mut zones = world.data().universe.system_zones(system);
+    let area = zones.find(|z| z.nickname == zone).expect("the zone");
+    let (centre, radius) = (area.pos, area.radius());
+    drop(zones);
+    let ship = fighter(&mut world, system, centre);
+    world.get_mut(ship).unwrap().simple.owner_player = 1;
+    let still = Quaternion::IDENTITY;
+    world.rc_begin(ship, centre, Vector::ZERO, still, Vector::ZERO);
+    let step = |world: &mut World, frames: u32| {
+        for _ in 0..frames {
+            world.step(system, 1.0 / 30.0);
+        }
+        let o = world.get(ship).expect("the ship");
+        (o.simple.zone, o.engine.position.z - centre.z)
+    };
+    assert_eq!(step(&mut world, 5).0, None, "no report yet");
+
+    // Two reports on the way in, 1000 m apart in a second, the last 100 m
+    // before the edge; then none for two seconds.
+    let ahead = |z: f32| Vector::new(centre.x, centre.y, centre.z + radius + z);
+    world.rc_set(ship, ahead(1100.0), still, 1.0);
+    step(&mut world, 30);
+    world.rc_set(ship, ahead(100.0), still, 2.0);
+    let (at, z) = step(&mut world, 60);
+    println!("the dead reckoning is {} m inside", radius - z);
+    assert!(z < radius - 1000.0, "it flew on into the zone");
+    assert_eq!(at, None, "the client was outside");
+
+    world.rc_set(ship, ahead(-200.0), still, 4.0);
+    assert_eq!(step(&mut world, 1).0, Some(zone), "and now inside");
+    let o = world.get(ship).unwrap();
+    assert!(o.simple.zone_immersion > 0.0);
 }
 
 #[test]

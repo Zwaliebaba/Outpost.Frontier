@@ -900,7 +900,8 @@ impl World {
     }
 
     /// `CSimple::update_zones`: the smallest zone with a physical effect at
-    /// the object's position, its drag modifier and interference, and the
+    /// the object's position (on a multiplayer server a player's object at
+    /// its client's latest report), its drag modifier and interference, and the
     /// immersion.
     pub(crate) fn update_zones(&mut self, h: ObjHandle) {
         let Some(obj) = self.objects.get(h) else {
@@ -915,7 +916,26 @@ impl World {
             }
             return;
         };
-        let pos = obj.engine.position;
+        let mut pos = obj.engine.position;
+        // `IsMPServer() && OwnerPlayer != 0`: a multiplayer server takes the
+        // place a player's object has by its client's latest report, not
+        // where the dead reckoning puts it (PT270).
+        let served = !self.config.single_player && self.config.server_physics;
+        if served
+            && obj.simple.owner_player != 0
+            && let Some(reports) = self.rc_simulation(h)
+        {
+            if reports.sample_count() == 0 {
+                // No report yet: no zone; the immersion stays.
+                if let Some(o) = self.objects.get_mut(h) {
+                    o.simple.zone = None;
+                    o.simple.zone_drag = None;
+                    o.simple.zone_interference = 0.0;
+                }
+                return;
+            }
+            pos = reports.latest_update();
+        }
         let found = self
             .physical_zone_at(system, pos)
             .map(|(z, i)| (z.nickname, z.drag_modifier, z.interference, i));
