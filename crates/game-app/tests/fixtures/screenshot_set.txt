@@ -215,3 +215,11 @@ ds-equip-new-ship           port-ds1 ds1 equip-new-ship           D1731
 ds-load-chosen              port-ds1 ds1 load-chosen              D1731
 ds-own-loaded               port-ds1 ds1 own-loaded               D1731
 ds-equip-loaded             port-ds1 ds1 equip-loaded             D1731
+ds-options                  port-ds1 ds1 options                  D1731
+ds-options-toggled          port-ds1 ds1 options-toggled          D1731
+ds-options-cancelled        port-ds1 ds1 options-cancelled        D1731
+ds-options-controls         port-ds1 ds1 options-controls         D1731
+ds-options-controls-2       port-ds1 ds1 options-controls-2       D1731
+ds-options-video            port-ds1 ds1 options-video            D1731
+ds-options-audio            port-ds1 ds1 options-audio            D1731
+ds-options-again            port-ds1 ds1 options-again            D1731

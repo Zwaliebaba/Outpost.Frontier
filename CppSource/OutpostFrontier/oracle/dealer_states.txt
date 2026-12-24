@@ -1,7 +1,8 @@
 # Oracle script (P0.5, P5.10, PT294): the dealers and the own inventory in the states a player
-# meets them in: beside a ship with mounted guns, before and after a sale, a purchase, a change of
-# ship and a load, and opened a second time. The other scripts open them with the new game's save,
-# which has no ship, so nothing was mounted beside a dealer in any run.
+# meets them in, beside a ship with mounted guns, before and after a sale, a purchase, a change of
+# ship and a load, and opened a second time; then every page of the options. The other scripts open
+# the dealers with the new game's save, which has no ship, so nothing was mounted beside one in any
+# run, and show the first page of the options only.
 # Run ds1, from the save the workflow's BaseFreeSave gives: no story mission, the new player's ship
 # (two guns, a shield, a countermeasure dropper), 20000 credits and rank 2, as the first ship on
 # sale asks for rank 1.
@@ -177,4 +178,39 @@ wait 330
 clickat RoomControl3
 wait 180
 dump equip-loaded
+command USER_CANCEL
+wait 120
+
+# The options from the pause menu: a general option changed and the change cancelled, then every
+# page (the controls with their second group) and the first one again.
+command USER_PAUSE
+wait 120
+clickat PauseButtonBox3
+wait 120
+dump options
+clickat opt_toggle 9
+wait 30
+dump options-toggled
+clickat opt_cancel_btn
+wait 30
+dump options-cancelled
+clickat keymapButton
+wait 120
+dump options-controls
+clickat IGroup_Btn_Row1
+wait 30
+dump options-controls-2
+clickat VideoButton
+wait 120
+dump options-video
+clickat AudioButton
+wait 120
+dump options-audio
+clickat interfaceButton
+wait 120
+dump options-again
+command USER_CANCEL
+wait 120
+dump options-closed
+
 quit

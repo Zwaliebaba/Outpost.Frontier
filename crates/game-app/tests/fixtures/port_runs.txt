@@ -195,9 +195,9 @@ port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-o
 # port-ds1 opens the dealers and the own inventory in the states a player meets them in
 # (dealer_states.txt, PT294) from ds1's user-start (BaseFreeSave with 20000 credits and rank 2):
 # beside mounted guns, before and after a gun is taken off, sold and bought, a commodity bought and
-# sold, a ship's package backed out of and bought, and the save loaded again. Every dump's tree is
-# compared, with the client's calls to the server.
-port-ds1   dealer_states.txt      ds1  equip-loaded  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,ship-dealer,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded  iclient,fade
+# sold, a ship's package backed out of and bought, the save loaded again, then every page of the
+# options. Every dump's tree is compared, with the client's calls to the server.
+port-ds1   dealer_states.txt      ds1  options-closed  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,ship-dealer,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded,options,options-toggled,options-cancelled,options-controls,options-controls-2,options-video,options-audio,options-again,options-closed  iclient,fade
 # port-h1, port-n1 and port-c1 (stream D, 2026-12-18) put the HUD scripts that cargo test judges
 # through the client's context (hud_data.rs, outpost-frontier's hud_flight.rs) through the
 # executable: the target and status panels' commands in flight (hud_panels.txt), the cargo

@@ -314,7 +314,7 @@ jobs:
         #          accepted (D1211)
         #   ds1    dealer_states.txt after BaseFreeSave with 20000 credits and rank 2: the
         #          dealers and the own inventory beside a ship with mounted guns, before and
-        #          after sales, purchases, a change of ship and a load (PT294)
+        #          after sales, purchases, a change of ship and a load (PT294), and the options pages
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -937,8 +937,8 @@ jobs:
           $result += RunOracle 'bk1' 'bar_know.txt' 'none' 1200
           # ds1: the dealers and the own inventory in the states a player meets them in
           # (dealer_states.txt, PT294): beside mounted guns, before and after a sale, a purchase, a
-          # change of ship and a load. Rank 2, as the first ship on sale asks for rank 1. Twenty
-          # minutes: about 7900 frames.
+          # change of ship and a load, then every options page. Rank 2, as the first ship on sale asks for rank 1. Twenty
+          # minutes: about 9100 frames.
           BaseFreeSave -Money '20000' -Rank '2'
           $result += RunOracle 'ds1' 'dealer_states.txt' 'none' 1200
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
