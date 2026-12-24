@@ -496,7 +496,7 @@ fn on_event(
         return crate::neuronet::scanner::on_event(ui, node, msg, blocked);
     }
     if ui.widget::<NnCommodityByBase>(node).is_some() {
-        let blocked = crate::neuronet::commodity_by_base::mouse_pick_blocked(ui, node);
+        let blocked = crate::hud::contact_list::mouse_pick_blocked(ui);
         return crate::neuronet::commodity_by_base::on_event(ui, node, msg, blocked);
     }
     // The edit box's face, a `UITextEdit`'s included (`NN_LoadSave`'s

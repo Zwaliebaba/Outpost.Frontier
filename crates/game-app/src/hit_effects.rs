@@ -50,6 +50,8 @@ fn r(v: f64) -> f32 {
 /// the surface normal toward the munition and the munition's velocity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MunitionHit {
+    /// The munition itself.
+    pub shot: ObjHandle,
     /// The object struck.
     pub target: ObjHandle,
     /// Its sub-object.

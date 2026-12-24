@@ -929,7 +929,7 @@ impl Widget for NavBar {
             if ui.services.nn_screen_up() {
                 return 0;
             }
-            if self.mover.is_active() {
+            if self.is_animating() {
                 return 1;
             }
             let Some(index) = self.buttons.iter().position(|b| b.control == from) else {
@@ -989,7 +989,7 @@ impl NavBar {
         {
             return;
         }
-        let _ = self.mover.finish(ui);
+        self.finish_slide(ui);
         if self.pending_character.is_some() {
             self.character_due = true;
         }
@@ -1568,9 +1568,7 @@ impl NavBar {
         if self.repair_redirect {
             return;
         }
-        if self.mover.is_active() {
-            let _ = self.mover.finish(ui);
-        }
+        self.finish_slide(ui);
         let Some(index) = self.buttons.iter().position(|b| b.kind == kind) else {
             return;
         };

@@ -1036,6 +1036,24 @@ pub fn make(ui: &mut Ui, button: NodeId, mut input: PlayerInfoInput) -> Option<N
     Some(id)
 }
 
+/// The open sheet reads the player's visit map as it is now, as
+/// `OnPlayerStats` reads it with each block (`GetPlayerVisitFlags`): a
+/// group met while the sheet is open joins its list.
+pub fn refresh_visits(ui: &mut Ui, visited: &BTreeMap<u32, u8>) {
+    if let Some(id) = find(ui)
+        && let Some(w) = ui.widget_mut::<NnPlayerInfo>(id)
+        && w.input.visit_flags != *visited
+    {
+        w.input.visit_flags.clone_from(visited);
+        // The constructor's, which the client may not have stored yet.
+        set_player_visit_flags(
+            &mut w.input.visit_flags,
+            group_id(b"he_p_grp"),
+            HE_P_GRP_VISIT_FLAGS,
+        );
+    }
+}
+
 /// `NnPlayerInfoOnPlayerStats` with an open window `id`.
 pub fn on_player_stats(ui: &mut Ui, id: NodeId, stats: &PlayerStats) {
     ui.with_widget(id, (), |w, ui| {
@@ -1166,6 +1184,35 @@ mod tests {
         make(&mut ui, CLASS);
         assert_eq!(deliver_player_stats(&mut ui, &stats), 1);
         assert_eq!(feeling(&ui), 1.0, "the sheet's");
+    }
+
+    /// A group met while the sheet is open is listed with the next block
+    /// (PT198).
+    #[test]
+    fn a_group_met_with_the_sheet_open_is_listed() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let button = ui.alloc(None);
+        let mut input = PlayerInfoInput::default();
+        input.visit_flags.insert(7, 1);
+        let id = make(&mut ui, button, input).expect("the sheet");
+        let stats = [block(&[], &[(7, 0.25), (8, -0.5)])];
+        let listed = |ui: &mut Ui| -> Vec<u32> {
+            assert_eq!(deliver_player_stats(ui, &stats), 1);
+            let sheet = ui.widget::<NnPlayerInfo>(id).unwrap();
+            sheet.factions.iter().map(|f| f.group).collect()
+        };
+        assert_eq!(listed(&mut ui), [7]);
+        refresh_visits(&mut ui, &BTreeMap::from([(7, 1), (8, 0x41)]));
+        let mut groups = listed(&mut ui);
+        groups.sort_unstable();
+        assert_eq!(groups, [7, 8]);
+        let sheet = ui.widget::<NnPlayerInfo>(id).unwrap();
+        let own = group_id(b"he_p_grp");
+        assert_eq!(
+            sheet.input.visit_flags.get(&own),
+            Some(&HE_P_GRP_VISIT_FLAGS)
+        );
     }
 
     /// Each shown row darkens its bar past the attitude: below 0 the

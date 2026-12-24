@@ -84,5 +84,6 @@ fn free_flight_replay_matches_the_oracle() {
     }
     print!("{summary}");
     let _ = fs::write(oracle.join("rust-sim-replay.txt"), &summary);
+    assert!(records > 0, "no records in {}", oracle.display());
     assert_eq!(mismatched, 0, "{summary}");
 }

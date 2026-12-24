@@ -96,6 +96,10 @@ or observable behavior.
   that compare with the C++ oracle's data dumps read `OUTPOST_DATA_DIR`
   and `OUTPOST_ORACLE_DIR` and return early with a printed notice when a
   variable is unset.
+- A test that compares with the C++ passes with a notice when the variable
+  of its folder is unset, so a workflow must run it with the folder.
+  `cargo xtask check-policy` finds the ones no workflow runs; name a test
+  program run by hand, with the reason, in `xtask/src/comparisons.rs`.
 - The DirectX 8.1 SDK headers and libraries in `CppSource/DX8/` are
   committed for the reference build (design/decisions.md O11). Commit no
   other SDK, and do not use these files outside `CppSource/`.

@@ -400,6 +400,7 @@ fn controllers_replay_the_oracle() {
     }
     print!("{summary}");
     let _ = std::fs::write(dir.join("rust-controller-replay.txt"), &summary);
+    assert!(checked > 0, "no controller inputs in {}", dir.display());
     assert_eq!(mismatched, 0, "{summary}");
 }
 

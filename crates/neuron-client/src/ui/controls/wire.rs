@@ -543,6 +543,12 @@ impl WireControl {
             return;
         }
         tell_parent(ui, id, 0x26, 0);
+        // The highlight (`SetProperty(0xc)`) the parent set on this button
+        // while it heard of the click, applied now (D347): a news headline
+        // or a job offer lights as it is picked.
+        if let Some(on) = ui.take_button_select(id) {
+            self.wire_state = (self.wire_state & 0xEF) | if on { 0x10 } else { 0 };
+        }
     }
 
     /// `SetProperty`'s own messages.

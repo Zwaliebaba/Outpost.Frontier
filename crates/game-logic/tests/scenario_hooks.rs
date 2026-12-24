@@ -244,6 +244,7 @@ fn scenarios_through_the_server_hooks() {
     }
     let mut summary = String::new();
     let mut gross = Vec::new();
+    let (mut judged, mut populations) = (0, 0);
     for path in scenario_files() {
         let Some(s) = parse(&path) else {
             let _ = writeln!(summary, "{}: does not parse", path.display());
@@ -372,9 +373,11 @@ fn scenarios_through_the_server_hooks() {
             continue;
         };
         let their_population = take_population(&mut theirs);
+        judged += 1;
         judge(&mut summary, &mut gross, dir, &s, &ai, &ours, &theirs);
         if population_ship(&path).is_some() {
             let their_ships = oracle_population(dir, &s.name);
+            populations += usize::from(!their_ships.is_empty());
             judge_population(
                 &mut summary,
                 &mut gross,
@@ -396,6 +399,8 @@ fn scenarios_through_the_server_hooks() {
     print!("{summary}");
     if let Some(dir) = &oracle {
         let _ = fs::write(dir.join("rust-scenario-hooks.txt"), &summary);
+        assert!(judged > 0, "no scenario's run in {}", dir.display());
+        assert!(populations > 0, "no population in {}", dir.display());
     }
     assert!(gross.is_empty(), "gross divergence: {gross:?}");
 }
