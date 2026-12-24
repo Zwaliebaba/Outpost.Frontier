@@ -107,13 +107,6 @@ pub enum EquipFxWrapper {
         /// The item read as destroyed once (its `EquipDestroying`, D1417).
         destroyed: bool,
     },
-    /// The lines of `FCliGunFx`, `FCliMineDropperFx` and `FCliCmDropperFx`
-    /// about their item's end; the rest of them is
-    /// [`crate::weapons_fx::WeaponsFx`]'s.
-    Launcher {
-        /// The item read as destroyed once (its `EquipDestroying`, D1417).
-        destroyed: bool,
-    },
     /// `FCliTractorEquipFx` (0x38 bytes): the beam and the operating effect
     /// while the tractor is on, and the sound of its switching off. Its
     /// failure lines are the player's update's
@@ -230,9 +223,6 @@ impl EquipFx {
                             EquipKind::Shield(_) => Some((e.id, Item::Shield)),
                             EquipKind::Tractor(_) => Some((e.id, Item::Tractor)),
                             EquipKind::ShieldGenerator(_) => Some((e.id, Item::ShieldGenerator)),
-                            EquipKind::Gun(_)
-                            | EquipKind::MineDropper(_)
-                            | EquipKind::CmDropper(_) => Some((e.id, Item::Launcher)),
                             _ => None,
                         })
                         .collect()
@@ -253,9 +243,6 @@ impl EquipFx {
                     },
                     Item::Shield => shield(cx, h, id),
                     Item::Tractor => tractor(cx, h, id, watch),
-                    Item::Launcher => EquipFxWrapper::Launcher {
-                        destroyed: item(cx.world, h, id).is_some_and(|e| e.is_destroyed()),
-                    },
                     Item::ShieldGenerator => EquipFxWrapper::ShieldGenerator {
                         destroyed: item(cx.world, h, id).is_some_and(|e| e.is_destroyed()),
                     },
@@ -333,7 +320,7 @@ impl EquipFx {
         }
     }
 
-    /// The shields', their generators', the launchers' and the thrusters' wrappers of `h`,
+    /// The shields', their generators' and the thrusters' wrappers of `h`,
     /// of every object without one, hear what was just done to their items
     /// (`FCliShieldEquipFx::notify`): a damage list the client delivers,
     /// before the pieces' debris and their draws, and the damage the local
@@ -507,7 +494,6 @@ enum Item {
     Cloak,
     Shield,
     ShieldGenerator,
-    Launcher,
     Tractor,
 }
 
@@ -556,31 +542,14 @@ fn voice(cx: &mut EquipFxCx<'_>, line: &[u8]) {
     cx.voices.push((neuron_core::id::create_id(line), false));
 }
 
-/// The line of a launcher's end (`FCliGunFx::notify`: a turret by
-/// `auto_turret`, a launcher by its munition's seeker, else a gun;
-/// `FCliMineDropperFx::notify`, `FCliCmDropperFx::notify`).
-fn launcher_line(cx: &EquipFxCx<'_>, h: ObjHandle, id: SubObjId) -> &'static [u8] {
-    match item(cx.world, h, id).map(|e| &e.kind) {
-        Some(EquipKind::MineDropper(_)) => b"mine_dropper_destroyed",
-        Some(EquipKind::CmDropper(_)) => b"countermeasure_dropper_destroyed",
-        Some(EquipKind::Gun(g)) if g.auto_turret => b"turret_destroyed",
-        Some(EquipKind::Gun(g)) if g.launcher.projectile.is_some_and(|p| p.seeker != 0) => {
-            b"launcher_destroyed"
-        }
-        _ => b"gun_destroyed",
-    }
-}
-
-/// `EquipDestroying` of a shield generator (`FCliShieldGenEquipFx::notify`),
-/// of a launcher ([`launcher_line`]) and of a thruster
-/// (`FCliThrusterEquipFx::notify`), once: the live player's line, and the
-/// thruster's exhaust out of its host's list.
+/// `EquipDestroying` of a shield generator (`FCliShieldGenEquipFx::notify`)
+/// and of a thruster (`FCliThrusterEquipFx::notify`), once: the live
+/// player's line, and the thruster's exhaust out of its host's list.
 fn destroyed_events(cx: &mut EquipFxCx<'_>, h: ObjHandle, id: SubObjId, w: &mut EquipFxWrapper) {
     let (line, seen, exhaust) = match w {
         EquipFxWrapper::ShieldGenerator { destroyed } => {
             (b"shield_destroyed".as_slice(), destroyed, None)
         }
-        EquipFxWrapper::Launcher { destroyed } => (launcher_line(cx, h, id), destroyed, None),
         EquipFxWrapper::Thruster {
             companion,
             host,
@@ -1575,9 +1544,7 @@ fn end(wrapper: EquipFxWrapper, host_present: bool, cx: &mut EquipFxCx<'_>) {
         }
         // `~FCliCloakEquipFx`'s `RemoveAppearanceInstanceValue` is the
         // space scene's: the value goes with the cloak or the model.
-        EquipFxWrapper::Cloak { .. }
-        | EquipFxWrapper::ShieldGenerator { .. }
-        | EquipFxWrapper::Launcher { .. } => {}
+        EquipFxWrapper::Cloak { .. } | EquipFxWrapper::ShieldGenerator { .. } => {}
         EquipFxWrapper::Shield {
             collapse_sound,
             rebuilt_sound,
