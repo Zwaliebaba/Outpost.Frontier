@@ -124,6 +124,8 @@ struct Hand {
     talked: u32,
     /// The run's name.
     name: &'static str,
+    /// [`Play::listens`].
+    listens: bool,
     /// [`Play::after`].
     after: &'static [(&'static str, &'static str)],
     /// The hand plays; else it only looks.
@@ -676,6 +678,12 @@ fn nags_of(homes: &mut BTreeMap<u32, u32>, cx: &Cx<'_>, s: &MissionScript) -> Na
         if *homes.entry(id).or_insert(here) != here {
             continue;
         }
+        // `RT_DEAF=<text id>`: a player who does not mind that one.
+        if let nags::NagKind::Dist(d) = &nag.kind
+            && std::env::var("RT_DEAF").is_ok_and(|t| t == d.fail_mad_lib.to_string())
+        {
+            continue;
+        }
         let nags::NagKind::Dist(d) = &nag.kind else {
             continue;
         };
@@ -987,7 +995,9 @@ fn step_for(
             let (_, at) = place(cx, id)?;
             // To it, then the fight.
             Some((
-                near(at, 1500.0, true).map_or(Step::Kill(id), |n| Step::Fight(id, Box::new(n.0))),
+                near(at, 1500.0, true)
+                    .filter(|_| length(minus(at, own.map_or(at, |o| o.2))) > 3000.0)
+                    .map_or(Step::Kill(id), |n| Step::Fight(id, Box::new(n.0))),
                 foe,
             ))
         }
@@ -1420,7 +1430,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     let last = match step {
         _ if hand.docking => 1800,
         Step::Through(..) => 1,
-        Step::Kill(_) if hand.frame - hand.killed < 300 => return,
+        Step::Kill(_) if hand.frame - hand.killed < 200 => return,
         Step::Kill(_) | Step::Fight(..) => 60,
         _ => 60 + tries.min(5) * 120,
     };
@@ -1715,6 +1725,8 @@ struct Play {
     start: MissionStart,
     /// How many missions, one after the other.
     count: u32,
+    /// The hand hears each talk out before it goes on.
+    listens: bool,
     /// What a player sees and the hand does not: the first trigger is not
     /// for now while the second one is active or has not been.
     after: &'static [(&'static str, &'static str)],
@@ -1847,8 +1859,14 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 }
                 recorded = oracle.mission.len();
             }
+            let speaks = hand.listens
+                && cx.interface.ui_mut().is_some_and(|ui| {
+                    game_app::hud::receiver::find(ui)
+                        .and_then(|n| ui.widget::<game_app::hud::receiver::HudReceiver>(n))
+                        .is_some_and(|r| r.slots.a.active || r.slots.b.active)
+                });
             let link = cx.core.link.as_ref();
-            if link.is_some_and(|l| !l.receiver.player.comm.player.records.is_empty()) {
+            if speaks || link.is_some_and(|l| !l.receiver.player.comm.player.records.is_empty()) {
                 hand.talked_at = hand.frame;
             }
             if std::env::var_os("RT_COMMS").is_some() {
@@ -1946,6 +1964,7 @@ fn play(p: &Play) -> Option<Hand> {
         Hand {
             name: p.name,
             after: p.after,
+            listens: p.listens,
             plays: true,
             ..Hand::default()
         },
@@ -2018,6 +2037,8 @@ fn ends_well_after(
         mission: (mission, slot),
         start,
         count,
+        // Mission 5's reminders come in their order only for one who does.
+        listens: mission == "Mission_05",
         after,
     };
     if let Some(hand) = play(&play_of) {
@@ -2173,6 +2194,15 @@ fn mission_09_is_played_to_its_end() {
         // Ozu fights in the nebula first, and leads from there.
         &[
             ("first_generator_dies", "nebula_wing_dies"),
+            // The base first; the patrols go when the player is there.
+            ("patrol1_detects_player", "at_blood_dragon_base"),
+            ("patrol1_near_player", "at_blood_dragon_base"),
+            ("patrol2_detects_player", "at_blood_dragon_base"),
+            ("patrol2_near_player", "at_blood_dragon_base"),
+            ("patrol3_detects_player", "at_blood_dragon_base"),
+            ("patrol3_near_player", "at_blood_dragon_base"),
+            ("patrol4_detects_player", "at_blood_dragon_base"),
+            ("patrol4_near_player", "at_blood_dragon_base"),
             ("last_generator_dies", "nebula_wing_dies"),
             ("ozu_sees_arch", "nebula_wing_dies"),
             ("a nag", "nebula_wing_dies"),
