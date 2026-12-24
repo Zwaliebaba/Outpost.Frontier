@@ -7428,7 +7428,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             session.world().keep_client_lights(None);
         }
         if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
-            crate::star_system::leave_own_system(session.world(), system);
+            crate::star_system::leave_own_system(session.world(), system, None);
         }
         // The flight's cursor goes with it: the arrow, the default again
         // (`space_state.cpp:1274`).
