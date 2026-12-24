@@ -1681,6 +1681,8 @@ impl<C: Clock> ClientCore<'_, C> {
         // in-process server's, so the port builds the maps here, into the new
         // receiver's mirrors (D1702).
         let data = session.world().data_arc();
+        // The new game data's slider: the reference's is the process's.
+        self.apply_rtc_slider(&data);
         self.between_servers = None;
         self.game_data = session
             .world()
@@ -1708,6 +1710,18 @@ impl<C: Clock> ClientCore<'_, C> {
         let dropped = link.receiver.login.server_disconnected;
         self.fail_with_box(login::connect_error_ids(result, dropped));
         false
+    }
+
+    /// `RtcSlider::set_slider`, the `rtc_performance` option's apply (not
+    /// before the option was applied): the process's one slider, which the
+    /// rooms' props, scenes, fog and character detail read, here on the
+    /// session's game data.
+    fn apply_rtc_slider(&self, game: &game_sim::data::config::GameData) {
+        if let Some(value) = self.preferences.perf.applied(b"rtc_performance")
+            && value.to_bits() != (-1.0f32).to_bits()
+        {
+            game.rtc_slider.slider.set(value);
+        }
     }
 
     /// [`Self::between_servers`] put in the place of the session and the link
@@ -8529,14 +8543,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
     let (interface, core) = (&mut cx.interface, &mut cx.core);
     let source = core.session.as_mut()?.world().data_host()?;
     let game = core.session.as_mut()?.world().data_arc();
-    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
-    // process's one slider, which the rooms' props, scenes, fog and
-    // character detail read (not before the option was applied).
-    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
-        && value.to_bits() != (-1.0f32).to_bits()
-    {
-        game.rtc_slider.slider.set(value);
-    }
+    core.apply_rtc_slider(&game);
     let single_player = !core.multiplayer;
     let frame = core.frame;
     // `GetPlayerShipArchetypeId`: the player's ship archetype as the

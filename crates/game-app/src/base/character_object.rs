@@ -71,6 +71,19 @@ impl CharacterLod {
         reports: &mut Reports,
     ) -> CharacterLod {
         let low_lod = game.rtc_slider.is_enabled(b"low_character_lod", reports);
+        Self::build_from(parts, game, engine, low_lod)
+    }
+
+    /// [`Self::build`] with the files' finest level (`low_lod` false) or
+    /// from the second on: a room's character asks the slider, a portrait
+    /// (`FEngineCharacterBodyDesc::SetPart`) always takes the finest.
+    #[must_use]
+    pub fn build_from(
+        parts: &[Option<&Bodypart>; 4],
+        game: &GameData,
+        engine: Option<&mut (dyn InstanceEngine + '_)>,
+        low_lod: bool,
+    ) -> CharacterLod {
         let meshes = parts.map(|p| p.filter(|p| !p.mesh.is_empty()).map(|p| p.mesh.clone()));
         let mut lod = CharacterLod::default();
         let Some(engine) = engine else {
