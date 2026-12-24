@@ -549,13 +549,20 @@ impl Game<'_, '_> {
         self.click(char_select::CMD_NEW);
         self.type_name(name);
         let page = self.character_page();
-        assert_eq!(self.characters(page).0, all);
+        self.lists(page, all);
     }
 
     /// Back from the character page: the player is logged out.
     fn leave_character_page(&mut self) {
         self.character_page();
         self.click(char_select::CMD_BACK);
+    }
+
+    /// The page's table shows these names, now or soon, and goes on to.
+    fn lists(&mut self, page: NodeId, names: &[&str]) {
+        self.until("list of the characters", |g| g.characters(page).0 == names);
+        self.frames(5);
+        assert_eq!(self.characters(page).0, names);
     }
 
     /// The names in the page's table and the message of the day.
@@ -1286,7 +1293,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             let cell = 1;
             let press = ChildMessage::TableCellPress { from: table, cell };
             game.ui().send_child_message(page, &press);
-            assert_eq!(game.characters(page).0, order);
+            game.lists(page, &order);
         }
 
         // King selected and deleted: no first, then yes.
@@ -1306,7 +1313,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             let shown = game.characters(page).0;
             assert_eq!(shown.len(), left, "{shown:?}");
         }
-        assert_eq!(game.characters(page).0, ["Juni", "trent"]);
+        game.lists(page, &["Juni", "trent"]);
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
@@ -1323,7 +1330,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.type_name("Nova");
         let page = game.character_page();
         // Still by rank.
-        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+        game.lists(page, &["Nova", "trent", "Juni"]);
 
         // Juni replaced (D1315). The old one that stays leaves nothing
         // created and leads back to the character page.
@@ -1334,7 +1341,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let text = game.click_error("refused delete");
         assert_eq!(text, "73b", "the character was not destroyed");
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+        game.lists(page, &["Nova", "trent", "Juni"]);
 
         // A new one refused after the delete: the player is told and still
         // on the page, where Juni is no name of his any more.
@@ -1347,7 +1354,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         mode(game, Characters::Served);
         game.type_name("Juni");
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "Juni", "trent"]);
+        game.lists(page, &["Nova", "Juni", "trent"]);
 
         // No answer after the delete: the player is told before the server
         // page.
@@ -1364,7 +1371,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "trent"]);
+        game.lists(page, &["Nova", "trent"]);
 
         // Escape leaves the server at once.
         let left = game.remote.borrow().as_ref().unwrap().left;
@@ -1447,7 +1454,7 @@ fn the_real_server_takes_the_clients_login() {
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::Yes);
                 let page = game.character_page();
-                assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+                game.lists(page, &["juni", "Trent"]);
                 let new = saves();
                 assert_eq!(new.len(), 1);
                 assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
@@ -1457,7 +1464,7 @@ fn the_real_server_takes_the_clients_login() {
                 assert!(id.is_some(), "found by its name");
             }
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
+            game.lists(page, &["juni", "Trent"]);
             if join == 1 {
                 let table = game.find::<UiFastTable>().unwrap();
                 game.ui().with_widget(table, (), |w, ui| {
@@ -1635,7 +1642,7 @@ fn the_pause_menu_leaves_a_server() {
         for _ in 0..2 {
             game.pause_menu(1);
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["Juni"]);
+            game.lists(page, &["Juni"]);
             assert_eq!(game.players(), 1, "still on the server");
             game.load_the_first();
         }
@@ -1841,7 +1848,7 @@ fn a_dead_player_respawns_on_the_server() {
                 }
                 1 => {
                     let page = game.character_page();
-                    assert_eq!(game.characters(page).0, ["Juni"]);
+                    game.lists(page, &["Juni"]);
                     game.load_the_first();
                 }
                 _ => {
@@ -3514,7 +3521,7 @@ fn a_character_outlives_its_server() {
             game.choose_server();
             game.click(server_select::CMD_CONNECT);
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["Juni"]);
+            game.lists(page, &["Juni"]);
             game.ask_for_row(1);
             game.until("space", |g| {
                 g.states.current() == Some(EnvironmentKind::Space)
@@ -4900,7 +4907,7 @@ fn an_account_is_in_use_until_its_player_leaves() {
 
             second.click(server_select::CMD_CONNECT);
             let page = second.character_page();
-            assert_eq!(second.characters(page).0, ["Ann"]);
+            second.lists(page, &["Ann"]);
             second.load_the_first();
         });
     });

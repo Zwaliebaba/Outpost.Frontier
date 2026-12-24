@@ -148,6 +148,10 @@ pub fn load_selected_character(
         .accounts
         .account_dir(&account)
         .join(String::from_utf8_lossy(&record.file_name).as_ref());
+    if cx.world.config().single_player {
+        // The game goes on from what is on the disk.
+        cx.logic.saves.files.finish();
+    }
     let text = cx
         .logic
         .saves

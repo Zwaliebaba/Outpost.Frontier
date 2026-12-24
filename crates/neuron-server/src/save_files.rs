@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 
 /// A new save while it is written: a file of its own, which takes the old
@@ -101,13 +102,15 @@ pub struct FailedSave {
     pub failure: Failure,
 }
 
-fn write(path: &Path, temp: Option<PathBuf>, bytes: &[u8]) -> Result<(), Failure> {
-    let draft = match temp {
-        Some(temp) => Draft::new(temp, path),
-        None => Draft::beside(path),
-    };
-    let draft = draft.map_err(|_| Failure::Open)?;
-    draft.finish(bytes).map_err(|_| Failure::Write)
+impl Save {
+    fn write(&self) -> Result<(), Failure> {
+        let draft = match &self.temp {
+            Some(temp) => Draft::new(temp.clone(), &self.path),
+            None => Draft::beside(&self.path),
+        };
+        let draft = draft.map_err(|_| Failure::Open)?;
+        draft.finish(&self.bytes).map_err(|_| Failure::Write)
+    }
 }
 
 /// One piece of the thread's work.
@@ -139,9 +142,10 @@ impl Writer {
 
 /// A save handed over and not known to be written.
 struct Waiting {
-    path: PathBuf,
-    bytes: std::sync::Arc<[u8]>,
-    owner: Option<u32>,
+    save: Arc<Save>,
+    /// A test's own work in place of the save.
+    #[cfg(test)]
+    job: Option<Job>,
 }
 
 /// The saves on the disk and those on their way there. One thread writes
@@ -159,70 +163,84 @@ pub struct SaveFiles {
 impl SaveFiles {
     /// Hands `save` over to the thread.
     pub fn write(&mut self, save: Save) {
-        let bytes: std::sync::Arc<[u8]> = save.bytes.into();
-        let waiting = Waiting {
-            path: save.path.clone(),
-            bytes: std::sync::Arc::clone(&bytes),
-            owner: save.owner,
-        };
-        let Save { path, temp, .. } = save;
-        self.hand_over(waiting, Box::new(move || write(&path, temp, &bytes)));
+        self.hand_over(Waiting {
+            save: Arc::new(save),
+            #[cfg(test)]
+            job: None,
+        });
     }
 
-    fn hand_over(&mut self, waiting: Waiting, job: Job) {
-        self.waiting.push_back(waiting);
+    #[cfg_attr(not(test), allow(unused_mut))]
+    fn hand_over(&mut self, mut waiting: Waiting) {
         if self.writer.is_none() {
             self.writer = Writer::start().ok();
         }
-        // Without a thread the caller does it, after what a thread did.
-        let job = match &self.writer {
-            Some(writer) => writer.jobs.send(job).err().map(|e| e.0),
-            None => Some(job),
-        };
-        if let Some(job) = job {
-            self.wait(1);
-            let result = job();
-            self.done(result);
+        let save = Arc::clone(&waiting.save);
+        let job: Job = Box::new(move || save.write());
+        #[cfg(test)]
+        let job = waiting.job.take().unwrap_or(job);
+        self.waiting.push_back(waiting);
+        match &self.writer {
+            // An ended thread is noticed where its answer is missed.
+            Some(writer) => drop(writer.jobs.send(job)),
+            // No thread can be made: the caller does it.
+            None => {
+                let result = job();
+                self.done(result);
+            }
         }
     }
 
     /// The oldest waiting save's end.
     fn done(&mut self, result: Result<(), Failure>) {
-        let Some(Waiting { path, owner, .. }) = self.waiting.pop_front() else {
+        let Some(Waiting { save, .. }) = self.waiting.pop_front() else {
             return;
         };
         if let Err(failure) = result {
             self.failed.push(FailedSave {
-                path,
-                owner,
+                path: save.path.clone(),
+                owner: save.owner,
                 failure,
             });
         }
     }
 
-    /// Waits until only `left` saves are on their way.
-    fn wait(&mut self, left: usize) {
-        while self.waiting.len() > left {
-            let result = self.writer.as_ref().and_then(|w| w.done.recv().ok());
-            self.done(result.unwrap_or(Err(Failure::Write)));
+    /// The thread ended by itself (a panic): what it was at has failed, and
+    /// a new thread does the rest.
+    fn ended(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.thread.join();
+        }
+        self.done(Err(Failure::Write));
+        for waiting in std::mem::take(&mut self.waiting) {
+            self.hand_over(waiting);
         }
     }
 
     /// Waits until every save handed over is written or has failed.
     pub fn finish(&mut self) {
-        self.wait(0);
+        while !self.waiting.is_empty() {
+            match self.writer.as_ref().map(|w| w.done.recv()) {
+                Some(Ok(result)) => self.done(result),
+                _ => self.ended(),
+            }
+        }
     }
 
     /// The saves that failed since the last call, as far as is known.
     pub fn failed(&mut self) -> Vec<FailedSave> {
-        while let Some(result) = self.writer.as_ref().and_then(|w| w.done.try_recv().ok()) {
-            self.done(result);
+        while !self.waiting.is_empty() {
+            match self.writer.as_ref().map(|w| w.done.try_recv()) {
+                Some(Ok(result)) => self.done(result),
+                Some(Err(TryRecvError::Empty)) => break,
+                _ => self.ended(),
+            }
         }
         std::mem::take(&mut self.failed)
     }
 
     fn on_its_way(&self, path: &Path) -> Option<&Waiting> {
-        self.waiting.iter().rev().find(|w| w.path == path)
+        self.waiting.iter().rev().find(|w| w.save.path == path)
     }
 
     /// The bytes of the save `path`, the newest of those on their way or the
@@ -232,7 +250,7 @@ impl SaveFiles {
     /// The file's, when it cannot be read.
     pub fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         match self.on_its_way(path) {
-            Some(waiting) => Ok(waiting.bytes.to_vec()),
+            Some(waiting) => Ok(waiting.save.bytes.clone()),
             None => std::fs::read(path),
         }
     }
@@ -248,8 +266,9 @@ impl SaveFiles {
     #[must_use]
     pub fn list(&self, dir: &Path) -> Vec<String> {
         let mut names = crate::account::list_save_files(dir);
-        for waiting in self.waiting.iter().filter(|w| w.path.parent() == Some(dir)) {
-            let name = waiting.path.file_name().unwrap_or_default();
+        let paths = self.waiting.iter().map(|w| &w.save.path);
+        for path in paths.filter(|p| p.parent() == Some(dir)) {
+            let name = path.file_name().unwrap_or_default();
             let name = name.to_string_lossy().into_owned();
             if let Err(at) = names.binary_search(&name) {
                 names.insert(at, name);
@@ -262,6 +281,7 @@ impl SaveFiles {
 impl Drop for SaveFiles {
     /// What was handed over is written before the program goes on or ends.
     fn drop(&mut self) {
+        self.finish();
         if let Some(Writer { jobs, thread, .. }) = self.writer.take() {
             drop(jobs);
             let _ = thread.join();
@@ -289,21 +309,22 @@ mod tests {
         }
     }
 
+    /// The thread does `job` in place of the save `path`.
+    fn hand_over(files: &mut SaveFiles, path: &Path, job: Job) {
+        files.hand_over(Waiting {
+            save: Arc::new(save(path, None, b"")),
+            job: Some(job),
+        });
+    }
+
     /// The thread waits for the sender's word (or end) before it goes on.
     fn hold(files: &mut SaveFiles) -> Sender<()> {
         let (go, wait) = channel();
-        let nothing = Waiting {
-            path: PathBuf::new(),
-            bytes: Vec::new().into(),
-            owner: None,
+        let job = move || {
+            let _ = wait.recv();
+            Ok(())
         };
-        files.hand_over(
-            nothing,
-            Box::new(move || {
-                let _ = wait.recv();
-                Ok(())
-            }),
-        );
+        hand_over(files, Path::new(""), Box::new(job));
         go
     }
 
@@ -448,6 +469,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A thread that ends in the middle of a save is told as this save's
+    /// failure; the saves behind it, and later ones, are still written.
+    #[test]
+    fn a_new_thread_does_what_an_ended_one_left() {
+        let dir = folder("ended");
+        let (lost, ann, bob) = (dir.join("lost.fl"), dir.join("ann.fl"), dir.join("bob.fl"));
+        let mut files = SaveFiles::default();
+        let go = hold(&mut files);
+        hand_over(&mut files, &lost, Box::new(|| panic!("the thread ends")));
+        files.write(save(&ann, None, b"first"));
+        files.write(save(&ann, None, b"second"));
+        drop(go);
+        files.finish();
+        let failed = files.failed();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            (&failed[0].path, failed[0].failure),
+            (&lost, Failure::Write)
+        );
+        assert_eq!(std::fs::read(&ann).unwrap(), b"second");
+
+        // With nothing behind it, the next step or save notices.
+        hand_over(&mut files, &lost, Box::new(|| panic!("the thread ends")));
+        files.write(save(&bob, None, b"bob"));
+        drop(files);
+        assert_eq!(std::fs::read(&bob).unwrap(), b"bob");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// How long one save takes on this disk, and what of it the server's
     /// step waits for (PT310). A server's save comes from the accounts' one
     /// temporary file, single player's from one beside it.
@@ -466,20 +516,20 @@ mod tests {
                 std::fs::rename(temp(), &path).unwrap();
             }),
             ("of a server", &mut || {
-                write(&path, Some(temp()), &text).unwrap();
+                save(&path, Some(temp()), &text).write().unwrap();
             }),
             ("in single player", &mut || {
-                write(&path, None, &text).unwrap();
+                save(&path, None, &text).write().unwrap();
             }),
             ("handed over by the step", &mut || {
                 files.write(save(&path, Some(temp()), &text));
             }),
         ];
-        for (way, save) in &mut ways {
+        for (way, write) in &mut ways {
             let mut times: Vec<_> = (0..200)
                 .map(|_| {
                     let start = std::time::Instant::now();
-                    save();
+                    write();
                     start.elapsed()
                 })
                 .collect();
