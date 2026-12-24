@@ -984,7 +984,9 @@ impl World {
         point: Vector,
         hooks: &mut dyn ServerHooks,
     ) {
-        let shooter_object = self.find(shooter);
+        // `find_object` in the target's system (PT273).
+        let system = self.get(target).map_or(0, |o| o.physical.system);
+        let shooter_object = self.find_in_system(system, shooter);
         self.munition_collision_from(target, shooter, shooter_object, munition, sub, point, hooks);
     }
 
@@ -2741,12 +2743,15 @@ impl World {
                     .is_some_and(|o| !o.dead && (o.equipped.is_some() || takes_blast(o.kind)))
             })
             .collect();
-        let inflictor_owner = self
-            .find(inflictor)
+        // `find_object(Blast.InflictorId)` in the blast's own system: whoever
+        // has left it owns the damage no more, and the PvP gate does not
+        // hold it (PT273).
+        let source = self.find_in_system(system, inflictor);
+        let inflictor_owner = source
             .and_then(|i| self.objects.get(i))
             .map_or(0, |o| o.simple.owner_player);
         for h in candidates {
-            if hooks.pvp_blocked(self, self.find(inflictor), h) {
+            if hooks.pvp_blocked(self, source, h) {
                 continue;
             }
             if self.objects.get(h).is_some_and(|o| o.equipped.is_none()) {

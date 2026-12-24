@@ -760,12 +760,6 @@ pub struct MunitionHit {
     pub position: Vector,
 }
 
-/// `StarSystem::find_object`: the object with the id in the system's lists,
-/// which an object in transit has left.
-fn system_object(world: &World, system: u32, id: u32) -> Option<ObjHandle> {
-    crate::replication::find_in_system(world, system, id).filter(|&h| !world.in_transit(h))
-}
-
 /// `StarSystem::munition_collision(Info)` (`Server/server_classes.cpp:
 /// 9188`) for a client's report: the object hit and the shooter are the
 /// system's (`find_object`); a target that is missing or destroyed takes
@@ -776,10 +770,10 @@ fn system_object(world: &World, system: u32, id: u32) -> Option<ObjHandle> {
 /// rest. A munition archetype the data lacks, which the C++ reads through
 /// null, deals nothing (D932).
 pub fn munition_collision(cx: &mut Cx<'_>, system: u32, hit: &MunitionHit) {
-    let Some(target) = system_object(cx.world, system, hit.object) else {
+    let Some(target) = cx.world.find_in_system(system, hit.object) else {
         return;
     };
-    let shooter = system_object(cx.world, system, hit.shooter);
+    let shooter = cx.world.find_in_system(system, hit.shooter);
     if is_destroyed(cx, target) {
         return;
     }
@@ -812,7 +806,7 @@ pub fn collision_damage(
     target_sub: game_sim::equip::SubObjId,
     damage: f32,
 ) {
-    let source_object = system_object(cx.world, system, source);
+    let source_object = cx.world.find_in_system(system, source);
     if is_destroyed(cx, target) {
         return;
     }
@@ -833,7 +827,7 @@ pub fn collision_damage(
 /// system's object, unless destroyed or invincible (`is_invincible`, the
 /// protect flag), is destroyed (kind 1) by `killer`.
 pub fn badlands_collision(cx: &mut Cx<'_>, system: u32, object: u32, killer: u32) {
-    let Some(h) = system_object(cx.world, system, object) else {
+    let Some(h) = cx.world.find_in_system(system, object) else {
         return;
     };
     if is_destroyed(cx, h) || cx.logic.objects.get(h).is_some_and(|o| o.invincible) {
