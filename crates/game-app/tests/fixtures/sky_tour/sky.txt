@@ -1,0 +1,21 @@
+# Oracle script of the sky tour (../sky_tour.txt): the sky of one system ahead of the player and
+# behind them, once the arrival caption is gone, about seven seconds after the entry. The rear view's
+# key is held over the second shot. From a save in space.
+# These scripts lie here and not in CppSource/OutpostFrontier/oracle/ because the caches of the C++
+# client's other runs take CppSource's hash.
+
+waitscreen menu 1 900
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 210
+dump ahead
+command USER_REARVIEW_CAMERA_MODE down
+wait 20
+dump behind
+command USER_REARVIEW_CAMERA_MODE up
+
+quit
