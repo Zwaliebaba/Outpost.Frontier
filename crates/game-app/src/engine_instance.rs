@@ -162,6 +162,9 @@ pub trait InstanceEngine {
         scale: f32,
         factor: f32,
     ) -> u32;
+    /// `AnimScriptSetStopPlayback` on a playback: `StopPlayback`, then
+    /// `DestroyScript`.
+    fn end_playback(&mut self, _id: u32) {}
     /// The shared scene and animation, which a scene script's objects
     /// keep (none for an engine that has no scene).
     fn scene_handle(&self) -> Option<SceneHandle> {
@@ -421,6 +424,9 @@ impl<B: Backend + 'static> InstanceEngine for EngineInstances<'_, B> {
     ) -> u32 {
         EngineInstances::eval_playback(self, id, flags, start, speed, blend, scale, factor)
     }
+    fn end_playback(&mut self, id: u32) {
+        EngineInstances::end_playback(self, id);
+    }
 }
 
 impl<B: Backend + 'static> InstanceEngine for Engine<B> {
@@ -547,6 +553,9 @@ impl<B: Backend + 'static> InstanceEngine for Engine<B> {
     ) -> u32 {
         self.instances()
             .eval_playback(id, flags, start, speed, blend, scale, factor)
+    }
+    fn end_playback(&mut self, id: u32) {
+        self.instances().end_playback(id);
     }
 }
 
