@@ -6735,6 +6735,28 @@ fn load_cockpit<C: Clock>(app: &mut space_state::SpaceApp, core: &mut ClientCore
     app.cockpit = cockpit;
 }
 
+/// The key names bound to the status panel's cancel commands
+/// ([`crate::hud::PlayerView::key_bindings`]).
+fn status_bindings(
+    keymap: &KeyMap,
+    names: &crate::keymap::names::KeyNames,
+    catalogs: Option<&neuron_core::catalog::TextCatalogs>,
+) -> Vec<(u32, Vec<u16>)> {
+    crate::hud::status::CANCEL_COMMANDS
+        .iter()
+        .filter_map(|&command| {
+            let binding = keymap.active_binding(command)?;
+            let name = crate::keymap::names::format_binding_name(
+                binding.virtual_key,
+                binding.modifiers,
+                names,
+                catalogs,
+            );
+            Some((command, name))
+        })
+        .collect()
+}
+
 fn load_hud<C: Clock>(ui: &mut Ui, core: &mut ClientCore<'_, C>) -> crate::hud::HudElements {
     let (path, contents) = match &core.hud_ini {
         Some(ini) => (ini.path.clone(), ui.services.data_file(&ini.file)),
@@ -7024,6 +7046,53 @@ fn flight_frame<C: Clock>(
             crate::neuronet::main_button::has_active_panel(ui, core.nn_main_button);
     }
     frame
+}
+
+impl SpaceEnvironment {
+    /// The player's ship handed to the HUD at the space state's entry: the
+    /// reference has it from `SpawnPlayerShip` on (`player_spawn.cpp:464`),
+    /// so the first interface update, which comes before the first space
+    /// frame, shows the HUD and lays out the maneuver bar.
+    fn hand_hud_player<I: Interface, C: Clock>(&mut self, cx: &mut ClientContext<'_, I, C>) {
+        let core = &mut cx.core;
+        let (Some(app), Some(hud), Some(ui), Some(link)) = (
+            self.app.as_ref(),
+            self.hud.as_ref(),
+            cx.interface.ui(),
+            core.link.as_mut(),
+        ) else {
+            return;
+        };
+        let receiver = &mut link.receiver;
+        let ship = receiver
+            .objects
+            .find(receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        core.services.borrow_mut().player_ship = ship.is_some();
+        let mut player = crate::hud::PlayerView {
+            world: core.session.as_deref_mut().map(|s| s.world()),
+            ship,
+            group: &receiver.player.formation,
+            session_flags: receiver.player.session_flags,
+            status_latches: Some(core.status_latches),
+            connection_id: receiver.login.connection_id,
+            equipment: &receiver.player.equipment,
+            mouse_flight_unlocked: app
+                .flight
+                .is_unlocked(&crate::player_behavior::FlightFrame::default()),
+            mouse_flight_hold_reached: app.flight.hold_reached(),
+            camera_ship: self.hud_target.is_some(),
+            objects: Some(&receiver.objects),
+            visited: Some(&receiver.player.visited),
+            key_bindings: status_bindings(
+                &core.keymap,
+                &core.preferences.key_names,
+                ui.catalogs.as_deref(),
+            ),
+            ..crate::hud::PlayerView::default()
+        };
+        crate::hud::update_player(ui, hud, &mut player);
+    }
 }
 
 impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvironment {
@@ -7404,6 +7473,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             self.app.as_ref(),
             &cx.core.events,
         );
+        self.hand_hud_player(cx);
         // The last `RefreshLoadingProgress`.
         cx.refresh_loading_progress();
         true
@@ -8003,19 +8073,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 visited: Some(&link.receiver.player.visited),
                 frame_time: frame.frame_time,
                 view_wires,
-                key_bindings: crate::hud::status::CANCEL_COMMANDS
-                    .iter()
-                    .filter_map(|&command| {
-                        let binding = core.keymap.active_binding(command)?;
-                        let name = crate::keymap::names::format_binding_name(
-                            binding.virtual_key,
-                            binding.modifiers,
-                            &core.preferences.key_names,
-                            ui.catalogs.as_deref(),
-                        );
-                        Some((command, name))
-                    })
-                    .collect(),
+                key_bindings: status_bindings(
+                    &core.keymap,
+                    &core.preferences.key_names,
+                    ui.catalogs.as_deref(),
+                ),
             };
             crate::hud::update_flight(ui, hud, player);
             // The frame's hits on the player's ship flash the damage
