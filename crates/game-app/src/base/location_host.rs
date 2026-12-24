@@ -1725,6 +1725,18 @@ impl LocationHost for ClientLocationHost<'_> {
         if self.runtimes.is_empty() {
             self.room_camera_event(false);
         }
+        // `~NewsVendorButton` and `~MissionVendorButton`: the window of the
+        // room's button, still open, closes with the bar's open tab.
+        if let Some(ui) = self.ui.as_deref_mut() {
+            for button in &runtime.buttons {
+                let window = match button.behavior {
+                    2 => crate::neuronet::news::CLASS,
+                    3 => crate::neuronet::mission_vendor::CLASS,
+                    _ => continue,
+                };
+                let _ = super::nav_services::close_window(ui, window);
+            }
+        }
         // `~FObjectShip`'s engine arrays.
         if let Some(ship) = runtime.ships.iter_mut().find(|s| s.player) {
             let flames = std::mem::take(&mut ship.flames);
@@ -3919,6 +3931,43 @@ mod tests {
         let fade = host.cinema.as_deref().unwrap().fade;
         assert_eq!((fade.level, fade.target), (0.0, 0.0));
         assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
+    }
+
+    /// PT250: the news and the job board belong to the bar's buttons: left
+    /// open, they close with the room; another room's end leaves them.
+    #[test]
+    fn a_rooms_end_closes_its_news_and_job_board() {
+        use super::super::room_runtime::RoomButton;
+        use crate::neuronet::{mission_vendor, news};
+        use neuron_client::ui::tree::Payload;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        neuron_client::ui::controls::register(&mut ui.factory);
+        crate::neuronet::register(&mut ui.factory);
+        let windows = [news::CLASS, mission_vendor::CLASS];
+        for class in windows {
+            let made = ui.create_by_class(Some(class), class, None, &mut Payload::None);
+            assert!(made.is_some());
+        }
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        for (room, behaviors) in [(5, [1, 6]), (6, [2, 3])] {
+            host.create_room_runtime(room, 1, &RoomData::default(), None);
+            host.runtimes.get_mut(&room).expect("the room").buttons = behaviors
+                .map(|behavior| RoomButton {
+                    behavior,
+                    ..RoomButton::default()
+                })
+                .to_vec();
+            host.destroy_room_runtime(room);
+            let ui = host.ui.as_deref().expect("the interface");
+            let left = windows.map(|class| ui.find_by_name(class).is_some());
+            assert_eq!(left, [room == 5; 2]);
+        }
     }
 
     #[test]
