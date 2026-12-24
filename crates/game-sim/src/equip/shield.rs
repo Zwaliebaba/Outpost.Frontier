@@ -233,6 +233,22 @@ impl Shield {
         }
     }
 
+    /// `ShieldBatteryBoost`: a battery's charge (the new hit points) ends
+    /// the wait of a shield that is down, so it is back at once when the
+    /// charge is above its threshold; nothing for one without a maximum.
+    pub fn battery_boost(
+        &mut self,
+        hit: f32,
+        status: ShieldStatus,
+        now: f64,
+        events: &mut Vec<EquipEvent>,
+    ) {
+        if self.max_hit_pts > 0.0 {
+            self.offline_end_time = 0.0;
+            self.set_hit_points(hit, status, now, events);
+        }
+    }
+
     /// `AddGen`: the generator joins; the threshold is the running mean,
     /// the rebuild time the longest, the capacity the sum, and the shield
     /// gains the generator's capacity.
@@ -381,6 +397,27 @@ mod tests {
         s.update(ON, 14.5, &mut ev);
         assert!(s.online);
         assert!(ev.contains(&EquipEvent::ShieldWentOffline));
+    }
+
+    #[test]
+    fn a_battery_ends_the_wait() {
+        let mut s = Shield::default();
+        let mut ev = Vec::new();
+        // Without a maximum nothing happens.
+        s.offline_end_time = 5.0;
+        s.battery_boost(10.0, ON, 1.0, &mut ev);
+        assert_eq!((s.hit_pts, s.offline_end_time), (0.0, 5.0));
+
+        let mut s = Shield::default();
+        s.add_gen(0x30, &generator(200.0, 0.2), ON, 0.0, &mut ev);
+        s.set_hit_points(0.0, ON, 10.0, &mut ev);
+        assert_eq!((s.online, s.offline_end_time), (false, 14.0));
+        // At the threshold it stays down, but it waits no longer.
+        s.battery_boost(40.0, ON, 11.0, &mut ev);
+        assert_eq!((s.online, s.offline_end_time), (false, 0.0));
+        s.battery_boost(41.0, ON, 11.0, &mut ev);
+        assert!(s.online);
+        assert!(ev.contains(&EquipEvent::ShieldCanReactivate));
     }
 
     #[test]

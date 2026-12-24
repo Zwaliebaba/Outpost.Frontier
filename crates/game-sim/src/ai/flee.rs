@@ -9,16 +9,15 @@
 //! The destination is the content callback's answer
 //! (`request_flee_destination`, Content's NPC ship and its guide, given
 //! before the tick, record 0008 point 4), else the reference's fallback:
-//! the ship's centre 10 km along x, within 500 m. The dock and formation
-//! behaviours are not ported here: while the flee drives one of them it
-//! reports itself not ported.
+//! the ship's centre 10 km along x, within 500 m.
 
 use neuron_core::math::Vector;
 
 use super::behavior::{
-    AiEnv, Behavior, BehaviorBase, Cx, DirectiveOp, DockEvent, GotoOp, LaneEvent, ids,
+    AiEnv, Behavior, BehaviorBase, Cx, DirectiveOp, DockEvent, DockOp, GotoOp, LaneEvent, ids,
 };
 use super::content::CombatEvent;
+use super::dock::DockBehavior;
 use super::fp::{e, r};
 use super::goto::GotoBehavior;
 
@@ -57,6 +56,8 @@ pub struct FleeBehavior {
     pub field_48: u8,
     /// +0x4c the saved goto directive.
     pub goto_op: GotoOp,
+    /// +0xbc the saved dock directive.
+    pub dock_op: DockOp,
 }
 
 impl FleeBehavior {
@@ -71,6 +72,7 @@ impl FleeBehavior {
             field_38: 0,
             field_48: 0,
             goto_op: GotoOp::default(),
+            dock_op: DockOp::default(),
         }
     }
 
@@ -132,12 +134,29 @@ impl FleeBehavior {
         self.field_34 = kind;
         match self.field_34 {
             2 => {
-                // A `DirectiveDockOp` for the destination: the dock
-                // behaviour is not ported here (its op has no fields).
-                let _ = destination_id;
                 self.field_48 = 0;
+                if cx.state.directive[2] == ids::DOCK {
+                    // `CopyDockOp`: the dock's directive and its directive
+                    // flag.
+                    let saved = cx.with_peer(ids::DOCK, |b, _| {
+                        let active = b.base().flags & 0x2 != 0;
+                        b.as_any()
+                            .and_then(|a| a.downcast_ref::<DockBehavior>())
+                            .map(|d| (d.op.clone(), active))
+                    });
+                    if let Some(Some((copy, active))) = saved {
+                        self.dock_op = copy;
+                        if active {
+                            self.field_48 = 1;
+                        }
+                    }
+                }
+                let op = DirectiveOp::Dock(DockOp {
+                    dock_object: destination_id,
+                    ..DockOp::default()
+                });
                 cx.with_peer(ids::DOCK, |b, cx| {
-                    b.accept_directive(cx, &DirectiveOp::Other(13));
+                    b.accept_directive(cx, &op);
                     b.engage(cx);
                 });
             }
@@ -189,11 +208,6 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FleeBehavior {
         &mut self.base
     }
 
-    /// Not ported while the flee drives the formation or dock behaviour.
-    fn ported(&self) -> bool {
-        !matches!(self.delegate(), Some(ids::FORMATION | ids::DOCK)) || self.field_2c == 0
-    }
-
     fn as_any_mut(&mut self) -> Option<&mut dyn core::any::Any> {
         Some(self)
     }
@@ -236,13 +250,14 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FleeBehavior {
             }
             2 => {
                 let restore = cx.state.directive[2] == ids::DOCK && self.field_48 != 0;
+                let op = DirectiveOp::Dock(self.dock_op.clone());
                 cx.with_peer(ids::DOCK, |b, cx| {
                     b.disengage(cx);
                     // `Behavior_ReleaseDirectiveTarget`.
                     let base = b.base_mut();
                     base.flags = (base.flags & 0xfd) | 0x01;
                     if restore {
-                        b.accept_directive(cx, &DirectiveOp::Other(13));
+                        b.accept_directive(cx, &op);
                     }
                 });
             }

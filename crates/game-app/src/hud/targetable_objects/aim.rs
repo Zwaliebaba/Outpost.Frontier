@@ -76,12 +76,14 @@ pub fn camera_ray_pick_to(
     };
     for hit in physics.find_ray_collisions(from, to, RAY_HITS) {
         let h = ObjHandle::from_key(hit.user_key);
-        let root = world.root_object(h);
+        let root = world.root_of_key(hit.user_key);
         if Some(h) == ignore || Some(root) == ignore {
             continue;
         }
-        let Some(o) = world.get(h) else { continue };
-        if o.is_shield_part(hit.part_id) {
+        if world.get(root).is_none() {
+            continue;
+        }
+        if world.get(h).is_some_and(|o| o.is_shield_part(hit.part_id)) {
             continue;
         }
         let cloaked = |o: &game_sim::object::Object| {
@@ -94,7 +96,7 @@ pub fn camera_ray_pick_to(
         let dx = e(hit.point.x) - e(from.x);
         let dy = e(hit.point.y) - e(from.y);
         let dz = e(hit.point.z) - e(from.z);
-        let instance = o.part_to_inst(hit.part_id).or(o.engine.instance);
+        let instance = world.instance_of_key(hit.user_key, hit.part_id);
         return CameraRayHit {
             object: Some(root),
             instance,

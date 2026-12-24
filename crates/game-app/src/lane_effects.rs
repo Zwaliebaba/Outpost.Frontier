@@ -16,7 +16,7 @@ use game_sim::object::World;
 use neuron_core::math::{Matrix, Transform, Vector};
 
 use crate::audio::SoundSources;
-use crate::camera_particles::CameraFlashes;
+use crate::camera_particles::{CameraFlashes, world_one_shot as world_one_shot_camera};
 use crate::effect_arch::EffectArchDb;
 use crate::effect_spawn::{
     Companion, EffectFactory, Placement, SpawnOptions, create_one_shot, create_one_shot_with,
@@ -235,30 +235,16 @@ fn world_one_shot(cx: &mut LaneFxCx<'_>, effect: u32, at: Vector) {
 }
 
 /// `TlPlayerCameraOneShot`: the camera-particles factory at `(0, 0,
-/// -radius)` of the ship's physical radius, which starts the flash with
-/// the `[EFFECTS]` and `PARTICLES` options and a named visual effect
-/// ([`crate::camera_particles`]).
+/// -radius)` of the ship's physical radius
+/// ([`crate::camera_particles::world_one_shot`]).
 fn camera_one_shot(cx: &mut LaneFxCx<'_>, ship: GameobjKey, effect: u32) {
-    if effect == 0 || !cx.options.effects || !cx.options.particles {
-        return;
-    }
-    let Some(arch) = cx.db.find(effect) else {
-        return;
-    };
-    let visual = arch
-        .vis_effect
-        .as_deref()
-        .and_then(|n| cx.db.vis_effect(n))
-        .is_some_and(|v| !v.nickname.is_empty());
-    if !visual {
-        return;
-    }
     let radius = cx
         .objects
         .get(ship)
         .and_then(|o| o.handle)
         .map_or(0.0, |h| cx.world.physical_radius_r(h).0);
-    cx.flashes.start(Vector::new(0.0, 0.0, -radius), cx.camera);
+    let at = Vector::new(0.0, 0.0, -radius);
+    world_one_shot_camera(effect, at, cx.db, cx.options, cx.flashes, cx.camera, cx.fx);
 }
 
 /// The ship's lane companion off its effect list when alive
@@ -483,5 +469,58 @@ mod tests {
         };
         assert!(calls(EffectFactory::Tunnel));
         assert!(!calls(EffectFactory::Standard));
+    }
+
+    /// The player's splash names only a sound (`basic_tl_player_splash`):
+    /// it plays without a place and without the flash, and nothing but the
+    /// playing list keeps its source.
+    #[test]
+    fn the_players_splash_plays_its_sound() {
+        let text = b"[Effect]\nnickname = splash\neffect_type = EFT_LANE_SHIP\nsnd_effect = coll\n";
+        let mut reader = neuron_core::ini::IniReader::new();
+        assert!(reader.open_memory(text));
+        let mut db = EffectArchDb::default();
+        db.read(
+            &mut reader,
+            &|_| true,
+            &mut game_sim::data::string_cache::StringCache::new(),
+        );
+        let arch = db.effects.values().next().expect("the effect");
+        let (effect, sound) = (arch.nickname_id, arch.snd_effect.expect("its sound"));
+        let mut world = world();
+        let mut objects = ClientObjects::default();
+        let (s, _) = ship(&mut world, &mut objects, 11, 100.0);
+        let splash = |effects, particles| {
+            let mut fx = crate::fx_host::Hosts {
+                particles: neuron_client::render::effects::host::NoParticles,
+                sounds: crate::fx_host::RecordingSounds {
+                    known: vec![sound],
+                    ..Default::default()
+                },
+            };
+            let mut flashes = CameraFlashes::default();
+            LaneEffects::default().play(
+                vec![LaneEffect::Camera { ship: s, effect }],
+                &mut LaneFxCx {
+                    world: &world,
+                    objects: &objects,
+                    effects: &mut SpaceEffects::default(),
+                    db: &db,
+                    fx: &mut fx,
+                    options: SpawnOptions { effects, particles },
+                    flashes: &mut flashes,
+                    camera: None,
+                },
+            );
+            assert!(flashes.flashes.is_empty(), "it names no visual effect");
+            (fx.sounds.calls, fx.sounds.sources)
+        };
+        // The PARTICLES option is the flash's alone.
+        for particles in [true, false] {
+            let (calls, sources) = splash(true, particles);
+            assert_eq!(calls, ["2d 0".to_owned(), format!("start 0 {sound:#x} 0")]);
+            assert_eq!(sources, [(0, -1, true, false)], "its reference is given up");
+        }
+        assert!(splash(false, true).0.is_empty(), "without [EFFECTS]");
     }
 }

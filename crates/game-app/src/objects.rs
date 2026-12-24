@@ -15,8 +15,8 @@
 //! - [`ObjectView`]: where an object's pose, radius, type and vibe are
 //!   read. In single player the shared [`World`] is the view (record 0002:
 //!   the client adds its own state beside the server's object rather than a
-//!   second object), through the handle the create message found. The
-//!   multiplayer view (the client's own simulation) is P5.10's.
+//!   second object), through the handle the create message found. On a
+//!   remote server it is the client's own world (P6.1).
 //!
 //! The game objects' own state (engine instances, effects, the remote
 //! physics simulation) is P5.4b's; [`ClientObject::remote_physics`] only
@@ -335,6 +335,19 @@ impl ObjectView for World {
             .find_ray_collisions(from, to, 6)
             .into_iter()
             .filter_map(|hit| {
+                // A station's moving part is an object of its own there, with
+                // its instance's place and sphere.
+                if self.free_part(hit.user_key).is_some() {
+                    let instance = self.instance_of_key(hit.user_key, hit.part_id)?;
+                    let (radius, _) = self.scene().instance_own_extent(Some(instance))?;
+                    let place = self.scene().instance_transform(Some(instance));
+                    return Some(crate::sun_effect::SunRayHit {
+                        object: 0,
+                        shield: false,
+                        position: place.translation,
+                        radius,
+                    });
+                }
                 let h = ObjHandle::from_key(hit.user_key);
                 let o = self.get(h)?;
                 let (radius, _) = self.centered_radius(h)?;

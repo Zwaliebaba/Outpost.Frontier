@@ -27,6 +27,7 @@
 use neuron_core::math::Vector;
 
 use super::fp::{e, inline_fast_length, r};
+use super::pathfind::PathfindManager;
 use super::personality::{AttackPreference, Personality};
 use super::raycast::clamped_dot3;
 use super::world::{AiCommand, AiRand, AiWorld, ObjectView, class};
@@ -519,9 +520,6 @@ pub struct TargetManager {
     pub over_clamp_kept: bool,
     /// +0x69 a player over the enemy clamp was dropped.
     pub over_clamp_dropped: bool,
-    /// `set_player_enemy_clamp`'s bounds (process-wide in the reference,
-    /// D172), both 2 until set.
-    pub enemy_clamp: (i32, i32),
 }
 
 impl Default for TargetManager {
@@ -545,7 +543,6 @@ impl Default for TargetManager {
             targeted_enemy_count: 0,
             over_clamp_kept: false,
             over_clamp_dropped: false,
-            enemy_clamp: (2, 2),
         }
     }
 }
@@ -570,11 +567,6 @@ impl TargetManager {
             }
             None => 0,
         }
-    }
-
-    /// `set_player_enemy_clamp`.
-    pub fn set_player_enemy_clamp(&mut self, min: i32, max: i32) {
-        self.enemy_clamp = (min, max);
     }
 
     /// `UpdateCommitTimer`: the drift commit lapses once its timer is
@@ -731,6 +723,7 @@ impl TargetManager {
         env: &mut TargetEnv<'_, W>,
         list: &mut TargetList,
         events: &mut Vec<CombatEvent>,
+        pathfind: &mut PathfindManager,
     ) {
         let job = env.personality.job;
         let Some(own) = env.own() else {
@@ -819,8 +812,13 @@ impl TargetManager {
             self.set_attack_state(env, events, 1);
             return;
         }
-        // The user-zone containment test: the pathfinder is not ported, so
-        // there is no user zone (`GetUserZoneApproachDirection` fails).
+        // The user zone is asked about each candidate unless the ship has
+        // left it and is on its way back (`GetUserZoneApproachDirection`
+        // answers a direction then).
+        let test_zone = pathfind.user_zone.is_some()
+            && pathfind
+                .user_zone_approach_direction(&*env.world, env.ship)
+                .is_none();
         let mut slots: Vec<(W::Handle, ObjectView)> = Vec::new();
         for (h, v) in &targets {
             if v.is_player && v.is(class::SHIP) {
@@ -831,7 +829,7 @@ impl TargetManager {
                     slots.push((*h, v.clone()));
                 }
             }
-            if v.type_flags & 0xfdff != 0 && v.hit_points.0 == 0.0 {
+            if v.type_flags & 0xfdff != 0 && v.status() == 0.0 {
                 continue;
             }
             if job.allow_player_targeting == 0 && v.is_player {
@@ -863,6 +861,9 @@ impl TargetManager {
                     _ => continue,
                 }
             }
+            if test_zone && !pathfind.user_zone_contains(&*env.world, env.ship, v.center) {
+                continue;
+            }
             if slots.len() < MAX_CANDIDATES {
                 slots.push((*h, v.clone()));
             }
@@ -882,12 +883,13 @@ impl TargetManager {
                         .then(|| env.world.targeted_enemy_count(*h)),
                 })
                 .collect();
+            let clamp = env.world.player_enemy_clamp();
             let pick = select_attack_candidate(
                 attack_preferences(env.personality),
                 own.position,
                 &candidates,
                 sticky,
-                self.enemy_clamp,
+                clamp,
                 &mut &mut *env.world,
             );
             self.over_clamp_kept |= pick.over_clamp_kept;

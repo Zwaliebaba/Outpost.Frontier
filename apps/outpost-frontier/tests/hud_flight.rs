@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use game_app::client::{ClientContext, client_at_exit_teardown, client_states};
 use game_app::client_state::ClientStateId;
-use game_app::frame::{FrameState, enter_next_state, tick_client_frame, update_client_frame};
+use game_app::frame::{FrameState, enter_next_state, update_client_frame};
 use game_app::hud_events::{EVENT_CANCEL, Handler};
 use game_app::keymap::{GroupResult, KEY_MAP_PATH, KeyMapFiles};
 use game_app::oracle::OracleRun;
@@ -1160,6 +1160,15 @@ thread_local! {
     /// The server frames after that landing until the player's ship lands
     /// too, and whether at the ring; `None` leaves it in space.
     static LAND_PLAYER_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
+    /// The server frames with the player's ship in space after which
+    /// [`KillingSession`] sends a missile after it ([`send_a_missile`]).
+    static MISSILE_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// Whether the player's dropper is switched on then.
+    static DROPPER_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// From then on, in every server frame: whether the missile flies, the
+    /// counter-measures in space and the ones in the player's hold.
+    static COUNTER_MEASURES: std::cell::RefCell<Vec<(bool, usize, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// The id of the ship [`land_a_ship`] landed, 0 before.
     static LANDED_SHIP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -1179,6 +1188,7 @@ impl Session for KillingSession {
         self.0.update();
         send_groups(&mut self.0);
         land_a_ship(&mut self.0);
+        send_a_missile(&mut self.0);
         let Some(left) = KILL_PLAYER_AFTER.get() else {
             return;
         };
@@ -1227,6 +1237,93 @@ impl Session for KillingSession {
     fn oracle_destroy_label(&mut self, label: &str) -> i32 {
         self.0.oracle_destroy_label(label)
     }
+}
+
+/// [`MISSILE_AFTER`]'s step, in the server's pump: a missile of an NPC's
+/// ship 800 m behind the player's ship, locked on it. From then on the
+/// counter-measures are counted.
+fn send_a_missile(session: &mut outpost_frontier::local_server::LocalSession) {
+    use game_sim::equip::{EquipKind, SUBOBJ_ID_NONE, types};
+    use game_sim::object::ObjectKind;
+    let started = COUNTER_MEASURES.with(|c| !c.borrow().is_empty());
+    let left = MISSILE_AFTER.get();
+    if left.is_none() && !started {
+        return;
+    }
+    let mut cx = session.host().cx();
+    let id = cx.logic.players.get(1).map_or(0, |p| p.ship_object_id);
+    let Some(ship) = (id != 0).then(|| cx.world.find(id)).flatten() else {
+        return;
+    };
+    let he01 = neuron_core::id::create_id(b"he01");
+    if let Some(left) = left {
+        MISSILE_AFTER.set(left.checked_sub(1));
+        if left > 0 {
+            return;
+        }
+        let object = cx.world.get_mut(ship).expect("the ship");
+        let at = object.engine.position;
+        // The player has the dropper switched on in the weapons list or not.
+        let eq = object.equipped.as_deref_mut().expect("equipment");
+        let slot = eq.equipment.find_first(types::CM_DROPPER);
+        let dropper = eq.equipment.get_mut(slot.expect("the dropper"));
+        dropper
+            .expect("the dropper")
+            .activate_base(DROPPER_ON.get());
+        let mut place = at;
+        place.z += 4000.0;
+        let spawn = game_sim::object::world::ShipSpawn::new(
+            neuron_core::id::create_id(b"he_fighter"),
+            neuron_core::id::create_id(b"li_p_he_fighter_loadout01"),
+            place,
+            neuron_core::math::Matrix::IDENTITY,
+        );
+        let shooter = cx.world.spawn_ship(he01, &spawn).expect("the shooter");
+        let owner = cx.world.get(shooter).expect("the shooter").simple.id;
+        place.z = at.z + 800.0;
+        let launch = game_logic::equip_fire::GuidedLaunch {
+            spawn: game_sim::object::world::ProjectileSpawn {
+                archetype: neuron_core::id::create_id(b"missile01_mark01_ammo"),
+                owner,
+                position: place,
+                orientation: neuron_core::math::Matrix::IDENTITY,
+                velocity: neuron_core::math::Vector::ZERO,
+                target: None,
+                angular_velocity: neuron_core::math::Vector::ZERO,
+            },
+            equip: SUBOBJ_ID_NONE,
+            target_id: id,
+            target_sub: 0,
+        };
+        game_logic::equip_fire::create_guided(&mut cx, he01, &launch).expect("the missile");
+    }
+    let of = |kind: ObjectKind| {
+        let objects = cx.world.objects_in(he01).into_iter();
+        objects
+            .filter_map(|h| cx.world.get(h))
+            .filter(|o| !o.dead && o.kind == kind)
+            .count()
+    };
+    let ammo = neuron_core::id::create_id(b"ge_s_cm_01_ammo");
+    let eq = cx.world.get(ship).and_then(|o| o.equipped.as_deref());
+    let held = eq.map_or(0, |eq| {
+        eq.equipment
+            .traverse(types::CARGO, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .filter(|e| e.arch_id == ammo)
+            .map(|e| match &e.kind {
+                EquipKind::Cargo(c) => c.count,
+                _ => 0,
+            })
+            .sum()
+    });
+    let now = (
+        of(ObjectKind::Guided) > 0,
+        of(ObjectKind::CounterMeasure),
+        held,
+    );
+    COUNTER_MEASURES.with(|c| c.borrow_mut().push(now));
 }
 
 /// [`LAND_SHIP_AFTER`]'s step, in the server's pump: the NPC's ship nearest
@@ -1449,6 +1546,47 @@ fn the_players_death_ends_in_the_mission_log() {
             "{name} shows"
         );
     }
+}
+
+/// The flight with a missile after the player's ship, whose dropper is `on`.
+fn chased_by_a_missile(name: &str, on: bool) -> Vec<(bool, usize, u32)> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = launch_user(&dir);
+    MISSILE_AFTER.set(Some(300));
+    DROPPER_ON.set(on);
+    let _ = run_client_script(
+        &format!("{name}.txt"),
+        DEATH_SCRIPT,
+        LAUNCH_RUN,
+        &made,
+        None,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    COUNTER_MEASURES.with(std::cell::RefCell::take)
+}
+
+/// `FCliCmDropperFx::notify(Event_0x19)` (PT181): a missile that comes at
+/// the player's ship makes its counter-measure dropper fire by itself, in
+/// the whole client with its server, and only while it comes. A dropper
+/// that is switched off in the weapons list stays still.
+#[test]
+fn a_missile_makes_the_players_dropper_fire() {
+    let seen = chased_by_a_missile("dropper", true);
+    println!("{seen:?}");
+    let (flies, dropped, held) = seen[0];
+    assert!(flies && dropped == 0 && held > 0, "{:?}", seen[0]);
+    let first = seen.iter().position(|s| s.1 > 0).expect("one was dropped");
+    assert!(seen[first].0, "while the missile flew");
+    assert_eq!(seen[first].2, held - 1);
+    // One in each of the dropper's refire times (0.25 s) at most.
+    let gone = seen.iter().position(|s| !s.0).unwrap_or(seen.len() - 1);
+    let last = seen.last().expect("the last frame").2;
+    assert!(held - last <= 2 + gone as u32 / 7, "{held} to {last}");
+    let after = (gone + 3).min(seen.len() - 1);
+    assert_eq!(seen[after].2, last, "none once the missile is gone");
+
+    let seen = chased_by_a_missile("dropper-off", false);
+    assert!(seen[0].0 && seen.iter().all(|s| (s.1, s.2) == (0, held)));
 }
 
 /// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
@@ -2241,13 +2379,6 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
-        let star = &cx.core.story_star;
-        if star.history_generation != story_generation {
-            story_generation = star.history_generation;
-            if let Some(newest) = star.history.front() {
-                story_log.push((cx.core.frame, newest.mad_lib_id));
-            }
-        }
         if let Some(app) = states.space_app() {
             let ship = cx.core.link.as_ref().is_some_and(|l| {
                 l.receiver
@@ -2347,6 +2478,15 @@ fn run_client_script(
             &mut Viewer,
         );
         states.after_draw_current(&mut cx);
+        // The log at the frame's end: `UpdateSpaceState` opens it for the
+        // lost ship after the draw.
+        let star = &cx.core.story_star;
+        if star.history_generation != story_generation {
+            story_generation = star.history_generation;
+            if let Some(newest) = star.history.front() {
+                story_log.push((cx.core.frame, newest.mad_lib_id));
+            }
+        }
         enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
@@ -2596,6 +2736,12 @@ struct ProbeOut {
     trails: TrailCount,
     /// The switches to another system made after a frame's draw.
     switches: usize,
+    /// After each frame in space: whether the player's ship jumps, and the
+    /// NeuroNet's screen flag. After the run: the flag again.
+    jump_flag: (Vec<(bool, bool)>, bool),
+    /// The windows a key opened while the ship jumped: a panel of the
+    /// NeuroNet bar, the pause menu.
+    opened_in_jump: (bool, bool),
     /// The lines of the tractor's beam in each frame that had one.
     beams: Vec<usize>,
     /// The jettison run's frames from the first with the cargo aboard.
@@ -2609,11 +2755,22 @@ struct ProbeOut {
     /// target, one of its contacts, a row's object of the contact list's
     /// reading, and those in which something could hit it.
     landing_seen: [usize; 4],
+    /// The landing's own speed, which its run adds to.
+    landing_speed: f32,
+    /// The player's ship's speed after each frame it was in a jump's
+    /// tunnel.
+    tunnel: Vec<f32>,
+    /// The star sphere's layer names in the space scene at the last frame in
+    /// space, and in the client once the run is over (PT248).
+    stars: [game_app::star_system::Background; 2],
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
     /// The mouse cursor at the end of each state of the client, and of each
     /// one's 30th frame: whether the state is a base, and its name.
     cursors: Vec<(bool, String)>,
+    /// The windows there are, registered or not, at each of those 30th
+    /// frames: whether the state is a base, and how many.
+    windows: Vec<(bool, usize)>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2790,12 +2947,18 @@ fn fly_probe_with(
             bullets: BulletCount::default(),
             trails: TrailCount::default(),
             switches: 0,
+            jump_flag: (Vec::new(), false),
+            opened_in_jump: (false, false),
             beams: Vec::new(),
             holds: Vec::new(),
             landing: Vec::new(),
             landing_seen: [0; 4],
+            landing_speed: 0.0,
+            tunnel: Vec::new(),
+            stars: Default::default(),
             base: 0,
             cursors: Vec::new(),
+            windows: Vec::new(),
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2813,12 +2976,18 @@ fn fly_probe_with(
     let mut bullets = BulletCount::default();
     let mut trails = TrailCount::default();
     let mut switches = 0;
+    let mut jump_flag = Vec::new();
+    let mut opened_in_jump = (false, false);
     let mut beams = Vec::new();
     let mut holds = Vec::new();
     let mut landing = Vec::new();
     let mut landing_seen = [0; 4];
+    let mut landing_speed = 0.0;
+    let mut tunnel = Vec::new();
+    let mut stars = game_app::star_system::Background::default();
     let mut base = 0;
     let mut cursors = Vec::new();
+    let mut windows = Vec::new();
     let (mut state, mut state_frames) = (None, 0);
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -2950,6 +3119,9 @@ fn fly_probe_with(
             p.x, p.y, p.z
         ))
     };
+    if name == STAR_RUN {
+        cx.core.star_layers = star_layers();
+    }
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
     let mut listener = ListenerCheck::default();
@@ -3048,6 +3220,8 @@ fn fly_probe_with(
         state_frames += 1;
         if state_frames == 30 {
             cursors.push(cursor.clone());
+            let ui = cx.interface.ui_mut().expect("the interface");
+            windows.push((cursor.0, ui.live_count()));
         }
         enter_next_state(&mut frame, &mut states, &mut cx);
         if states.current() != state {
@@ -3062,10 +3236,26 @@ fn fly_probe_with(
             last = Some(pose);
         }
         if let Some(app) = states.space_app() {
+            stars = app.scene.layer_names();
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
             trails.count(app, f);
             let drawn = &app.effects.tractor_beams;
             beams.extend(drawn.first().map(|b| b.lines.len()));
+            let jumps = cx.core.link.as_ref().is_some_and(|l| {
+                let r = &l.receiver;
+                r.jumps.jumping(r.player.character_id)
+            });
+            jump_flag.push((jumps, cx.core.nn_screen_up));
+            let bar = cx.core.nn_main_button;
+            if jumps && let Some(ui) = cx.interface.ui_mut() {
+                opened_in_jump.0 |= game_app::neuronet::main_button::has_active_panel(ui, bar);
+                opened_in_jump.1 |= ui.find_by_name(b"NN_Pause").is_some();
+            }
+            // The flag as a mission message leaves it that is closed in the
+            // jump (`NnMissionMessageDestroy`).
+            if name == HOLE_RUN && jumps && jump_flag.iter().filter(|j| j.0).count() == 30 {
+                cx.core.nn_screen_up = false;
+            }
         }
         // The listener is where the camera the state ticked the mixer with
         // is: space's active camera, a base's room camera (PT73).
@@ -3181,6 +3371,17 @@ fn fly_probe_with(
         if let docked @ 1.. = cx.core.location.current_base {
             base = docked;
         }
+        if let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref()) {
+            let r = &link.receiver;
+            let ship = r.player.character_id;
+            if r.jumps.player_in_tunnel(ship).is_some()
+                && let Some(h) = r.objects.find(ship, 1).and_then(|(_, o)| o.handle)
+                && let Some(view) = session.world_ref().inspect(h)
+            {
+                let v = view.velocity;
+                tunnel.push(v.x.hypot(v.y).hypot(v.z));
+            }
+        }
         if let id @ 1.. = LANDED_SHIP.get()
             && let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref())
         {
@@ -3212,6 +3413,8 @@ fn fly_probe_with(
                     *count += usize::from(seen);
                 }
             }
+            let land = record.and_then(|(_, o)| world.land_state(o.handle?));
+            landing_speed = land.map_or(landing_speed, |l| l.speed);
             landing.push(record.map(|(_, o)| {
                 let ship = o.handle.and_then(|h| session.world_ref().get(h));
                 ship.map_or(neuron_core::math::Vector::ZERO, |o| o.engine.position)
@@ -3441,6 +3644,7 @@ fn fly_probe_with(
         }
     }
     let last = player_pose(&mut cx).or(last);
+    let kept_stars = cx.core.star_layers.clone();
     let calls = |method: &str| -> Vec<String> {
         let log = cx.core.link.as_ref().and_then(|l| l.receiver.log.as_ref());
         log.map_or_else(Vec::new, |log| {
@@ -3482,12 +3686,18 @@ fn fly_probe_with(
         bullets,
         trails,
         switches,
+        jump_flag: (jump_flag, cx.core.nn_screen_up),
+        opened_in_jump,
         beams,
         holds,
         landing,
         landing_seen,
+        landing_speed,
+        tunnel,
+        stars: [stars, kept_stars],
         base,
         cursors,
+        windows,
         marks,
         autosave,
         listener,
@@ -4034,7 +4244,7 @@ impl Played<'_, '_> {
 
     fn frames(&mut self, count: u32) {
         for _ in 0..count {
-            tick_client_frame(&mut self.frame, self.states, self.cx, FRAME_SECONDS);
+            update_client_frame(&mut self.frame, self.states, self.cx, FRAME_SECONDS);
             let sounds_ticked = std::mem::take(&mut self.cx.core.sounds_ticked);
             let input = FrameInput {
                 ui_updated: true,
@@ -4043,6 +4253,10 @@ impl Played<'_, '_> {
                 ..FrameInput::idle(FRAME_SECONDS)
             };
             let _ = self.cx.interface.frame(input, &mut Viewer);
+            // As `run` does: a jump's switch and a finished camera's end are
+            // after the draw.
+            self.states.after_draw_current(self.cx);
+            enter_next_state(&mut self.frame, self.states, self.cx);
             drop_recorded_draws(&self.cx.interface);
         }
     }
@@ -4691,7 +4905,7 @@ fn the_close_command_asks_in_a_running_game() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// PT238 in the whole client: a missile that comes for the player's ship in
+/// PT181 in the whole client: a missile that comes for the player's ship in
 /// flight. The countermeasure dropper that the save's weapon group switches
 /// on answers it by itself, with a countermeasure in the world for each round
 /// it spends, and the missile turns to that; the one that stays off lets it
@@ -5126,10 +5340,61 @@ fn dropped_cargo_leaves_the_hold() {
     assert!(!opened(DROPS[4], holds.len()), "a second drop of nothing");
 }
 
+/// The run that begins with [`star_layers`] from an earlier flight.
+const STAR_RUN: &str = "m01-stars";
+
+/// Star sphere layers of a system that has them.
+fn star_layers() -> game_app::star_system::Background {
+    game_app::star_system::Background {
+        basic_stars: b"solar\\starsphere\\starsphere_stars_basic.cmp".to_vec(),
+        complex_stars: b"solar\\starsphere\\starsphere_li01_stars.cmp".to_vec(),
+        nebulae: b"solar\\starsphere\\starsphere_li01.cmp".to_vec(),
+    }
+}
+
+/// PT248: he05 has no `[Background]`. A flight there takes the star sphere's
+/// layers that the last one left and leaves them to the next.
+#[test]
+fn a_flight_without_a_background_keeps_the_last_ones_stars() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-stars-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the launch save")).into_owned();
+    assert!(text.contains("\nsystem = he01\n") && text.contains("\nbase = he01_01_Base\n"));
+    let text = text
+        .replace("\nsystem = he01\n", "\nsystem = he05\n")
+        .replace(
+            "\nbase = he01_01_Base\n",
+            "\npos = 60000, 0, 33000\nrotate = 0, 0, 0\n",
+        );
+    fs::write(&save, text).expect("the save in space");
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                  waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                  click LoadCharacter\nwaitscreen client 2 900\nwait 30\nquit\n";
+    let run = fly_probe_with(
+        STAR_RUN,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        2000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    assert!(run.last.is_some(), "the player flew");
+    assert_eq!(run.stars, [star_layers(), star_layers()]);
+}
+
 /// Jumps through each of `docks` in turn from a save in he01 at `pos`,
-/// without a story mission and with every gate open; [`ProbeOut`] at the
-/// end.
-fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
+/// without a story mission and with every gate open; `keys` are the
+/// presses, five frames long, as a frame after the arrival in space and a
+/// command. [`ProbeOut`] at the end.
+fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)], keys: &[(u32, u32)]) -> ProbeOut {
     let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
     let made = if outdir().join("data").is_dir() {
         let made = launch_user(&dir);
@@ -5168,7 +5433,16 @@ fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
         &script,
         made.as_deref(),
         &|_| FRAME_SECONDS,
-        &|_, _| Vec::new(),
+        &|f, from| {
+            let at = from.map_or(0, |from| f - from);
+            let pressed = keys.iter().flat_map(|&(frame, command)| {
+                [(frame, command, true), (frame + 5, command, false)]
+            });
+            pressed
+                .filter(|k| k.0 == at)
+                .map(|(_, command, down)| ProbeInput::Key(command, down))
+                .collect()
+        },
         None,
         RAND_SEED,
         9000,
@@ -5185,6 +5459,9 @@ fn saved<'a>(save: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim())
 }
 
+/// The jump through a hole, in which a mission message closes.
+const HOLE_RUN: &str = "m01-rt-hole";
+
 /// Two jumps without a companion: through the gate to he03 and, from
 /// there, through its gate back to he01. The server's autosave at the
 /// second arrival has the player in he01, and the ship is on the ring
@@ -5195,6 +5472,7 @@ fn a_gate_takes_the_player_there_and_back() {
         "m01-rt-gates",
         [-13278, 0, -80576],
         &[("he01_to_he03", 1800), ("he03_to_he01", 2400)],
+        &[],
     );
     if !outdir().join("data").is_dir() {
         return;
@@ -5202,6 +5480,21 @@ fn a_gate_takes_the_player_there_and_back() {
     assert_eq!(saved(&out.autosave, "system"), Some("he01"));
     // Each switch waited for the draw of the frame that asked for it.
     assert_eq!(out.switches, 2);
+    // PT204: the NeuroNet's screen flag is up while the ship jumps, and
+    // only then.
+    let (flag, _) = &out.jump_flag;
+    assert!(flag.iter().all(|&(jumps, up)| jumps == up), "{flag:?}");
+    let begun = flag.windows(2).filter(|w| !w[0].1 && w[1].1).count();
+    assert_eq!(begun, 2);
+    // The tunnel puts the ship at its place before the frame's physics step,
+    // whose engine then pushes: 48000 N on 100 t for a 30th of a second is
+    // 16 m/s (PT206; the reference's `shipview` in jump_gate.txt).
+    // In the frame of a switch it stands still: it enters its new system after
+    // the step.
+    let (stands, flies): (Vec<f32>, Vec<f32>) = out.tunnel.iter().partition(|v| **v == 0.0);
+    assert!(flies.len() > 300, "{} frames", flies.len());
+    assert!(flies.iter().all(|v| (v - 16.0).abs() < 0.001), "{flies:?}");
+    assert_eq!(stands.len(), out.switches);
     let ([x, y, z], _) = out.last.expect("the player's ship");
     // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
     // behind it.
@@ -5217,14 +5510,20 @@ fn a_gate_takes_the_player_there_and_back() {
 #[test]
 fn a_jump_hole_takes_the_player_to_the_next_system() {
     let out = jump_through(
-        "m01-rt-hole",
+        HOLE_RUN,
         [-55281, 0, -60828],
         &[("he01_to_he03_hole", 800)],
+        &[],
     );
     if !outdir().join("data").is_dir() {
         return;
     }
     assert_eq!(saved(&out.autosave, "system"), Some("he03"));
+    // PT204: the jump raises the NeuroNet's screen flag once. The message
+    // that closes in the jump takes it down for good, as in the reference.
+    let up = out.jump_flag.0.iter().filter(|j| j.1).count();
+    let jumps = out.jump_flag.0.iter().filter(|j| j.0).count();
+    assert_eq!(up, 30, "of {jumps} frames of the jump");
     // The system the jump reached is a visited one (PT185), which its star
     // on the universe map waits for: the autosave has it before any base.
     let he03 = neuron_core::id::create_id(b"he03");
@@ -5240,6 +5539,28 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
     let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// PT204: space left in the middle of a jump takes the NeuroNet's screen
+/// flag down (`space_state.cpp:1248`), so the next menu or base has it
+/// down; and in the jump no key opens a page or the pause menu.
+#[test]
+fn a_jump_left_halfway_takes_the_screen_flag_down() {
+    let out = jump_through(
+        "m01-rt-hole-left",
+        [-55281, 0, -60828],
+        &[("he01_to_he03_hole", 560)],
+        &[(500, 0x63), (540, 0x66), (600, 0x14)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    // The map's key, the inventory's and the pause key. The hidden cursor
+    // alone stops the first two, and the flag the third.
+    assert_eq!(out.opened_in_jump, (false, false));
+    let (flag, after) = out.jump_flag;
+    assert_eq!(flag.last(), Some(&(true, true)));
+    assert!(!after);
 }
 
 /// Where [`mission_user`]'s player is: docked at `he01_01_Base` or another
@@ -6065,6 +6386,18 @@ fn a_landing_ship_flies_into_the_ring() {
     let run = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);
     // 50 m/s more each second from the ship's own speed on, 100 at most.
     assert!((200.0..=300.0).contains(&run), "flew {run} m: {a:?} {b:?}");
+    // The first frame is the server's landing itself, the client's starts in
+    // the second. Its clock runs before the frame's physics step (PT206): in
+    // the first step one frame is on it.
+    let first = (seen[1].x - seen[0].x)
+        .hypot(seen[1].y - seen[0].y)
+        .hypot(seen[1].z - seen[0].z);
+    let speed = out.landing_speed + 50.0 / 30.0;
+    assert!(
+        (first * 30.0 - speed).abs() < 0.2,
+        "{} m/s, not {speed}",
+        first * 30.0
+    );
     assert!(landing[seen.len()..].iter().all(Option::is_none));
 }
 
@@ -6239,6 +6572,26 @@ fn the_base_scene_of_mission_1b_returns_the_camera() {
         matches!(after, Some(Mode::FirstPerson | Mode::ThirdPerson)),
         "{after:?}"
     );
+}
+
+/// PT219: with Manhattan itself as the target the Dock order is taken, and
+/// the ship flies to the planet's docking ring and lands.
+#[test]
+fn the_player_docks_at_a_planet() {
+    // 1200 m before the ring, which is 4229 m before the planet's centre.
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -27610],
+        rotate: [0, 0, 0],
+    };
+    let script = "wait 60\nselect he01_01\nwait 5\n\
+                  command USER_MANEUVER_DOCK\nwait 900\n";
+    let triggers = ["keep_door_open"];
+    let edit = |save: &str| save.to_owned();
+    let run = fly_scene("m01-planet", (7, 2), &start, &triggers, &edit, script, 0);
+    let Some(out) = run else { return };
+    assert_eq!(out.lands.len(), 1, "{:?}", out.lands);
+    assert_eq!(out.base, neuron_core::id::create_id(b"he01_01_base"));
 }
 
 /// `Act_SetVibeOfferBaseHack` (Mission 2's `keep_door_open`): Manhattan's
@@ -7068,7 +7421,8 @@ impl tracing::Subscriber for SpewCount {
 
 /// PT184: who flies with the cockpit's camera has it at the next launch,
 /// and again when the save is loaded: the choice is in the save's session
-/// flags.
+/// flags. The base between has the arrow (PT187), and the second flight as
+/// many windows as the first (PT160).
 #[test]
 fn the_cockpit_camera_outlives_a_landing_and_a_load() {
     use game_app::space_camera::SpaceCameraMode;
@@ -7123,6 +7477,18 @@ fn the_cockpit_camera_outlives_a_landing_and_a_load() {
     assert!(
         landed.cursors.iter().any(|c| c.1 == "cross"),
         "the flight's"
+    );
+    // A landing and a launch leave no window behind (PT160).
+    let flights: Vec<usize> = landed
+        .windows
+        .iter()
+        .filter(|w| !w.0)
+        .map(|w| w.1)
+        .collect();
+    assert!(
+        matches!(flights[..], [_menu, first, second] if first == second),
+        "{:?}",
+        landed.windows
     );
     // Its save loaded in a new process: the flag alone names the camera.
     let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");

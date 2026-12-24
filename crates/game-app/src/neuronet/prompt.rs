@@ -18,8 +18,8 @@
 //! [`run_yes_no`] and its like mark the prompt as a caller's, the
 //! client runs the loop's frames while it is up
 //! ([`crate::frame::tick_client_frame`]) and the caller gets the answer
-//! ([`MSG_MODAL_ANSWER`]). The text entry's caller, the server list's
-//! password, is P6.1's multiplayer client (D1200).
+//! ([`MSG_MODAL_ANSWER`]). The text entry's callers are the server page's
+//! (D1200).
 
 use std::rc::Rc;
 

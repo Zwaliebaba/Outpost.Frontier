@@ -19,8 +19,8 @@ use game_app::space_frame::{LocalPlayer, simulate};
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
 use game_sim::object::{ObjHandle, World};
-use game_sim::protocol::ToClient;
 use game_sim::protocol::to_client::{SystemSwitchIn, SystemSwitchOut};
+use game_sim::protocol::{CommonMessage, ToClient, ToServer};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -166,6 +166,116 @@ fn a_switch_out_without_the_ship_only_logs() {
     assert!(r.unported.is_empty() && r.unported_effects.is_empty());
 }
 
+/// `SendServerSystemSwitchOut`'s event 3 to the player's behaviour manager
+/// (D1425): the leader of his formation jumps, and he keeps the gate to
+/// follow through; another ship's jump tells him nothing of it.
+///
+/// The event clears the player's guns' targets. His client tells a remote
+/// server itself and leaves nothing for the server of single player, which
+/// would tell the player.
+#[test]
+fn a_leaders_jump_leaves_the_following_player_the_gate() {
+    for single_player in [true, false] {
+        leaders_jump(single_player);
+    }
+}
+
+fn leaders_jump(single_player: bool) {
+    use game_app::jump::JUMP_TYPE_BITS;
+    use game_sim::ai::state_graph::GraphType;
+    let Some((mut world, system)) = client_world(single_player, false) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let gate = world.load_system_solars(system).into_iter().find(|&h| {
+        let gate = world.get(h);
+        gate.is_some_and(|o| o.simple.type_bits & JUMP_TYPE_BITS != 0)
+    });
+    let gate = gate.expect("a jump gate");
+    let mut ships = [0.0, 200.0, 400.0].map(|x| {
+        let spawn = ShipSpawn::new(
+            create_id(b"ge_fighter"),
+            create_id(b"msn_playerloadout"),
+            Vector::new(x, 0.0, 0.0),
+            Matrix::IDENTITY,
+        );
+        world.spawn_ship(system, &spawn).expect("the ship")
+    });
+    let [player, leader, other] = &mut ships;
+    let (player, leader, other) = (*player, *leader, *other);
+    world
+        .get_mut(player)
+        .and_then(|o| o.as_ship_mut())
+        .expect("the player")
+        .is_player = true;
+    let graph = world.data().state_graphs.find(b"Player", GraphType::Leader);
+    assert!(world.create_behavior_interface(player, graph));
+    let id = |world: &World, h: ObjHandle| world.get(h).expect("it is there").simple.id;
+    let mut r = ClientReceiver::new(single_player);
+    r.objects.physics_active = true;
+    let kinds = [
+        (gate, ClientObjectKind::Solar),
+        (player, ClientObjectKind::Ship),
+        (leader, ClientObjectKind::Ship),
+        (other, ClientObjectKind::Ship),
+    ];
+    for (h, kind) in kinds {
+        r.objects.register(
+            ClientObject {
+                id: id(&world, h),
+                kind,
+                archetype: 0,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+    }
+    r.player.character_id = id(&world, player);
+    let follow = game_sim::ai::world::AiCommand::SetFormationLeader(Some(leader));
+    let _ = game_sim::ai::world::AiWorld::command(&mut world, player, follow);
+    let kept = |world: &World| {
+        let manager = world.behavior_manager(player).expect("the manager");
+        manager.state.sys.formation.value_b0
+    };
+    let guns: Vec<u16> = {
+        let eq = world.get(player).and_then(|o| o.as_equipped());
+        let eq = &eq.expect("its equipment").equipment;
+        eq.traverse(game_sim::equip::types::GUN, false)
+            .into_iter()
+            .filter_map(|slot| eq.get(slot).map(|gun| gun.id))
+            .collect()
+    };
+    assert!(!guns.is_empty());
+    for (ship, gate_kept) in [(other, None), (leader, Some(id(&world, gate)))] {
+        let out = SystemSwitchOut {
+            field_00: id(&world, ship),
+            field_04: id(&world, gate),
+        };
+        for &gun in &guns {
+            assert!(world.gun_set_target(player, gun, Some(gate), 0));
+        }
+        let _ = world.take_server_requests();
+        r.deliver(Some(&mut world), 1, ToClient::Server(out.into()));
+        assert_eq!(kept(&world), gate_kept);
+        for &gun in &guns {
+            assert!(!world.gun_set_target(player, gun, None, 0), "cleared");
+        }
+        assert!(world.take_server_requests().is_empty(), "none is left");
+        let told: Vec<u16> = std::mem::take(&mut r.outbox)
+            .into_iter()
+            .filter_map(|m| match m {
+                ToServer::Common(CommonMessage::SetTarget(t)) => {
+                    assert_eq!((t.object_id, t.target_id), (id(&world, player), 0));
+                    Some(t.sub_obj_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, if single_player { vec![] } else { guns.clone() });
+    }
+}
+
 /// `a_jump_through_a_gate_switches_the_ship_to_its_system`: the player's
 /// ship leaves through one of Cinderwell's jump gates. The jump takes the
 /// gate's `jumpeffect.ini` timings, reaches the switch with the gate's
@@ -273,7 +383,7 @@ fn a_jump_through_a_gate_switches_the_ship_to_its_system() {
     let mut steps = Vec::new();
     for _ in 0..30 * 20 {
         let mut rand = r.objects.rand.clone();
-        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &handle));
+        steps.extend(r.jumps.update(&mut rand, 1.0 / 30.0, id, &[id], &handle));
         r.objects.rand = rand;
     }
     assert_eq!(
@@ -370,7 +480,7 @@ fn the_players_ship_lands_at_a_dock_and_asks_for_its_base() {
     let (cam_at, _) = frame.expect("the dock's HPDockCamA");
     let mut app = game_app::space_state::SpaceApp::new(Default::default(), system);
     let _ = app.cameras.switch_mode(b"player");
-    app.apply_camera_installs(&world);
+    app.apply_camera_installs(&mut world, Some(ship));
     app.request_docking_camera(&mut world, Some(ship), frame, 3.0);
     assert_eq!(
         app.cameras.active(),

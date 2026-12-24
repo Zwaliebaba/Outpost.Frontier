@@ -410,6 +410,12 @@ pub fn enter_system(
         }
     }
     objects.rebuild_spatial(world);
+    // The same set for Common's queries in the client's own world: the
+    // player's scanner and its pathfinder (`FIObjDB::GetBucket`, PT231). In
+    // single player the server builds the world's.
+    if world.config().remote_client() {
+        world.build_solar_partition(system);
+    }
     file
 }
 
@@ -421,6 +427,7 @@ pub fn enter_system(
 /// by then, or gone with the rest.
 pub fn leave_own_system(world: &mut World, system: u32) {
     if !world.config().single_player {
+        world.free_solar_partition(system);
         world.unload_system(system);
     }
 }

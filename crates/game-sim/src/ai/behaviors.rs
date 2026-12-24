@@ -12,7 +12,7 @@
 
 use neuron_core::math::Vector;
 
-use super::behavior::{AiEnv, Behavior, BehaviorBase, Cx, DirectiveOp, ids};
+use super::behavior::{AiEnv, Behavior, BehaviorBase, Cx, DirectiveOp, EvaluateResult, ids};
 use super::buzz::BuzzBehavior;
 use super::dock::DockBehavior;
 use super::evade::EvadeBehavior;
@@ -185,6 +185,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for NullBehavior {
     fn bind(&mut self, _owner_id: Option<u32>) -> bool {
         true
     }
+
+    /// (3), (4): nothing (`common_nullbehavior.h:141`).
+    fn engage(&mut self, _cx: &mut Cx<'_, W>) {}
+
+    fn disengage(&mut self, _cx: &mut Cx<'_, W>) {}
 
     fn poll(&mut self, _cx: &mut Cx<'_, W>, _timer_c: f32) -> i32 {
         1
@@ -382,6 +387,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for CruiseBehavior {
 
     fn poll(&mut self, _cx: &mut Cx<'_, W>, _timer_c: f32) -> i32 {
         self.base.mode_from_flags()
+    }
+
+    /// (6): `common_cruisebehavior.h:202`.
+    fn evaluate(&mut self, _cx: &mut Cx<'_, W>, _context: f32) -> EvaluateResult {
+        EvaluateResult::Blocked
     }
 
     fn update(&mut self, _cx: &mut Cx<'_, W>) -> i32 {

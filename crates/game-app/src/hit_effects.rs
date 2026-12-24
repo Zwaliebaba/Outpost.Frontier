@@ -583,13 +583,15 @@ impl HitEffects {
         }
     }
 
-    /// The voices of objects the client no longer has are released.
+    /// `~FClientGameobj`'s voices: those of an object no longer in the
+    /// client's records are stopped, where they are heard, and released.
     pub fn prune(&mut self, objects: &ClientObjects, fx: &mut dyn crate::fx_host::FxHost) {
         self.voices.retain(|key, voices| {
             if objects.get(*key).is_some() {
                 return true;
             }
             for v in voices.drain(..) {
+                fx.stop(v.source);
                 let _ = fx.release(v.source);
             }
             false
@@ -898,6 +900,56 @@ fn pick_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PT202: a hit still heard on an object that goes is cut off, as
+    /// `~FClientGameobj` stops its sounds before it releases them.
+    #[test]
+    fn a_gone_objects_hit_sounds_are_cut_off() {
+        use crate::audio::SoundSources;
+        let mut objects = ClientObjects::default();
+        let mut add = |id| {
+            objects.register(
+                crate::objects::ClientObject {
+                    id,
+                    kind: crate::objects::ClientObjectKind::Ship,
+                    archetype: 0,
+                    handle: None,
+                    remote_physics: false,
+                },
+                &(),
+            )
+        };
+        let (stays, goes) = (add(1), add(2));
+        let mut fx = crate::fx_host::Hosts {
+            particles: neuron_client::render::effects::host::NoParticles,
+            sounds: crate::fx_host::RecordingSounds {
+                known: vec![7],
+                ..Default::default()
+            },
+        };
+        let mut hits = HitEffects::default();
+        let mut sources = Vec::new();
+        for key in [stays, goes] {
+            let source = fx.create_source_3d().expect("a source");
+            assert!(fx.start(source, 7, 0));
+            hits.voices.insert(
+                key,
+                vec![GameobjVoice {
+                    source_id: 9,
+                    source,
+                    sound: 7,
+                }],
+            );
+            sources.push(source);
+        }
+        objects.unregister(goes);
+        hits.prune(&objects, &mut fx);
+        assert!(fx.is_active(sources[0]), "the other's plays on");
+        assert!(!fx.is_active(sources[1]));
+        assert_eq!(fx.sounds.calls.last().map(String::as_str), Some("stop 1"));
+        assert_eq!(fx.sounds.sources[1].0, 0, "released");
+        assert_eq!(hits.voices.len(), 1);
+    }
 
     #[test]
     fn the_record_pick_follows_the_thresholds() {
