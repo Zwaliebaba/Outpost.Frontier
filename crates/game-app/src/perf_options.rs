@@ -46,7 +46,7 @@
 //! | `enable_tooltips`, `enable_rollover` | the tooltips | read by the client's services |
 //! | `cockpit`, `USE_DYNAMIC_COMM_HEAD` | the cockpit view, the comm portrait | read by the client |
 //! | `DIFFICULTY_SCALE` | `G_Slots[6]`, the login's `ReqDifficultyScale` and the preferences' | read by the preferences and the single-player login ([`PerfOptions::difficulty_slot`]) |
-//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar` | not applicable: the C++ has no reader |
+//! | `autohide_maneuver_bar` | `G_bAutohideManeuverBar`; the bar's `Draw` reads the option itself | read by the maneuver bar (`hud::maneuvers`) |
 //!
 //! The single-player login asks the server for the applied
 //! `DIFFICULTY_SCALE`, as the C++ does (its 0 under `+G` has no port): 1

@@ -614,3 +614,77 @@ fn a_formation_answer_sends_its_maneuver_from_the_delivery() {
         Some(2)
     );
 }
+
+/// PT236: with "auto hide maneuver bar" the bar is drawn only while the
+/// mouse is over its frame or its tab; the tab, which hangs below the bar's
+/// own box, belongs to the bar for the mouse.
+#[test]
+fn the_maneuver_bar_hides_by_the_option_away_from_the_mouse() {
+    use neuron_client::ui::tree::{DrawHost, QuadHost, Widget};
+    use neuron_core::math::Vector;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct InFlight(f32);
+    impl neuron_client::ui::services::UiServices for InFlight {
+        fn player_ship(&mut self) -> bool {
+            true
+        }
+        fn perf_option(&mut self, name: &[u8]) -> f32 {
+            if name == b"autohide_maneuver_bar" {
+                self.0
+            } else {
+                1.0
+            }
+        }
+    }
+    struct Probe(Rc<Cell<u32>>);
+    impl Widget for Probe {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn draw(&mut self, _: &mut Ui, _: NodeId, _: &mut dyn DrawHost) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let mut ui = Ui::new(Surface::new(1024, 768));
+    ui.cursor_drawn = true;
+    let ini = &mut neuron_core::ini::IniReader::new();
+    let bar = maneuvers::create(ini, &mut ui)
+        .and_then(|i| i.window())
+        .expect("made");
+    let draws = Rc::new(Cell::new(0));
+    let probe = ui.alloc(Some(Box::new(Probe(draws.clone()))));
+    ui.base_create(probe, Some(bar));
+    // The parts stand where `Create` put them; without the meshes of the
+    // data the boxes are given here.
+    let half = Vector::new(0.05, 0.02, 0.0);
+    let parts = {
+        let bar = ui.widget_mut::<maneuvers::HudManeuvers>(bar).unwrap();
+        (bar.frame_half_extents, bar.tab_half_extents) = (half, half);
+        [bar.frame.expect("the frame"), bar.tab.expect("the tab")]
+    };
+    let place = |ui: &Ui, id: NodeId| {
+        let at = ui.node(id).unwrap().position;
+        let offset = ui.win_control(id).unwrap().offset;
+        Vector::new(at.x + offset.x, at.y + offset.y, at.z + offset.z)
+    };
+    let away = Vector::new(0.4, -0.3, -1.0);
+    let rays = [place(&ui, parts[0]), place(&ui, parts[1]), away];
+    for (option, shown) in [(0.0, [true; 3]), (1.0, [true, true, false])] {
+        ui.services = Box::new(InFlight(option));
+        for (ray, shown) in rays.into_iter().zip(shown) {
+            ui.set_mouse_ray(ray);
+            draws.set(0);
+            ui.draw_node(bar, &mut QuadHost::default());
+            assert_eq!(draws.get() == 1, shown, "option {option}, ray {ray:?}");
+        }
+    }
+    let tab = rays[1];
+    assert!(ui.with_widget(bar, false, |w, ui| w.hit_test(ui, bar, tab)));
+    assert!(!ui.with_widget(bar, false, |w, ui| w.hit_test(ui, bar, away)));
+}
