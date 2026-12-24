@@ -81,8 +81,8 @@ env:
   # mode's held keys (P6.3). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
-  # port-sun1 (the sun's effects, D1428) and port-nb2 (a trader's raised floor, PT226) run on
-  # main and on a manual run only.
+  # port-sun1 (the sun's effects, D1428), port-wp1 (the waypoint's marker, PT277) and port-nb2 (a
+  # trader's raised floor, PT226) run on main and on a manual run only.
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
@@ -227,7 +227,7 @@ jobs:
         # Decision O54 (4): the C++ client's outputs change only with CppSource and the oracle
         # scripts (both under CppSource), so a run whose sources an earlier run already ran takes
         # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
-        # owner's options file (bp1o's, la1's, rg1's, rg2's, sun1's, ast1's and dr1's PerfOptions.ini, D1435) is an input of the runs too.
+        # owner's options file (bp1o's, la1's, rg1's, rg2's, sun1's, wp1's, ast1's and dr1's PerfOptions.ini, D1435) is an input of the runs too.
         # One cache a group.
         id: cpp-runs
         uses: actions/cache/restore@v4
@@ -295,6 +295,8 @@ jobs:
         #   sun1   nebula_edge.txt after SpaceSave has put the player in open space 31 km from dm04's
         #          sun, facing it, at the owner's options: its corona, spines and lens flare (D1428),
         #          a planet behind its glow and the ship before it (PT239)
+        #   wp1    waypoint_marker.txt after SpaceSave has put the player in dm04: a waypoint set on
+        #          the navigation map, its marker from far and from near (PT277)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
@@ -420,7 +422,7 @@ jobs:
           # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
           $group = $env:ORACLE_GROUP
           $owned = @{
-            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 k1 c1 nb2'
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 wp1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
             '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
@@ -644,6 +646,10 @@ jobs:
           # jg1, sp3 to sp13 and others).
           SpaceSave '4000,8000,30000' 'dm04'
           $result += RunOracle 'sun1' 'nebula_edge.txt' 'none'
+          # PT277's waypoint marker, at the same options: open space 6.4 km south of the waypoint the
+          # script sets on the map, with dm04's sun ahead to the left.
+          SpaceSave '5400,0,24500' 'dm04'
+          $result += RunOracle 'wp1' 'waypoint_marker.txt' 'none'
           $script:perfFile = $null
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
@@ -1563,7 +1569,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

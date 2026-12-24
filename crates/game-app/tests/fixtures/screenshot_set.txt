@@ -123,6 +123,11 @@ ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # read; the HUD's small text differs in both (D1731).
 sun-ahead     port-sun1  sun1  nebula-edge        D1731
 sun-ahead-later port-sun1 sun1 nebula-edge-later  D1731
+# The waypoint's marker (PT277): 6.4 km away, a few pixels in the middle of the target's diamond, and
+# from about 290 m on the way there. Reported until its first run is read; the HUD's small text
+# differs in both (D1731).
+waypoint-far  port-wp1   wp1   waypoint-far       D1731
+waypoint-near port-wp1   wp1   waypoint-near      D1731
 # The player at he01_08's trader, whose floor is 1.1 m above the deck's (PT226: 1.1 m too low
 # before). Reported until its first run is read.
 raised-desk   port-nb2   nb2   commodity-room     D1731
