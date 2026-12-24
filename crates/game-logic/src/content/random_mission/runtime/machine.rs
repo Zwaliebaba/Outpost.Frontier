@@ -411,7 +411,23 @@ fn new_trigger(
 /// `FRmMachineGroup::AddStateMachine`: added and ticked, then listed to go
 /// on the next state change.
 fn add_state_machine(host: &mut Host<'_, '_>, key: u32, cookie: u32, kind: TriggerKind) -> u32 {
-    let (id, machine) = new_trigger(host, cookie, key, kind);
+    add_state_machine_for(host, key, cookie, kind, 0)
+}
+
+/// [`add_state_machine`] of a trigger whose activator is set before
+/// (`FRmTrigger::SetActivator`): the tick inside the add may fire it
+/// already.
+fn add_state_machine_for(
+    host: &mut Host<'_, '_>,
+    key: u32,
+    cookie: u32,
+    kind: TriggerKind,
+    activator: u32,
+) -> u32 {
+    let (id, mut machine) = new_trigger(host, cookie, key, kind);
+    if let MachineKind::Trigger(t) = &mut machine.kind {
+        t.activator = activator;
+    }
     host.add_member(key, id, machine);
     if let Some(v) = vig_mut(host, key) {
         v.state_machines.push(id);
@@ -2696,16 +2712,8 @@ fn spawn_group_with_triggers(
     }) else {
         return;
     };
-    let all_dead = add_state_machine(
-        host,
-        key,
-        group_cookie,
-        TriggerKind::ShipCount {
-            ships,
-            threshold: 0,
-        },
-    );
-    set_activator(host, all_dead, next_serial);
+    let few_left = |threshold| TriggerKind::ShipCount { ships, threshold };
+    add_state_machine_for(host, key, group_cookie, few_left(0), next_serial);
     if next_mode == 2 {
         host.send_to_me_self(
             key,
@@ -2718,27 +2726,8 @@ fn spawn_group_with_triggers(
             next_value as f32,
         );
     } else if next_mode == 3 {
-        let few = add_state_machine(
-            host,
-            key,
-            group_cookie,
-            TriggerKind::ShipCount {
-                ships,
-                threshold: next_value,
-            },
-        );
-        set_activator(host, few, next_serial);
-    }
-}
-
-/// `SetActivator` on a trigger after it was added.
-fn set_activator(host: &mut Host<'_, '_>, trigger: u32, activator: u32) {
-    if let Some(Machine {
-        kind: MachineKind::Trigger(t),
-        ..
-    }) = host.machine_mut(trigger)
-    {
-        t.activator = activator;
+        let kind = few_left(next_value);
+        add_state_machine_for(host, key, group_cookie, kind, next_serial);
     }
 }
 
