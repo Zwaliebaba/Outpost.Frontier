@@ -853,6 +853,14 @@ pub trait AiWorld {
         false
     }
 
+    /// `TargetManager::set_player_enemy_clamp`'s bounds, which every
+    /// ship's target choice reads: below the first a ship takes the player
+    /// for certain, above the second it leaves the player out (D172). The
+    /// default is the reference's start value.
+    fn player_enemy_clamp(&self) -> (i32, i32) {
+        (2, 2)
+    }
+
     /// `is_using_tradelane` (`CShip::bUsingTradelane`): the ship is in a
     /// trade lane. The default answers false.
     fn using_tradelane(&self, h: Self::Handle) -> bool {

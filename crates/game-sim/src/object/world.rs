@@ -497,6 +497,10 @@ pub struct World {
     /// tick runs (`ServerHooks::content_answer`, asked before it).
     pub(crate) content_answer: Option<(ObjHandle, Option<crate::ai::content::FleeAnswer>)>,
     pub(crate) behavior_managers: BTreeMap<ObjHandle, crate::ai::manager::BehaviorManager<World>>,
+    /// `TargetManager::set_player_enemy_clamp`'s bounds, the fewest and the
+    /// most ships that go for a player at once, which every ship's target
+    /// choice reads; 2 and 2 until a mission sets them (D172).
+    pub player_enemy_clamp: (i32, i32),
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
@@ -687,6 +691,7 @@ impl World {
             behavior: None,
             content_answer: None,
             behavior_managers: BTreeMap::new(),
+            player_enemy_clamp: (2, 2),
             avoid_table_shuffled: false,
             deferred_outbox: None,
             solar_partitions: BTreeMap::new(),

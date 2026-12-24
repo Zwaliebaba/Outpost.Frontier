@@ -700,6 +700,10 @@ impl AiWorld for World {
     }
 
     /// `IObjInspectImpl::is_using_tradelane`.
+    fn player_enemy_clamp(&self) -> (i32, i32) {
+        self.player_enemy_clamp
+    }
+
     fn using_tradelane(&self, h: ObjHandle) -> bool {
         self.is_using_tradelane(h)
     }

@@ -251,8 +251,8 @@ pub fn recorded_directive(a: &AnswerRecord) -> Option<RecordedDirective> {
 }
 
 /// The system manager's combat state (`sys`), in the port's types. The
-/// fields the record does not hold keep their defaults: the target
-/// manager's enemy clamp, the gun groups' countermeasure `player` flag.
+/// field the record does not hold keeps its default: the gun groups'
+/// countermeasure `player` flag.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SysRecord {
     /// `targeting`.
@@ -406,7 +406,6 @@ fn targeting(j: &Json) -> Option<TargetManager> {
         targeted_enemy_count: i(j, "targeted_enemies")?,
         over_clamp_kept: b(j, "over_clamp_kept")?,
         over_clamp_dropped: b(j, "over_clamp_dropped")?,
-        ..TargetManager::default()
     })
 }
 
