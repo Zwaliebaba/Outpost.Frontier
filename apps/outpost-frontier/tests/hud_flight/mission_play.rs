@@ -121,11 +121,15 @@ struct Hand {
     story: String,
     /// The mission's own reason for a failure (its mad lib).
     fail: u32,
+    /// The way the party is on.
+    cruise: Option<Cruise>,
     /// The nags followed.
     nags: BTreeSet<u32>,
     /// The mission's ships, and the player's, at the last look.
     ships: BTreeMap<u32, String>,
     own: Option<u32>,
+    /// The nags that count, by their failure's text, with what is left.
+    warned: Vec<(u32, i32)>,
     /// The missions the story was in, with the frames they began at.
     missions: Vec<(u32, String)>,
 }
@@ -185,6 +189,8 @@ impl Session for PlayedSession {
 
 /// Where a trigger leads.
 struct Ways {
+    /// Those that lead to a `SUCCEED`.
+    succeed: BTreeSet<u32>,
     /// Those a `FAIL` follows from.
     fail: BTreeSet<u32>,
 }
@@ -214,13 +220,21 @@ fn ways(s: &MissionScript) -> Ways {
         }
         steps
     };
-    let ends = |wanted| s.triggers.keys().copied().filter(move |&id| state(id, wanted));
+    let ends = |wanted| {
+        s.triggers
+            .keys()
+            .copied()
+            .filter(move |&id| state(id, wanted))
+    };
     let succeed = back(ends(1).collect());
     let fail = back(ends(0).collect())
         .into_keys()
         .filter(|id| !succeed.contains_key(id))
         .collect();
-    Ways { fail }
+    Ways {
+        succeed: succeed.into_keys().collect(),
+        fail,
+    }
 }
 
 fn length(v: Vector) -> f32 {
@@ -271,9 +285,11 @@ fn looking(from: Vector, to: Vector) -> Matrix {
 
 /// The story mission's controller.
 fn story_mission(cx: &Cx<'_>) -> Option<neuron_server::controller::ControllerId> {
-    cx.logic.content.instances.iter().find_map(|(&id, i)| {
-        matches!(i, Instance::Mission(s) if s.story.0 != 0).then_some(id)
-    })
+    cx.logic
+        .content
+        .instances
+        .iter()
+        .find_map(|(&id, i)| matches!(i, Instance::Mission(s) if s.story.0 != 0).then_some(id))
 }
 
 /// The player's ship: its id, system and place.
@@ -291,14 +307,16 @@ fn place(cx: &Cx<'_>, id: u32) -> Option<(u32, Vector)> {
 
 /// The object's hull.
 fn hull(cx: &Cx<'_>, id: u32) -> f32 {
-    cx.world.find(id).and_then(|h| cx.world.inspect(h)).map_or(0.0, |i| i.hit_pts)
+    cx.world
+        .find(id)
+        .and_then(|h| cx.world.inspect(h))
+        .map_or(0.0, |i| i.hit_pts)
 }
 
 /// The object's attitude towards the player, 0 without one.
 fn feeling(cx: &mut Cx<'_>, id: u32) -> f32 {
-    let vibe = |cx: &Cx<'_>, id: u32| {
-        Some(cx.world.get(cx.world.find(id)?)?.equipped.as_deref()?.vibe)
-    };
+    let vibe =
+        |cx: &Cx<'_>, id: u32| Some(cx.world.get(cx.world.find(id)?)?.equipped.as_deref()?.vibe);
     let own = own_ship(cx).map_or(0, |o| o.0);
     let (Some(mine), Some(theirs)) = (vibe(cx, own), vibe(cx, id)) else {
         return 0.0;
@@ -323,10 +341,11 @@ fn friends(cx: &mut Cx<'_>, s: &MissionScript) -> Vec<u32> {
     let mine = vibe(cx, own).unwrap_or(0);
     let mut out = Vec::new();
     for &id in s.object.npc_objects.keys() {
-        let near = place(cx, id).is_some_and(|(sys, p)| sys == system && length(minus(p, at)) < 8000.0);
+        let near =
+            place(cx, id).is_some_and(|(sys, p)| sys == system && length(minus(p, at)) < 8000.0);
         if near
             && let Some(theirs) = vibe(cx, id)
-            && game_logic::api::reputation::attitude(cx, theirs, mine).is_ok_and(|a| a > -0.2)
+            && game_logic::api::reputation::attitude(cx, theirs, mine).is_ok_and(|a| a > 0.3)
         {
             out.push(id);
         }
@@ -336,8 +355,15 @@ fn friends(cx: &mut Cx<'_>, s: &MissionScript) -> Vec<u32> {
 
 /// The player and the friends round it put `range` before `to`, on the side
 /// they come from (or on `from`'s).
-fn go(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript, to: Vector, range: f32, from: Option<Vector>) {
-    let Some((own, _, at)) = own_ship(cx) else {
+fn go(
+    hand: &mut Hand,
+    cx: &mut Cx<'_>,
+    s: &MissionScript,
+    to: Vector,
+    range: f32,
+    from: Option<Vector>,
+) {
+    let Some((_, system, at)) = own_ship(cx) else {
         return;
     };
     let d = minus(from.unwrap_or(at), to);
@@ -350,19 +376,65 @@ fn go(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript, to: Vector, range: f3
     let new = along(to, dir, range);
     let shift = minus(new, at);
     let far = length(shift);
-    if far < 300.0 {
+    if far < 100.0 {
         return;
     }
-    let party = friends(cx, s);
     hand.say(format!(
-        "FORCE {far:.0} m to ({:.0}, {:.0}, {:.0}) with {} friends",
-        new.x,
-        new.y,
-        new.z,
-        party.len()
+        "FORCE {far:.0} m to ({:.0}, {:.0}, {:.0})",
+        new.x, new.y, new.z
     ));
-    let facing = looking(new, to);
-    for id in party {
+    hand.cruise = Some(Cruise {
+        place: new,
+        facing: to,
+        system,
+        next: hand.frame,
+    });
+    cruise(hand, cx, s);
+}
+
+/// A long way in legs of 3 km, as fast as a ship cruises (300 m/s; twice
+/// that far from the place), so that what lies on the way comes one after
+/// the other and the talks have their time.
+#[derive(Clone, Copy, Debug)]
+struct Cruise {
+    place: Vector,
+    facing: Vector,
+    system: u32,
+    /// The next leg's frame.
+    next: u32,
+}
+
+const LEG: f32 = 3000.0;
+
+/// The cruise's next leg when its time has come: the player and the friends
+/// round it are put further on their way.
+fn cruise(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript) {
+    let Some(way) = hand.cruise else { return };
+    let Some((own, _, at)) = own_ship(cx).filter(|o| o.1 == way.system) else {
+        hand.cruise = None;
+        return;
+    };
+    hand.changed = hand.changed.max(hand.frame.saturating_sub(60));
+    hand.acted = hand.frame;
+    if hand.frame < way.next {
+        return;
+    }
+    let left = minus(way.place, at);
+    let far = length(left);
+    let last = far <= LEG * 1.2;
+    let shift = if last {
+        left
+    } else {
+        along(Vector::ZERO, left, LEG / far)
+    };
+    let pause = if far > 20_000.0 { 150 } else { 300 };
+    hand.cruise = (!last).then_some(Cruise {
+        next: hand.frame + pause,
+        ..way
+    });
+    let new = along(at, shift, 1.0);
+    let facing = looking(new, way.facing);
+    for id in friends(cx, s) {
         if let Some(h) = cx.world.find(id)
             && let Some(p) = cx.world.get(h).map(|o| o.engine.position)
         {
@@ -386,7 +458,9 @@ fn station(cx: &Cx<'_>, system: u32, base: u32) -> Option<u32> {
     for h in cx.world.objects_in(system) {
         let Some(o) = cx.world.get(h) else { continue };
         if may_dock(cx, o.simple.id)
-            && o.as_equipped().is_some_and(|e| e.docking_point_base == base) {
+            && o.as_equipped()
+                .is_some_and(|e| e.docking_point_base == base)
+        {
             // A ring before its planet.
             let ring = o.simple.type_bits & 0x20 != 0;
             if found.is_none() || ring {
@@ -399,11 +473,7 @@ fn station(cx: &Cx<'_>, system: u32, base: u32) -> Option<u32> {
 
 /// The first gate, hole or station on the way from `system` to where
 /// `there` answers an object to dock with (or `true` for the system).
-fn way(
-    cx: &mut Cx<'_>,
-    system: u32,
-    there: &dyn Fn(&Cx<'_>, u32) -> Option<u32>,
-) -> Option<u32> {
+fn way(cx: &mut Cx<'_>, system: u32, there: &dyn Fn(&Cx<'_>, u32) -> Option<u32>) -> Option<u32> {
     // Of two doors to one system, the one the marker is at.
     let near = story_mission(cx)
         .and_then(|id| runtime::script(cx, id))
@@ -420,9 +490,7 @@ fn way(
         if first == 0
             && let Some(near) = near
         {
-            links.sort_by(|a, b| {
-                length(minus(a.pos, near)).total_cmp(&length(minus(b.pos, near)))
-            });
+            links.sort_by(|a, b| length(minus(a.pos, near)).total_cmp(&length(minus(b.pos, near))));
         }
         for c in links {
             // The doors the mission leaves open here.
@@ -437,6 +505,12 @@ fn way(
     None
 }
 
+/// Whether the object is an airlock (`AIRLOCK_GATE`).
+fn airlock(cx: &Cx<'_>, object: u32) -> bool {
+    let o = cx.world.find(object).and_then(|h| cx.world.get(h));
+    o.is_some_and(|o| o.simple.type_bits & 0x400 != 0)
+}
+
 /// To the front of an object to dock with.
 /// A lane's ring from the side that leads to its neighbour `to`; without
 /// one, a ring inside a lane from the side the player is on.
@@ -447,7 +521,10 @@ fn before(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript, object: u32, to: 
     };
     if let Some((prev, next)) = rings(cx, object).filter(|(a, b)| (a | b) & ID_MASK != 0) {
         let to_given = to & ID_MASK;
-        let to = [to, next, prev].into_iter().find(|id| id & ID_MASK != 0).unwrap_or(0);
+        let to = [to, next, prev]
+            .into_iter()
+            .find(|id| id & ID_MASK != 0)
+            .unwrap_or(0);
         if let (Some((_, at)), Some((_, on)), Some((.., me))) =
             (place(cx, object), place(cx, to), own_ship(cx))
         {
@@ -455,7 +532,11 @@ fn before(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript, object: u32, to: 
             let inside = prev & ID_MASK != 0 && next & ID_MASK != 0;
             let from_me = minus(me, at);
             let side = away.x * from_me.x + away.y * from_me.y + away.z * from_me.z;
-            let k = if inside && to_given == 0 && side < 0.0 { -1.0 } else { 1.0 };
+            let k = if inside && to_given == 0 && side < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
             go(hand, cx, s, at, 900.0, Some(along(at, away, k)));
             return;
         }
@@ -463,7 +544,8 @@ fn before(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript, object: u32, to: 
     let (_, port, facing) = cx.world.launch_pos(h, 0);
     let m = facing.m;
     let out = Vector::new(-m[0][2], -m[1][2], -m[2][2]);
-    go(hand, cx, s, port, 900.0, Some(along(port, out, 1000.0)));
+    let range = if airlock(cx, object) { 20.0 } else { 900.0 };
+    go(hand, cx, s, port, range, Some(along(port, out, 1000.0)));
 }
 
 /// A lane ring's neighbours, 0 for none.
@@ -496,7 +578,9 @@ fn lane_end(cx: &Cx<'_>, ring: u32) -> Option<u32> {
             ends.push((length(minus(p, me)), at));
         }
     }
-    ends.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|e| e.1)
+    ends.into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|e| e.1)
 }
 
 /// Whether the ship flies with the player (or is the player's).
@@ -511,7 +595,10 @@ fn along_with(cx: &Cx<'_>, ship: u32) -> bool {
 /// The mission log's marker: its system and place.
 fn marked(s: &MissionScript) -> Option<(u32, Vector)> {
     let player = s.object.players.values().next()?;
-    let o = player.objectives.iter().find(|o| !o.hidden && o.index == 0)?;
+    let o = player
+        .objectives
+        .iter()
+        .find(|o| !o.hidden && o.index == 0)?;
     matches!(o.kind, 2 | 4).then(|| {
         let at = Vector::new(
             f32::from_bits(o.marker[2]),
@@ -539,12 +626,17 @@ struct Nagged {
 }
 
 fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
-    let mut out = Nagged { go: None, stay: Vec::new() };
+    let mut out = Nagged {
+        go: None,
+        stay: Vec::new(),
+    };
     let Some((_, here, me)) = own_ship(cx) else {
         return out;
     };
     for (&id, nag) in s.nags.iter().filter(|(_, n)| !n.done && n.system == here) {
-        let nags::NagKind::Dist(d) = &nag.kind else { continue };
+        let nags::NagKind::Dist(d) = &nag.kind else {
+            continue;
+        };
         let Some(at) = nagged(cx, d) else { continue };
         if d.leaving_area {
             let friend = s.object.npc_objects.contains_key(&d.target) && !d.position_mode;
@@ -562,7 +654,10 @@ fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
 fn marker(cx: &mut Cx<'_>, s: &MissionScript) -> Option<Step> {
     let (_, here, me) = own_ship(cx)?;
     let player = s.object.players.values().next()?;
-    let o = player.objectives.iter().find(|o| !o.hidden && o.index == 0)?;
+    let o = player
+        .objectives
+        .iter()
+        .find(|o| !o.hidden && o.index == 0)?;
     let (system, at) = marked(s)?;
     if system != here {
         let door = way(cx, here, &|_, at| (at == system).then_some(0))?;
@@ -570,9 +665,10 @@ fn marker(cx: &mut Cx<'_>, s: &MissionScript) -> Option<Step> {
     }
     if o.kind == 4 {
         let object = neuron_core::id::create_id(neuron_core::hash::c_str(&o.label));
-        let base = cx.world.find(object).and_then(|h| {
-            Some(cx.world.get(h)?.as_equipped()?.docking_point_base)
-        });
+        let base = cx
+            .world
+            .find(object)
+            .and_then(|h| Some(cx.world.get(h)?.as_equipped()?.docking_point_base));
         let docks = base.is_some_and(|b| b & ID_MASK != 0)
             || rings(cx, object).is_some_and(|(a, b)| (a | b) & ID_MASK != 0);
         if docks {
@@ -606,7 +702,7 @@ enum Step {
 
 /// The class of a step: what is done here first, then a launch, then a way
 /// out of the system.
-fn class(step: &Step, here: bool, far: u32) -> u32 {
+fn class(step: &Step, here: bool, far: u32, first: bool) -> u32 {
     match step {
         Step::Client(Goal::Join(_)) => 0,
         Step::Fight(..) if here && far > 100 => 4,
@@ -616,6 +712,8 @@ fn class(step: &Step, here: bool, far: u32) -> u32 {
         Step::Near(..) | Step::Bring(..) if far > 100 => 3,
         Step::Client(Goal::Launch) => 3,
         Step::Dock(_) if !here => 4,
+        // A base the mission doesn't go on by can wait.
+        Step::Dock(_) if !first => 5,
         Step::Dock(_) => 3,
         Step::Client(Goal::Shoot(_)) | Step::Hurt(..) | Step::Away(..) => 5,
         _ => 1,
@@ -623,7 +721,12 @@ fn class(step: &Step, here: bool, far: u32) -> u32 {
 }
 
 #[allow(clippy::too_many_lines)]
-fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -> Option<(Step, bool)> {
+fn step_for(
+    cx: &mut Cx<'_>,
+    hand_room: u32,
+    s: &MissionScript,
+    c: &Condition,
+) -> Option<(Step, bool)> {
     let own = own_ship(cx);
     let base = cx.logic.players.get(1).map_or(0, |p| p.current_base);
     let object = |cx: &Cx<'_>, label: &[u8]| {
@@ -644,7 +747,12 @@ fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -
             return (room & ID_MASK != 0).then_some((Step::Client(Goal::Room(room)), true));
         }
         if base != 0 {
-            return launch_step();
+            // A scene that plays by itself here takes the player along.
+            let scene = s.rtc_scripts.iter().any(|r| {
+                !r.finished
+                    && r.script.as_ref().is_some_and(|e| e.autoplay && e.base_id == base)
+            });
+            return if scene { None } else { launch_step() };
         }
         let (_, here, _) = own?;
         if let Some(door) = station(cx, here, wanted) {
@@ -690,9 +798,13 @@ fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -
             };
             let scene = s.rtc_scripts.iter().rev().find(|r| {
                 !r.finished
-                    && file.as_ref().is_none_or(|f| text(&r.path).to_ascii_lowercase() == *f)
+                    && file
+                        .as_ref()
+                        .is_none_or(|f| text(&r.path).to_ascii_lowercase() == *f)
             });
-            let at = scene.and_then(|r| r.script.as_ref()).map(|e| (e.base_id, e.location));
+            let at = scene
+                .and_then(|r| r.script.as_ref())
+                .map(|e| (e.base_id, e.location));
             match at {
                 Some((b, room)) if b != base || room != hand_room => to_base(cx, b, room),
                 _ if base != 0 => Some((Step::Client(Goal::Talk { accept: true }), true)),
@@ -722,9 +834,20 @@ fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -
             launch
         }
         Condition::DistVec(c) => {
-            let (_, system, _) = object(cx, &c.object_label)?;
-            (system == own?.1).then_some(())?;
-            near(c.position, c.distance_sq.sqrt(), c.inside)
+            let (id, system, at) = object(cx, &c.object_label)?;
+            let (own, here, _) = own?;
+            (system == here).then_some(())?;
+            let range = c.distance_sq.sqrt();
+            // A friend that has to get there.
+            if id != own {
+                if !c.inside || length(minus(at, c.position)) < range {
+                    return None;
+                }
+                return friends(cx, s)
+                    .contains(&id)
+                    .then_some((Step::Bring(c.position, range * 0.5, at), true));
+            }
+            near(c.position, range, c.inside)
         }
         Condition::DistShip(c) => {
             let (a, sys_a, at_a) = object(cx, &c.object_a)?;
@@ -776,7 +899,10 @@ fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -
             let foe = feeling(cx, id) < -0.5;
             let (_, at) = place(cx, id)?;
             // To it, then the fight.
-            Some((near(at, 1500.0, true).map_or(Step::Kill(id), |n| Step::Fight(id, Box::new(n.0))), foe))
+            Some((
+                near(at, 1500.0, true).map_or(Step::Kill(id), |n| Step::Fight(id, Box::new(n.0))),
+                foe,
+            ))
         }
         Condition::TlEntered(c) => {
             let ship = runtime::label_ship_id(cx, s, &c.ship_label);
@@ -837,7 +963,12 @@ fn step_for(cx: &mut Cx<'_>, hand_room: u32, s: &MissionScript, c: &Condition) -
 /// gets the money.
 fn story_next(hand: &mut Hand, cx: &mut Cx<'_>) {
     let story = cx.logic.content.instances.values().find_map(|i| match i {
-        Instance::Story(s) => Some((s.player, s.mission_num, s.delta_worth, text(&s.mission_name))),
+        Instance::Story(s) => Some((
+            s.player,
+            s.mission_num,
+            s.delta_worth,
+            text(&s.mission_name),
+        )),
         _ => None,
     });
     let Some((player, slot, wanted, name)) = story else {
@@ -888,9 +1019,21 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         return;
     };
     if hand.nicknames.len() != s.triggers.len() {
-        hand.nicknames = s.triggers.iter().map(|(&id, t)| (id, text(&t.nickname))).collect();
+        hand.nicknames = s
+            .triggers
+            .iter()
+            .map(|(&id, t)| (id, text(&t.nickname)))
+            .collect();
     }
     hand.fail = s.field_0x2e8;
+    hand.warned = s
+        .nags
+        .values()
+        .filter_map(|n| match &n.kind {
+            nags::NagKind::Dist(d) if d.armed => Some((d.fail_mad_lib, d.nags_left)),
+            _ => None,
+        })
+        .collect();
     let ships: BTreeMap<u32, String> = s
         .object
         .npc_objects
@@ -920,7 +1063,11 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     if active != hand.active {
         let names = |ids: Vec<&u32>| -> Vec<String> {
             ids.into_iter()
-                .map(|id| s.triggers.get(id).map_or_else(String::new, |t| text(&t.nickname)))
+                .map(|id| {
+                    s.triggers
+                        .get(id)
+                        .map_or_else(String::new, |t| text(&t.nickname))
+                })
                 .collect()
         };
         let gone = names(hand.active.difference(&active).collect());
@@ -942,10 +1089,22 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         }
         out += &format!("  player {:x?}\n", own_ship(cx));
         for (&ship, &key) in &s.object.npc_objects {
-            let name = cx.logic.content.state.npc_ships.get(&key).map(|n| text(&n.nickname));
+            let name = cx
+                .logic
+                .content
+                .state
+                .npc_ships
+                .get(&key)
+                .map(|n| text(&n.nickname));
             out += &format!("  ship {ship:#x} {name:?} {:x?}\n", place(cx, ship));
         }
-        for o in s.object.players.values().flat_map(|p| &p.objectives).filter(|o| !o.hidden) {
+        for o in s
+            .object
+            .players
+            .values()
+            .flat_map(|p| &p.objectives)
+            .filter(|o| !o.hidden)
+        {
             out += &format!("  marker {o:?}\n");
         }
         hand.stuck = Some(out);
@@ -955,11 +1114,21 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         && let Some((own, system, at)) = own_ship(cx)
     {
         let h = cx.world.find(own).expect("the ship");
-        let m = cx.world.behavior_manager(h).map(|m| (m.state.behavior, m.state.directive));
+        let m = cx
+            .world
+            .behavior_manager(h)
+            .map(|m| (m.state.behavior, m.state.directive));
         let v = length(cx.world.velocity(h));
-        println!("{:>6} . {system:#x} ({:.0}, {:.0}, {:.0}) {v:.0} m/s {m:?}", hand.frame, at.x, at.y, at.z);
+        println!(
+            "{:>6} . {system:#x} ({:.0}, {:.0}, {:.0}) {v:.0} m/s {m:?}",
+            hand.frame, at.x, at.y, at.z
+        );
     }
     if !hand.plays || hand.frame % 15 != 0 || hand.frame < hand.busy {
+        return;
+    }
+    if hand.cruise.is_some() {
+        cruise(hand, cx, &s);
         return;
     }
     // A lane brings the player to its end.
@@ -979,11 +1148,19 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     let nagged = nags_of(cx, &s);
     let mut going = None;
     let begun = |name: &str| {
-        s.triggers.values().any(|t| text(&t.nickname) == name && t.state != 2)
+        s.triggers
+            .values()
+            .any(|t| text(&t.nickname) == name && t.state != 2)
     };
     for (n, &id) in s.active_triggers.iter().enumerate() {
-        let name = s.triggers.get(&id).map_or_else(String::new, |t| text(&t.nickname));
-        let later = hand.after.iter().any(|(t, until)| *t == name && begun(until));
+        let name = s
+            .triggers
+            .get(&id)
+            .map_or_else(String::new, |t| text(&t.nickname));
+        let later = hand
+            .after
+            .iter()
+            .any(|(t, until)| *t == name && begun(until));
         if ways.fail.contains(&id) || later {
             continue;
         }
@@ -1004,16 +1181,23 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             Step::Near(at, _) | Step::Away(at, _) | Step::Through(at, _) | Step::Bring(at, ..) => {
                 Some(*at)
             }
-            Step::Kill(id) | Step::Fight(id, _) | Step::Hurt(id, _) | Step::Lane(id, _) | Step::Dock(id) => {
-                place(cx, *id).map(|p| p.1)
-            }
+            Step::Kill(id)
+            | Step::Fight(id, _)
+            | Step::Hurt(id, _)
+            | Step::Lane(id, _)
+            | Step::Dock(id) => place(cx, *id).map(|p| p.1),
             Step::Client(_) => None,
         };
         // Not out of the place a friend holds the player in.
         let flies = !matches!(step, Step::Dock(_) | Step::Lane(..));
-        if flies && to.is_some_and(|to| {
-            nagged.stay.iter().any(|(at, r)| *r > 100.0 && length(minus(to, *at)) > *r)
-        }) {
+        if flies
+            && to.is_some_and(|to| {
+                nagged
+                    .stay
+                    .iter()
+                    .any(|(at, r)| *r > 100.0 && length(minus(to, *at)) > *r)
+            })
+        {
             continue;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1026,7 +1210,15 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             _ => tries,
         };
         let again = s.triggers[&id].repeatable && tries > 0;
-        let rank = (class(&step, here, far).max(if again { 4 } else { 0 }), tries, far, n);
+        // What the mission goes on by comes first.
+        let first = ways.succeed.contains(&id) || hand.after.iter().any(|(_, t)| *t == name);
+        let order = if first { far } else { far.saturating_add(100_000) };
+        let rank = (
+            class(&step, here, far, first).max(if again { 4 } else { 0 }),
+            tries,
+            order,
+            n,
+        );
         if best.as_ref().is_none_or(|(r, ..)| rank < *r) {
             best = Some((rank, id, step));
         }
@@ -1037,12 +1229,16 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             hand.frame,
             hand.acted,
             hand.docking,
-            best.as_ref().map(|b| (b.0, text(&s.triggers[&b.1].nickname)))
+            best.as_ref()
+                .map(|b| (b.0, text(&s.triggers[&b.1].nickname)))
         );
     }
-    if let Some((nag, at, range, soon)) = nagged.go
+    let held = hand.after.iter().any(|(t, until)| *t == "a nag" && begun(until));
+    if let Some((nag, at, range, soon)) = nagged.go.filter(|_| !held)
         && !hand.nags.contains(&nag)
-        && best.as_ref().is_none_or(|b| b.0.0 >= if soon { 2 } else { 3 })
+        && best
+            .as_ref()
+            .is_none_or(|b| b.0.0 >= if soon { 2 } else { 3 })
     {
         // Once: it is the way there that counts.
         going = Some(nag);
@@ -1114,10 +1310,15 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         Step::Through(at, n) => {
             let l = length(n).max(1e-6);
             let side = |k: f32| along(at, n, k / l);
-            let Some((own, _, me)) = own_ship(cx) else { return };
+            let Some((own, _, me)) = own_ship(cx) else {
+                return;
+            };
             let ahead = length(minus(me, side(-40.0))) < 30.0;
             hand.through = (!ahead).then_some(id);
-            hand.say(format!("FORCE for `{trigger}`: {} the ring", if ahead { "through" } else { "before" }));
+            hand.say(format!(
+                "FORCE for `{trigger}`: {} the ring",
+                if ahead { "through" } else { "before" }
+            ));
             if let Some(h) = cx.world.find(own) {
                 let to = side(if ahead { 40.0 } else { -40.0 });
                 cx.world.beam_object(h, to, looking(to, side(1000.0)));
@@ -1146,7 +1347,9 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
                 _ => 0,
             };
             before(hand, cx, &s, ring, to);
-            hand.goal = Some(Goal::Dock(ring));
+            // An airlock takes the ship that flies into it once its request
+            // was granted, which the mission makes itself.
+            hand.goal = (!airlock(cx, ring)).then_some(Goal::Dock(ring));
         }
         Step::Client(goal) => {
             hand.say(format!("for `{trigger}`: {goal:x?}"));
@@ -1159,25 +1362,35 @@ type Client<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
 
 /// The client's side, after a frame: the goal done by script lines.
 fn client(hand: &mut Hand, cx: &mut Client<'_>) {
-    if hand.frame < hand.busy || hand.frame % 15 != 0 {
+    if hand.frame < hand.busy || hand.frame % 15 != 0 || hand.cruise.is_some() {
         return;
     }
     let room = cx.core.location.current_room;
-    let Some(ui) = cx.interface.ui_mut() else { return };
+    let Some(ui) = cx.interface.ui_mut() else {
+        return;
+    };
     let shown = |ui: &Ui, name: &str| game_app::oracle::tree::shown(ui, name);
     // What waits for the player's click: the briefing's map, a pop-up.
-    if let Some(name) = ["NavMapContinueButton", "MMOkButton"].into_iter().find(|n| shown(ui, n)) {
+    if let Some(name) = ["NavMapContinueButton", "MMOkButton"]
+        .into_iter()
+        .find(|n| shown(ui, n))
+    {
         hand.busy = hand.frame + 60;
         run_lines(hand, cx, format!("clickat {name}\n"));
         return;
     }
     // Out of the base, what was to do in it is done.
     if cx.core.location.current_base & ID_MASK == 0
-        && matches!(hand.goal, Some(Goal::Launch | Goal::Room(_) | Goal::Talk { .. }))
+        && matches!(
+            hand.goal,
+            Some(Goal::Launch | Goal::Room(_) | Goal::Talk { .. })
+        )
     {
         hand.goal = None;
     }
-    let Some(goal) = hand.goal.clone() else { return };
+    let Some(goal) = hand.goal.clone() else {
+        return;
+    };
     // The bar's buttons: control name, room or tab, location, its text.
     let buttons: Vec<(String, bool, u32, String)> = ui
         .find_by_name(game_app::base::nav_bar::NAME)
@@ -1186,7 +1399,9 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
         .unwrap_or_default()
         .iter()
         .map(|b| {
-            let control = ui.node(b.control).map_or_else(String::new, |n| text(n.name()));
+            let control = ui
+                .node(b.control)
+                .map_or_else(String::new, |n| text(n.name()));
             (control, b.room_switch, b.kind, text(&b.name))
         })
         .collect();
@@ -1226,15 +1441,21 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
                 lines = format!("clickat {name}\n");
                 busy = 240;
             } else {
-                hand.say(format!("no button to {wanted:#x} in {room:#x}: {buttons:x?}"));
+                hand.say(format!(
+                    "no button to {wanted:#x} in {room:#x}: {buttons:x?}"
+                ));
                 busy = 300;
             }
         }
         Goal::Launch => {
-            let launch = buttons.iter().find(|b| b.3.to_ascii_uppercase().contains("LAUNCH"));
+            let launch = buttons
+                .iter()
+                .find(|b| b.3.to_ascii_uppercase().contains("LAUNCH"));
             let square = buttons.iter().find(|b| {
                 let name = b.3.to_ascii_lowercase();
-                b.1 && ["cityscape", "deck", "scape"].iter().any(|n| name.contains(n))
+                b.1 && ["cityscape", "deck", "scape"]
+                    .iter()
+                    .any(|n| name.contains(n))
             });
             // Else room after room.
             let rooms: Vec<_> = buttons.iter().filter(|b| b.1).collect();
@@ -1252,7 +1473,11 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
         }
         Goal::Talk { accept } => {
             if shown(ui, "OfferDialogAcceptButton") {
-                let name = if *accept { "OfferDialogAcceptButton" } else { "OfferDialogDeclineButton" };
+                let name = if *accept {
+                    "OfferDialogAcceptButton"
+                } else {
+                    "OfferDialogDeclineButton"
+                };
                 lines = format!("clickat {name}\n");
                 hand.goal = None;
             } else {
@@ -1265,8 +1490,10 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
                     .map(|h| (h.character_key, text(&h.script)))
                     .collect();
                 // The story's characters first.
-                let mut order: Vec<&(u32, String)> =
-                    all.iter().filter(|c| c.1.to_ascii_lowercase().contains("story")).collect();
+                let mut order: Vec<&(u32, String)> = all
+                    .iter()
+                    .filter(|c| c.1.to_ascii_lowercase().contains("story"))
+                    .collect();
                 if order.is_empty() {
                     order = all.iter().collect();
                 }
@@ -1420,7 +1647,10 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 for l in &oracle.mission[recorded..] {
                     if l.contains("\"rec\":\"state\"") {
                         hand.say(format!("END {l}"));
-                        let last: Vec<&str> = oracle.mission.iter().rev()
+                        let last: Vec<&str> = oracle
+                            .mission
+                            .iter()
+                            .rev()
                             .filter(|l| l.contains("\"rec\":\"fire\""))
                             .filter_map(|l| {
                                 let id = l.split("\"trigger\":").nth(1)?;
@@ -1429,7 +1659,10 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                             })
                             .take(6)
                             .collect();
-                        let line = format!("fired last {last:?}, text {}", hand.fail);
+                        let line = format!(
+                            "fired last {last:?}, text {}, nags {:?}",
+                            hand.fail, hand.warned
+                        );
                         hand.say(line);
                         hand.succeeded += u32::from(l.contains("\"to\":1"));
                         hand.failed += u32::from(l.contains("\"to\":0"));
@@ -1455,7 +1688,8 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                             hand.say(format!("SAVE {name}, {} bytes", bytes.len()));
                             // `RT_SAVES=<folder>`: a copy of each save.
                             if let Ok(to) = std::env::var("RT_SAVES") {
-                                let to = Path::new(&to).join(format!("{}-{}.fl", hand.name, hand.frame));
+                                let to =
+                                    Path::new(&to).join(format!("{}-{}.fl", hand.name, hand.frame));
                                 fs::write(to, &bytes).expect("the copy");
                             }
                             hand.saves.push(Save {
@@ -1508,7 +1742,10 @@ fn play(p: &Play) -> Option<Hand> {
     let accounts = Path::new("Accts").join("SinglePlayer");
     let save = user.join(&accounts).join("Launch.fl");
     let written = String::from_utf8_lossy(&fs::read(&save).expect("the save"))
-        .replace("Mission = Mission_99", &format!("Mission = {}", p.mission.0))
+        .replace(
+            "Mission = Mission_99",
+            &format!("Mission = {}", p.mission.0),
+        )
         .replace("\n[MissionState]\nmission_accepted = true\n", "\n");
     fs::write(&save, written).expect("the save");
     // `RT_LOAD=<file>`: from that save instead (one of `RT_SAVES`).
@@ -1517,17 +1754,25 @@ fn play(p: &Play) -> Option<Hand> {
     }
 
     let began = std::time::Instant::now();
-    let budget: u32 =
-        std::env::var("RT_FRAMES").ok().and_then(|f| f.parse().ok()).unwrap_or(90_000);
+    let budget: u32 = std::env::var("RT_FRAMES")
+        .ok()
+        .and_then(|f| f.parse().ok())
+        .unwrap_or(130_000);
     // Until the mission after it has been there for a while, or, after the
     // last one, nothing has.
     let hand = run(
         &user,
-        Hand { name: p.name, after: p.after, plays: true, ..Hand::default() },
+        Hand {
+            name: p.name,
+            after: p.after,
+            plays: true,
+            ..Hand::default()
+        },
         &|hand| {
             hand.frame > budget
                 || hand.failed > 0
-                || hand.succeeded >= p.count && hand.frame - hand.missions.last().map_or(0, |m| m.0) > 1200
+                || hand.succeeded >= p.count
+                    && hand.frame - hand.missions.last().map_or(0, |m| m.0) > 1200
         },
     );
     println!(
@@ -1544,13 +1789,24 @@ fn play(p: &Play) -> Option<Hand> {
         fs::create_dir_all(&user).expect("a user folder");
         copy_dir(&made, &user);
         fs::write(user.join(&accounts).join("Launch.fl"), &save.bytes).expect("the save");
-        println!("--- {} of frame {}, in `{}`", save.name, save.frame, save.mission);
+        println!(
+            "--- {} of frame {}, in `{}`",
+            save.name, save.frame, save.mission
+        );
         let again = run(&user, Hand::default(), &|hand| hand.frame > 700);
-        let mission = again.missions.first().map(|m| m.1.clone()).unwrap_or_default();
+        let mission = again
+            .missions
+            .first()
+            .map(|m| m.1.clone())
+            .unwrap_or_default();
         println!(
             "LOADED {} {}: `{mission}` {:?}",
             save.name,
-            if mission == save.mission { "same" } else { "OTHER" },
+            if mission == save.mission {
+                "same"
+            } else {
+                "OTHER"
+            },
             again.names()
         );
         println!("   saved with {:?}", save.active);
@@ -1570,7 +1826,13 @@ fn ends_well_after(
     start: MissionStart,
     after: &'static [(&'static str, &'static str)],
 ) {
-    let play_of = Play { name: mission, mission: (mission, slot), start, count, after };
+    let play_of = Play {
+        name: mission,
+        mission: (mission, slot),
+        start,
+        count,
+        after,
+    };
     if let Some(hand) = play(&play_of) {
         assert_eq!((hand.succeeded, hand.failed), (count, 0));
     }
@@ -1578,62 +1840,165 @@ fn ends_well_after(
 
 #[test]
 fn mission_01a_is_played_to_its_end() {
-    ends_well("Mission_01a", 1, 1, MissionStart::Base { system: "he01", base: "he01_01_Base" });
+    ends_well(
+        "Mission_01a",
+        1,
+        1,
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_01b_is_played_to_its_end() {
-    ends_well("Mission_01b", 4, 1, MissionStart::Base { system: "he01", base: "he01_02_Base" });
+    ends_well(
+        "Mission_01b",
+        4,
+        1,
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_02_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_02_is_played_to_its_end() {
-    ends_well("Mission_02", 7, 1, MissionStart::Base { system: "he01", base: "he01_01_Base" });
+    ends_well(
+        "Mission_02",
+        7,
+        1,
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_03_is_played_to_its_end() {
-    ends_well("Mission_03", 10, 1, MissionStart::Base { system: "he01", base: "he01_01_Base" });
+    ends_well(
+        "Mission_03",
+        10,
+        1,
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_04_is_played_to_its_end() {
-    ends_well("Mission_04", 13, 1, MissionStart::Base { system: "he01", base: "he01_01_Base" });
+    ends_well(
+        "Mission_04",
+        13,
+        1,
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_05_is_played_to_its_end() {
-    ends_well("Mission_05", 16, 1, MissionStart::Base { system: "ve04", base: "ve04_01_Base" });
+    ends_well(
+        "Mission_05",
+        16,
+        1,
+        MissionStart::Base {
+            system: "ve04",
+            base: "ve04_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_06_is_played_to_its_end() {
-    ends_well("Mission_06", 19, 1, MissionStart::Base { system: "ve04", base: "ve04_01_Base" });
+    ends_well(
+        "Mission_06",
+        19,
+        1,
+        MissionStart::Base {
+            system: "ve04",
+            base: "ve04_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_07_is_played_to_its_end() {
-    ends_well("Mission_07", 22, 1, MissionStart::Base { system: "ve04", base: "ve04_01_Base" });
+    ends_well(
+        "Mission_07",
+        22,
+        1,
+        MissionStart::Base {
+            system: "ve04",
+            base: "ve04_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_08_is_played_to_its_end() {
-    ends_well("Mission_08", 25, 1, MissionStart::Space { system: "or01", pos: [40000, 0, 20000], rotate: [0, 0, 0] });
+    ends_well(
+        "Mission_08",
+        25,
+        1,
+        MissionStart::Space {
+            system: "or01",
+            pos: [40000, 0, 20000],
+            rotate: [0, 0, 0],
+        },
+    );
 }
 
 #[test]
 fn mission_09_is_played_to_its_end() {
-    ends_well("Mission_09", 28, 1, MissionStart::Base { system: "or06", base: "or06_01_Base" });
+    ends_well_after(
+        "Mission_09",
+        28,
+        1,
+        MissionStart::Base {
+            system: "or06",
+            base: "or06_01_Base",
+        },
+        // Ozu fights in the nebula first, and leads from there.
+        &[
+            ("last_generator_dies", "nebula_wing_dies"),
+            ("ozu_sees_arch", "nebula_wing_dies"),
+            ("a nag", "nebula_wing_dies"),
+        ],
+    );
 }
 
 #[test]
 fn mission_10_is_played_to_its_end() {
-    ends_well("Mission_10", 31, 1, MissionStart::Base { system: "or06", base: "or06_01_Base" });
+    ends_well(
+        "Mission_10",
+        31,
+        1,
+        MissionStart::Base {
+            system: "or06",
+            base: "or06_01_Base",
+        },
+    );
 }
 
 #[test]
 fn mission_11_is_played_to_its_end() {
-    ends_well("Mission_11", 34, 1, MissionStart::Base { system: "he04", base: "he04_06_Base" });
+    ends_well(
+        "Mission_11",
+        34,
+        1,
+        MissionStart::Base {
+            system: "he04",
+            base: "he04_06_Base",
+        },
+    );
 }
 
 #[test]
@@ -1642,13 +2007,38 @@ fn mission_12_is_played_to_its_end() {
         "Mission_12",
         37,
         1,
-        MissionStart::Base { system: "he01", base: "he01_15_Base" },
+        MissionStart::Base {
+            system: "he01",
+            base: "he01_15_Base",
+        },
         // The lair's gate is behind the shields the three generators hold.
-        &[("initiate_airlock_sequence", "bring_shield_2_down")],
+        &[
+            ("initiate_airlock_sequence", "bring_shield_2_down"),
+            ("initiate_airlock_sequence", "dead_gen_3"),
+            // Ten minutes for the lair: no time for one more wave.
+            ("spawn_reserve_wing_S_1", "jumped_to_core"),
+            ("spawn_reserve_wing_S_2", "jumped_to_core"),
+            ("spawn_reserve_wing_S_3", "jumped_to_core"),
+            ("spawn_reserve_wing_S_4", "jumped_to_core"),
+            ("spawn_reserve_wing_D_1", "jumped_to_core"),
+            ("spawn_reserve_wing_D_2", "jumped_to_core"),
+            ("spawn_reserve_wing_D_3", "jumped_to_core"),
+            ("spawn_reserve_wing_U_1", "jumped_to_core"),
+            ("spawn_reserve_wing_U_2", "jumped_to_core"),
+            ("spawn_reserve_wing_U_3", "jumped_to_core"),
+        ],
     );
 }
 
 #[test]
 fn mission_13_is_played_to_its_end() {
-    ends_well("Mission_13", 40, 1, MissionStart::Base { system: "ep01", base: "ep01_01_Base" });
+    ends_well(
+        "Mission_13",
+        40,
+        1,
+        MissionStart::Base {
+            system: "ep01",
+            base: "ep01_01_Base",
+        },
+    );
 }
