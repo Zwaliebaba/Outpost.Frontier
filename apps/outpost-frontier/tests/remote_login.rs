@@ -4665,3 +4665,151 @@ fn a_torpedo_hits_and_a_disruptor_ends_a_cruise() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// The player's ship destroyed at two awkward moments. In the middle of a
+/// trade, either side's: both windows close, no money moves, and the next
+/// trade goes through. In a trade lane: the one behind rides on to its end,
+/// and the lost one, back from the base, rides the whole lane.
+#[test]
+fn a_death_ends_a_trade_and_a_lane_ride() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-death-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let destroy = |game: &Game<'_, '_>| {
+        let mut remote = game.remote.borrow_mut();
+        let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+        let mut cx = logic.cx();
+        let ship = cx.world.find(game.ship());
+        let ship = ship.expect("the ship on the server");
+        game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+    };
+    // No traffic and no pirates, as in `two_players_fly_together_...`.
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 300);
+            let money = (purse(ann), purse(bob));
+            let trades = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>| {
+                let open = [ann.ui(), bob.ui()].map(|ui| trade::find(ui).is_some());
+                let remote = ann.remote.borrow();
+                let players = &remote.as_ref().unwrap().logic.as_ref().unwrap();
+                let players = &players.logic.players;
+                let mut ids = players.active_ids();
+                let kept = ids.any(|id| players.get(id).unwrap().trade_offer.is_some());
+                (open, kept)
+            };
+            let place = Vector::new(15000.0, 3000.0, -25000.0);
+            for death in [Some("Bob"), Some("Ann"), None] {
+                put(ann, place, Vector::ZERO);
+                let ahead = Vector::new(place.x, place.y, place.z - 200.0);
+                put(bob, ahead, Vector::ZERO);
+                wait(ann, bob, 60);
+                let list = ann.ui().find_by_name(contact_list::NAME).unwrap();
+                let list = ann.ui().widget_mut::<contact_list::HudContactList>(list);
+                list.unwrap().pending_select = Some(bob.ship());
+                wait(ann, bob, 10);
+                ann.press("USER_TRADE_REQUEST");
+                let chat = Rc::clone(&bob.cx.core.chat);
+                both(ann, bob, "request", 150, |_, _| {
+                    chat.borrow().requests.iter().any(|r| r.ship != 0)
+                });
+                assert!(chat.borrow_mut().answer_request(true));
+                both(ann, bob, "trade", 90, |a, b| {
+                    trades(a, b) == ([true; 2], true)
+                });
+                wait(ann, bob, 30);
+                for (ui, credits) in [(ann.ui(), 100), (bob.ui(), 50)] {
+                    let book = trade::book(ui).unwrap();
+                    assert!(book.pick(Side::Mine, (0, 0)), "the credits");
+                    book.set_quantity(credits);
+                    book.accept_quantity();
+                }
+                wait(ann, bob, 30);
+                trade::book(ann.ui()).unwrap().accept();
+                wait(ann, bob, 30);
+                assert_eq!(trades(ann, bob), ([true; 2], true));
+                match death {
+                    Some("Bob") => destroy(bob),
+                    Some(_) => destroy(ann),
+                    None => trade::book(bob.ui()).unwrap().accept(),
+                }
+                wait(ann, bob, 30);
+                assert_eq!(trades(ann, bob), ([false; 2], false), "{death:?}");
+                let now = (purse(ann), purse(bob));
+                match death {
+                    Some("Bob") => {
+                        bob.respawn();
+                        launch(bob);
+                    }
+                    Some(_) => {
+                        ann.respawn();
+                        launch(ann);
+                    }
+                    None => {
+                        assert_eq!(now, (money.0 - 50, money.1 + 50));
+                        break;
+                    }
+                }
+                assert_eq!(now, money, "{death:?}");
+                wait(ann, bob, 300);
+            }
+
+            let entrance = create_id(b"he01_Trade_Lane_Ring_146");
+            let beyond = create_id(b"he01_Trade_Lane_Ring_16");
+            let left = |g: &Game<'_, '_>| g.distance(beyond).unwrap_or(f32::MAX);
+            let ring = {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let ring = world.get(world.find(entrance).unwrap()).unwrap();
+                ring.engine.position
+            };
+            let before = |away: f32, up: f32| Vector::new(ring.x - away, ring.y + up, ring.z);
+            put(ann, before(600.0, 150.0), Vector::ZERO);
+            put(bob, before(500.0, 0.0), Vector::ZERO);
+            wait(ann, bob, 60);
+            dock(ann, entrance);
+            dock(bob, entrance);
+            both(ann, bob, "ride", 1500, |ann, bob| {
+                left(ann) < 30000.0 && left(bob) < 30000.0
+            });
+            destroy(bob);
+            both(ann, bob, "end of Ann's ride", 1500, |ann, _| {
+                left(ann) < 2700.0
+            });
+            bob.respawn();
+            launch(bob);
+            wait(ann, bob, 300);
+            put(bob, before(500.0, 0.0), Vector::ZERO);
+            wait(ann, bob, 60);
+            dock(bob, entrance);
+            both(ann, bob, "Bob's ride", 2500, |_, bob| left(bob) < 2700.0);
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
