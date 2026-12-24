@@ -6,6 +6,7 @@
 //! `outdir/`; the frames are the client's own.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -30,12 +31,15 @@ use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::mission_vendor::{self, MissionVendorInput, NnMissionVendor};
 use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
 use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
+use game_logic::content::Instance;
+use game_logic::content::random_mission::runtime::MachineKind;
 use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_logic::trade::TradeOffer;
@@ -48,6 +52,7 @@ use game_sim::protocol::common::{CommonMessage, PlayerTrade};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
+use game_sim::protocol::to_server::MunCollision;
 use game_sim::protocol::{
     ClientMessage, GAME_BUILD, MultiplayerToClient, MultiplayerToServer, ServerMessage, ToClient,
     ToServer,
@@ -59,7 +64,7 @@ use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
 use neuron_client::ui::services::{HudRecord, UiServices};
-use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
+use neuron_client::ui::tree::{ChildMessage, NodeId, Property, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::catalog::{TextCatalog, TextCatalogs};
@@ -181,6 +186,9 @@ struct Remote {
     characters_mode: Characters,
     /// The server keeps the connection and does nothing more.
     silent: bool,
+    /// The test steps it once for each frame of its clients, whose clocks
+    /// then leave it alone.
+    in_step: bool,
 }
 
 /// What the scripted server does with the requests to create and delete a
@@ -221,6 +229,7 @@ impl Remote {
             characters: Vec::new(),
             characters_mode: Characters::Served,
             silent: false,
+            in_step: false,
         }
     }
 
@@ -235,19 +244,19 @@ impl Remote {
     /// `OutpostServer` over `outdir/` in this process, as its `run` makes
     /// it, its accounts under `user_data`.
     fn real(user_data: PathBuf) -> Self {
-        Self::real_in(real_clients::outdir(), user_data)
+        Self::real_in(real_clients::outdir(), user_data, 1)
     }
 
     /// [`Remote::real`] started in `install_dir`, whose INI files say what
-    /// it runs.
-    fn real_in(install_dir: PathBuf, user_data: PathBuf) -> Self {
+    /// it runs, from the random `seed`.
+    fn real_in(install_dir: PathBuf, user_data: PathBuf, seed: u32) -> Self {
         let info = StartupInfo {
             install_dir,
             user_data,
             max_players: 4,
             allow_new_players: true,
             allow_pvp: false,
-            seed: 1,
+            seed,
         };
         let mut machine = PortableMachine::default();
         let started = startup(&info, &mut machine, &mut ClockSeed::default()).unwrap();
@@ -586,10 +595,8 @@ impl Game<'_, '_> {
         assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
     }
 
-    /// A line in the chat, which comes back from the server with the
-    /// player's name.
-    fn say(&mut self, text: &str) {
-        let chat = Rc::clone(&self.cx.core.chat);
+    /// A line typed into the chat and sent.
+    fn type_line(&mut self, text: &str) {
         let events = Rc::clone(&self.cx.core.events);
         assert!(dispatch(self.ui(), &events, USER_CHAT, 1), "the line opens");
         for unit in text.encode_utf16() {
@@ -602,6 +609,13 @@ impl Game<'_, '_> {
             events.record.down = true;
         }
         assert!(dispatch(self.ui(), &events, 1, 1), "Enter");
+    }
+
+    /// A line in the chat, which comes back from the server with the
+    /// player's name.
+    fn say(&mut self, text: &str) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        self.type_line(text);
         // The first line is the notice of the player's own arrival.
         self.until("chat answer", |_| chat.borrow().store.len() == 2);
         let chat = chat.borrow();
@@ -869,6 +883,15 @@ impl Game<'_, '_> {
 
     /// The character in the page's table row loaded into its base.
     fn load_row(&mut self, row: u32) {
+        self.ask_for_row(row);
+        self.until("base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        self.stand_in_the_base();
+    }
+
+    /// The load of the character in the page's table row.
+    fn ask_for_row(&mut self, row: u32) {
         let table = self.find::<UiFastTable>().unwrap();
         self.ui().with_widget(table, (), |w, ui| {
             let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
@@ -881,10 +904,6 @@ impl Game<'_, '_> {
         let page = self.find::<PageCharacterSelect>().unwrap();
         let page = self.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!((page.load_requested, page.result), (true, 0));
-        self.until("base", |g| {
-            g.states.current() == Some(EnvironmentKind::Gameflow)
-        });
-        self.stand_in_the_base();
     }
 
     /// The solars of the player's system in the client's own world, and the
@@ -1020,6 +1039,7 @@ fn run_on(
             // them.
             if let Ok(mut remote) = server.try_borrow_mut()
                 && let Some(remote) = &mut *remote
+                && !remote.in_step
             {
                 remote.pump();
             }
@@ -1981,10 +2001,13 @@ fn both(
     b: &mut Game<'_, '_>,
     what: &str,
     limit: u32,
-    mut done: impl FnMut(&Game<'_, '_>, &Game<'_, '_>) -> bool,
+    mut done: impl FnMut(&mut Game<'_, '_>, &mut Game<'_, '_>) -> bool,
 ) {
+    let in_step = |a: &Game<'_, '_>, on| a.remote.borrow_mut().as_mut().unwrap().in_step = on;
+    in_step(a, true);
     for _ in 0..limit {
         if done(a, b) {
+            in_step(a, false);
             return;
         }
         a.remote.borrow_mut().as_mut().unwrap().pump();
@@ -2027,39 +2050,209 @@ fn two_players_fly_together_through_a_lane() {
     // No traffic and no pirates: a lane whose ring they shoot puts its ships
     // out half way (`LaneAction::do_simulation_controller`).
     let install = real_clients::install_dir(&server, false);
-    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+    run(
+        "ann",
+        Remote::real_in(install, server.clone(), 1),
+        |ann, _| {
+            enter(ann, "Ann");
+            let shared = Rc::clone(&ann.remote);
+            run_on("bob", shared, |bob, _| {
+                enter(bob, "Bob");
+                // Out of the ring, then to a stop: a ship that moves refuses
+                // the way to it (`GotoBehavior::evaluate`).
+                let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                    let mut left = count;
+                    both(ann, bob, "wait", count + 1, |_, _| {
+                        left = left.wrapping_sub(1);
+                        left == 0
+                    });
+                };
+                wait(ann, bob, 300);
+                let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
+                for down in [true, false] {
+                    let events = [&ann.cx.core.events, &bob.cx.core.events].map(Rc::clone);
+                    for (g, events) in [ann.ui(), bob.ui()].into_iter().zip(events) {
+                        events.borrow_mut().record.down = down;
+                        assert!(dispatch(g, &events, throttle, 1));
+                    }
+                    wait(ann, bob, 100);
+                }
+                let (a, b) = (ann.ship(), bob.ship());
+                ann.order(b, GO);
+                wait(ann, bob, 2);
+                both(ann, bob, "way to Bob", 900, |ann, bob| {
+                    let near = |d: Option<f32>| d.is_some_and(|d| d < 150.0);
+                    near(ann.distance(b)) && near(bob.distance(a))
+                });
+
+                ann.press("USER_GROUP_INVITE");
+                let chat = Rc::clone(&bob.cx.core.chat);
+                both(ann, bob, "invitation", 90, |_, _| {
+                    !chat.borrow().requests.is_empty()
+                });
+                assert!(chat.borrow_mut().answer_request(true));
+                both(ann, bob, "group", 90, |ann, bob| {
+                    let in_group = |g: &Game<'_, '_>| !g.cx.core.chat.borrow().group.is_empty();
+                    in_group(ann) && in_group(bob)
+                });
+                ann.press("USER_MANEUVER_FORMATION");
+                both(ann, bob, "formation", 90, |ann, _| {
+                    ann.behavior() == Some(FORMATION)
+                });
+                bob.order(entrance, GO);
+                both(ann, bob, "lane's ring", 1200, |ann, bob| {
+                    let near = |g: &Game<'_, '_>| g.distance(entrance).is_some_and(|d| d < 1500.0);
+                    near(ann) && near(bob)
+                });
+                assert_eq!(ann.behavior(), Some(FORMATION));
+                assert!(ann.distance(b).unwrap() < 250.0, "{:?}", ann.distance(b));
+
+                ann.order(entrance, DOCK);
+                bob.order(entrance, DOCK);
+                both(ann, bob, "end of the lane", 1500, |ann, bob| {
+                    let there = |g: &Game<'_, '_>| g.distance(beyond).is_some_and(|d| d < 2700.0);
+                    there(ann) && there(bob)
+                });
+                both(ann, bob, "sight of each other", 150, |ann, bob| {
+                    let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
+                    near(ann.distance(b)) && near(bob.distance(a))
+                });
+            });
+        },
+    );
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The money of the game's player on the server.
+fn purse(game: &Game<'_, '_>) -> i32 {
+    let link = game.cx.core.link.as_ref().unwrap();
+    let remote = game.remote.borrow();
+    let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+    let id = link.receiver.login.connection_id;
+    logic.players.get(id).unwrap().cash
+}
+
+/// The calls the client's receiver logged since [`start_log`] with all of
+/// `parts`.
+fn heard(game: &Game<'_, '_>, parts: &[&str]) -> usize {
+    let log = &game.cx.core.link.as_ref().unwrap().receiver.log;
+    let lines = log.as_ref().unwrap().lines().iter();
+    lines
+        .filter(|l| parts.iter().all(|p| l.contains(p)))
+        .count()
+}
+
+fn start_log(game: &mut Game<'_, '_>) {
+    let receiver = &mut game.cx.core.link.as_mut().unwrap().receiver;
+    receiver.log = Some(game_app::oracle::iclient::IClientLog::new());
+}
+
+/// The client chooses the job's waypoint in the contact list and goes there.
+fn fly_to_the_job(game: &mut Game<'_, '_>) {
+    let list = game.ui().find_by_name(contact_list::NAME).unwrap();
+    let list = game.ui().widget_mut::<contact_list::HudContactList>(list);
+    list.unwrap().pending_waypoints.push((3, 0));
+    game.press("USER_MANEUVER_GOTO");
+}
+
+/// How far the server's copy of the player's ship is from the client's.
+fn lag(game: &Game<'_, '_>) -> f32 {
+    let at = |world: &World| {
+        let ship = world.find(game.ship()).expect("the ship");
+        world.get(ship).unwrap().engine.position
+    };
+    let own = at(game.cx.core.session.as_ref().unwrap().world_ref());
+    let remote = game.remote.borrow();
+    let server = at(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+    let [x, y, z] = [own.x - server.x, own.y - server.y, own.z - server.z];
+    (x * x + y * y + z * z).sqrt()
+}
+
+/// What the server's job has made so far: each object with whether it is a
+/// ship and its record's state (2 alive, 3 destroyed). `None` when there is
+/// no job.
+fn made(game: &Game<'_, '_>) -> Option<BTreeMap<u32, (bool, i32)>> {
+    let remote = game.remote.borrow();
+    let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+    let mission = logic.content.instances.values().find_map(|i| match i {
+        Instance::RandomMission(r) => Some(r),
+        _ => None,
+    })?;
+    let mut made = BTreeMap::new();
+    for machine in mission.machines.values() {
+        let (ships, records) = match &machine.kind {
+            MachineKind::Ships(s) => (true, &s.records),
+            MachineKind::Solars(s) => (false, &s.records),
+            _ => continue,
+        };
+        let there = records.iter().filter(|r| r.object != 0);
+        made.extend(there.map(|r| (r.object, (ships, r.state))));
+    }
+    Some(made)
+}
+
+/// The client reports three hits of the player's guns on `target`, when it
+/// has the object.
+fn shoot(game: &mut Game<'_, '_>, target: u32) {
+    let world = game.cx.core.session.as_ref().unwrap().world_ref();
+    let Some(o) = world.find(target).and_then(|h| world.get(h)) else {
+        return;
+    };
+    let p = o.engine.position;
+    let hit = MunCollision {
+        field_00: create_id(b"li_gun01_mark01_ammo"),
+        field_04: game.ship(),
+        object_id: target,
+        field_0c: 1,
+        hit_position: [p.x, p.y, p.z],
+    };
+    let link = game.cx.core.link.as_mut().unwrap();
+    for _ in 0..3 {
+        link.send(ToServer::Client(ClientMessage::MunCollision(hit.clone())));
+    }
+}
+
+/// A job of the board, from the window to the money: a group of two takes it
+/// at a base, flies there and destroys everything it finds, ships and weapon
+/// platforms (PT278). Both players hear of the success and get their share
+/// (`FMissionObject::OnMissionSucceed`: the reward over the group's size),
+/// nothing of the job is left on the server or a client, and the
+/// money is still there after the next login.
+#[test]
+fn a_group_flies_a_job_of_the_board() {
+    /// `FRandomMissionData`'s class of an attack on an installation, whose
+    /// platforms shoot.
+    const INSTALLATION: u32 = 2;
+    /// A server's seed that offers one which needs no trade lane.
+    const SEED: u32 = 3;
+    /// The money of a new character.
+    const START: i32 = 2000;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-job-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left = left.wrapping_sub(1);
+            left == 0
+        });
+    };
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), SEED);
+    run("ann", remote, |ann, _| {
         enter(ann, "Ann");
         let shared = Rc::clone(&ann.remote);
         run_on("bob", shared, |bob, _| {
             enter(bob, "Bob");
-            // Out of the ring, then to a stop: a ship that moves refuses
-            // the way to it (`GotoBehavior::evaluate`).
-            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
-                let mut left = count;
-                both(ann, bob, "wait", count + 1, |_, _| {
-                    left = left.wrapping_sub(1);
-                    left == 0
-                });
-            };
-            wait(ann, bob, 300);
-            let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
-            for down in [true, false] {
-                let events = [&ann.cx.core.events, &bob.cx.core.events].map(Rc::clone);
-                for (g, events) in [ann.ui(), bob.ui()].into_iter().zip(events) {
-                    events.borrow_mut().record.down = down;
-                    assert!(dispatch(g, &events, throttle, 1));
-                }
-                wait(ann, bob, 100);
-            }
-            let (a, b) = (ann.ship(), bob.ship());
-            ann.order(b, GO);
-            wait(ann, bob, 2);
-            both(ann, bob, "way to Bob", 900, |ann, bob| {
-                let near = |d: Option<f32>| d.is_some_and(|d| d < 150.0);
-                near(ann.distance(b)) && near(bob.distance(a))
-            });
-
-            ann.press("USER_GROUP_INVITE");
+            ann.type_line("/invite Bob");
             let chat = Rc::clone(&bob.cx.core.chat);
             both(ann, bob, "invitation", 90, |_, _| {
                 !chat.borrow().requests.is_empty()
@@ -2069,28 +2262,126 @@ fn two_players_fly_together_through_a_lane() {
                 let in_group = |g: &Game<'_, '_>| !g.cx.core.chat.borrow().group.is_empty();
                 in_group(ann) && in_group(bob)
             });
-            ann.press("USER_MANEUVER_FORMATION");
-            both(ann, bob, "formation", 90, |ann, _| {
-                ann.behavior() == Some(FORMATION)
-            });
-            bob.order(entrance, GO);
-            both(ann, bob, "lane's ring", 1200, |ann, bob| {
-                let near = |g: &Game<'_, '_>| g.distance(entrance).is_some_and(|d| d < 1500.0);
-                near(ann) && near(bob)
-            });
-            assert_eq!(ann.behavior(), Some(FORMATION));
-            assert!(ann.distance(b).unwrap() < 250.0, "{:?}", ann.distance(b));
 
-            ann.order(entrance, DOCK);
-            bob.order(entrance, DOCK);
-            both(ann, bob, "end of the lane", 1500, |ann, bob| {
-                let there = |g: &Game<'_, '_>| g.distance(beyond).is_some_and(|d| d < 2700.0);
-                there(ann) && there(bob)
+            // The board with what the server offers at the base. (The bar's
+            // scene, whose hotspot opens it, needs a renderer.)
+            let base = ann.cx.core.location.current_base;
+            let input = |ann: &Game<'_, '_>| {
+                let location = &ann.cx.core.link.as_ref().unwrap().receiver.location;
+                let offers = &location.base(base)?.mission_offers;
+                offers.complete.then(|| MissionVendorInput {
+                    offers: offers.values().cloned().collect(),
+                    ship_arch_id: 1,
+                    no_missions_reason: location.vendor_why_empty,
+                })
+            };
+            both(ann, bob, "offers", 900, |ann, _| input(ann).is_some());
+            let offers = input(ann).unwrap();
+            let board = mission_vendor::open(ann.ui(), offers).expect("the board");
+            let window = ann.ui().widget::<NnMissionVendor>(board).unwrap();
+            let mut rows = window.offers.iter();
+            let row = rows.position(|o| o.mission_class == INSTALLATION);
+            let row = row.expect("such a job");
+            // The field the window's reward line shows.
+            let reward = window.offers[row].icon_texture_id as i32;
+            let summary = window.summary_boxes[row].expect("on the first page");
+            let accept = window.accept_button.unwrap();
+            for from in [summary, accept] {
+                let click = Property::FromChild {
+                    msg: 0x26,
+                    from,
+                    value: 0,
+                };
+                ann.ui().property(board, click);
+            }
+            both(ann, bob, "answer", 300, |ann, _| {
+                let ui = &ann.cx.interface;
+                ui.find_by_class_name(mission_vendor::CLASS).is_none()
             });
-            both(ann, bob, "sight of each other", 150, |ann, bob| {
-                let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
-                near(ann.distance(b)) && near(bob.distance(a))
+            let given = |g: &Game<'_, '_>| {
+                let receiver = &g.cx.core.link.as_ref().unwrap().receiver;
+                !receiver.player.best_paths.paths.is_empty()
+            };
+            both(ann, bob, "objectives", 90, |ann, bob| {
+                given(ann) && given(bob)
             });
+            assert_eq!((purse(ann), purse(bob)), (START, START));
+
+            // Bob leaves while Ann is on her way out.
+            let launch = |g: &mut Game<'_, '_>| {
+                g.states.set_pending(ClientStateId::Space.raw());
+                g.until("space", |g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+            };
+            launch(ann);
+            wait(ann, bob, 90);
+            launch(bob);
+            wait(ann, bob, 300);
+            fly_to_the_job(ann);
+            fly_to_the_job(bob);
+            start_log(ann);
+            start_log(bob);
+            let mut all = BTreeMap::new();
+            both(ann, bob, "end of the job", 9000, |ann, bob| {
+                assert!(lag(ann) < 20.0 && lag(bob) < 20.0);
+                let Some(now) = made(ann) else {
+                    return true;
+                };
+                for (&id, &(_, state)) in &now {
+                    if state == 2 {
+                        if id % 2 == 0 {
+                            shoot(ann, id);
+                        } else {
+                            shoot(bob, id);
+                        }
+                    }
+                }
+                all.extend(now);
+                false
+            });
+            let ships = all.values().filter(|(ship, _)| *ship).count();
+            let platforms = all.len() - ships;
+            println!("job: {ships} ships, {platforms} platforms");
+            assert!(ships > 0 && platforms > 0);
+            assert!(all.values().all(|&(_, state)| state == 3), "{all:?}");
+
+            wait(ann, bob, 200);
+            let money = START + reward / 2;
+            let paid = |g: &Game<'_, '_>| {
+                assert_eq!(purse(g), money);
+                let victory = format!("\"OverrideMusic\":{}", create_id(b"music_victory"));
+                assert_eq!(heard(g, &["SendServerSetMusic", &victory]), 1);
+                assert_eq!(heard(g, &["SendServerSetMissionMessage", "\"Type\":3}"]), 1);
+                let cash = format!("\"Cash\":{money}}}");
+                assert_eq!(heard(g, &["SendServerSetCash", &cash]), 1);
+                assert_eq!(heard(g, &["SendServerCreateShip"]), ships);
+                assert_eq!(heard(g, &["SendServerCreateSolar"]), platforms);
+                assert!(!given(g), "an objective is left");
+                let client = g.cx.core.session.as_ref().unwrap().world_ref();
+                let remote = g.remote.borrow();
+                let server = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
+                for &id in all.keys() {
+                    assert_eq!((client.find(id), server.find(id)), (None, None), "{id:x}");
+                }
+            };
+            paid(ann);
+            paid(bob);
+
+            let back = |g: &mut Game<'_, '_>| {
+                g.pause_menu(1);
+                g.character_page();
+                g.ask_for_row(1);
+                // Who left in space comes back there.
+                g.until("space", |g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+                assert_eq!(purse(g), money, "after the login");
+                let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+                assert_eq!(player.credits, money as u32);
+            };
+            back(ann);
+            back(bob);
         });
     });
     let _ = fs::remove_dir_all(server);
