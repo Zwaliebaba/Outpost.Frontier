@@ -1108,6 +1108,14 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
+    /// The requests `call` made of the server, oldest first, which its
+    /// caller answers for itself; those that waited before it stay.
+    pub fn requests_of(&mut self, call: impl FnOnce(&mut Self)) -> Vec<ServerRequest> {
+        let waiting = self.take_server_requests();
+        call(self);
+        std::mem::replace(&mut self.server_requests, waiting)
+    }
+
     /// The requests that the server serves as soon as a call of its own on
     /// a behaviour manager ends, outside a behaviour tick, as the C++
     /// wrappers run inside the call: the players' notices of the changes
