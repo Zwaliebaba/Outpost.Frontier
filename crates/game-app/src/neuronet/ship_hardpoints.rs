@@ -317,6 +317,13 @@ impl ShipHardpoints {
         }
     }
 
+    /// Another ship's view (`other`) in this one's place; the hardpoint
+    /// list stays, as [`Self::build_list`] last made it.
+    pub fn reload(&mut self, other: Self) {
+        let list = std::mem::take(&mut self.list);
+        *self = Self { list, ..other };
+    }
+
     /// `LoadEquipment`'s attachments: each hardpoint holds an item when
     /// `attached` names it (`AttachAll` over the external items whose
     /// models load, each on the last hardpoint of its name).
