@@ -17,6 +17,7 @@
 #            numbers may differ)
 #   verdict  judged: the scene fails the test outside the metric; a divergence row ID: the
 #            scene is compared and reported, not judged, while that temporary row is open;
+#            new: compared and reported until its first run is read;
 #            pending: the scene has no shot yet (port, cpp and label are -)
 #
 # Every scene was reported at first (run 47171408104's numbers, 2026-12-03): each row names its
@@ -181,3 +182,13 @@ inventory-1   port-k1    k1    cargo-inventory      judged
 inventory-2   port-k1    k1    cargo-commodities    judged
 inventory-3   port-k1    k1    cargo-selected       judged
 trade-routes  port-k1    k1    commodity-by-base    judged
+# A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
+# bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
+wide-menu           port-ws1  ws1  wide-menu            new
+wide-load-page      port-ws1  ws1  wide-load-page       new
+wide-space          port-ws1  ws1  wide-space           new
+wide-contacts       port-ws1  ws1  wide-contacts        new
+wide-panel-opening  port-ws1  ws1  wide-panel-opening   new
+wide-panel          port-ws1  ws1  wide-panel           new
+wide-panel-closing  port-ws1  ws1  wide-panel-closing   new
+wide-panel-closed   port-ws1  ws1  wide-panel-closed    new

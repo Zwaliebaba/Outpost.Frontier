@@ -2159,8 +2159,9 @@ fn run_client_script(
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
+    let size = oracle.script.display();
     let mut cx = ClientContext::new(
-        engine(),
+        size.map_or_else(engine, |(width, height)| engine_of(width, height)),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -4857,6 +4858,62 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
         });
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The wide comparison run's script (`wide_screen.txt`, 1600x900) through the
+/// whole client from a save in space: each line runs, the clicks find the
+/// contact list's button left of the 4:3 middle and the bar's right of it,
+/// and the panel opens and closes by them.
+#[test]
+fn the_wide_comparison_script_runs_through_the_whole_client() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-wide-run-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -26300],
+        rotate: [0, 0, 0],
+    };
+    let made = mission_user(&dir, (7, 2), &start, &[]);
+    let run = run_client("wide_screen.txt", "ws1", &made);
+    let _ = fs::remove_dir_all(&dir);
+    let records = |rec: &str| {
+        let rec = format!("\"rec\":\"{rec}\"");
+        run.session.iter().filter(move |l| l.contains(&rec))
+    };
+    let failed: Vec<_> = records("script")
+        .filter(|l| !l.contains("\"ok\":true"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(!run.session.iter().any(|l| l.contains("\"timeout\"")));
+    // 200 pixels are free on each side of the 4:3 picture.
+    let cursor = |target: &str| -> i32 {
+        records("script")
+            .find(|l| l.contains(&format!("clickat {target}\"")))
+            .and_then(|l| l.split("cursor=").nth(1))
+            .and_then(|at| at.split(',').next())
+            .and_then(|x| x.parse().ok())
+            .expect(target)
+    };
+    let (contacts, button) = (cursor("AllFilterButton"), cursor("NNInventoryButtonRoot"));
+    assert!(contacts < 250 && button > 1400, "{contacts}, {button}");
+    let shows = |label: &str| {
+        let label = format!("\"label\":\"{label}\"");
+        records("dump")
+            .find(|l| l.contains(&label))
+            .and_then(|l| l.split("\"dump\":").nth(1))
+            .and_then(|l| l.split([',', '}']).next())
+            .map(|n| {
+                let dump = format!("\"dump\":{n},");
+                run.tree
+                    .iter()
+                    .any(|l| l.contains(&dump) && l.contains("\"Inventory_Close\""))
+            })
+            .expect("the dump")
+    };
+    assert!(!shows("wide-contacts") && shows("wide-panel") && !shows("wide-panel-closed"));
 }
 
 /// PT215 in the whole client: Escape in a base finishes the room camera's

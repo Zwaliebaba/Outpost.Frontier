@@ -101,6 +101,8 @@
 //   srand <seed>                       (D1425) srand(seed) now, before anything of the frame draws:
 //                                      what the frame draws first (a jump's gate tunnel) is then
 //                                      the same in both clients after a fight has parted them
+//   display <width> <height>           (PT221) the window's size instead of 1024x768, read before
+//                                      the first frame wherever the line stands
 //   log <text>                         a marker in session.jsonl
 //   quit                               client state 1 (the client's own quit) and stop
 //
@@ -168,6 +170,7 @@
 #include "common_iface.h"          // IObjRW, IObjAffect (the fire command)
 #include "player_behavior.h"       // GetPlayerObjRW (the fire command)
 #include "player_spawn.h"          // GetPlayerConnectionId (the fire command)
+#include "hud_widescreen.h"        // WidescreenHudShiftPixelsFor (the clickat command)
 #include "win3d.h"
 #include "wincontrol_base.h"
 #include "gameflow.h"              // OracleClickHotspotAt (the clickchar command)
@@ -986,7 +989,11 @@ namespace
             *Note = "behind the camera";
             return false;
         }
-        double const X = Cam->ScreenCenterX + L[0] * Cam->XScale / -L[2];
+        double X = Cam->ScreenCenterX + L[0] * Cam->XScale / -L[2];
+#ifdef OUTPOST_FRONTIER_WIDESCREEN_SUPPORT
+        // A corner window of a wide surface: all its points move by the same pixels.
+        X += WidescreenHudShiftPixelsFor(Target);
+#endif
         double const Y = Cam->ScreenCenterY + L[1] * Cam->YScale / -L[2];
         int const CursorX = static_cast<int>(X + 0.5);
         int const CursorY = static_cast<int>(Y + 0.5);
@@ -1696,6 +1703,8 @@ namespace
             srand(Seed);
             return true;
         }
+        if (Command == "display") // read before the first frame, by OracleForceDisplayMode
+            return true;
         if (Command == "log")
             return true;
         if (Command == "quit")
@@ -1955,6 +1964,22 @@ void OracleForceDisplayMode(DisplaySettings* Mode)
     Mode->fullscreen = 0;
     Mode->width = kOracleWidth;
     Mode->height = kOracleHeight;
+    // The script's own size: `display <width> <height>`.
+    for (std::string const& Line : G.Script)
+    {
+        std::string Rest;
+        if (FirstWord(Trim(Line), &Rest) != "display")
+            continue;
+        std::string HeightText;
+        unsigned Width = 0;
+        unsigned Height = 0;
+        if (!ParseUnsigned(FirstWord(Rest, &HeightText), &Width) ||
+            !ParseUnsigned(HeightText, &Height))
+            Fail("usage: display <width> <height>", nullptr);
+        Mode->width = static_cast<int>(Width);
+        Mode->height = static_cast<int>(Height);
+        break;
+    }
     Mode->color_bpp = kOracleColorBits;
     FOracleJson J;
     Head(J, "display");

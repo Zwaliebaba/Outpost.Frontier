@@ -84,7 +84,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-sn2 port-ast1 port-dr1 port-jg1 port-ws1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -293,6 +293,8 @@ jobs:
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
+        #   sn2    the same with the countermeasure dropper switched on, which answers the patrol's
+        #          missiles by itself (PT238)
         #   ast1   asteroid_shot.txt after FreeSave: in he01's Badlands with a rock of the asteroid
         #          field ahead, at the owner's options: a shot's splash on it (PT97)
         #   dr1    mine_rock.txt after FreeSave in he01's debris field at Detroit, at the owner's
@@ -302,6 +304,8 @@ jobs:
         #          field's billboards in that nebula's fog, bblight's fog among them (D1724)
         #   jg1    jump_gate.txt after FreeSave in front of he01's jump gate to he03, every gate
         #          open: the jump and its tunnel (Gate G5.4, D1425)
+        #   ws1    wide_screen.txt after FreeSave at e1's place in he01: a 1600x900 surface, whose
+        #          edges the menu's column and the HUD's corner windows stand at (PT221)
         #   sp3, sp5, sp7, sp13   point_landing.txt, point_gate.txt, point_battle.txt and
         #          point_hole.txt after FreeSave at a save point of Missions 3, 5, 7 and 13, at the
         #          owner's options: a ship landing at a ring (PT127), a jump with a fight behind
@@ -416,7 +420,7 @@ jobs:
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 k1 c1'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
-            '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
+            '4' = 'wr1 sn1 sn2 ast1 dr1 neb4 jg1 ws1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
           }
           $before = @{
             '1' = ''
@@ -773,7 +777,9 @@ jobs:
           # With -Open no jump gate or hole is locked for the player (jg1).
           # With -Mission the save has that story mission instead, accepted, with the chapter's
           # number, at the save point whose trigger has the id -Trigger (sp3 to sp13).
-          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [switch]$Open, [string]$Mission = '', [int]$Number = 4, [long]$Trigger = 0) {
+          # With -Dropper the countermeasure dropper is in weapon group 0, which the client switches
+          # on as the player's ship appears (sn2).
+          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [switch]$Open, [switch]$Dropper, [string]$Mission = '', [int]$Number = 4, [long]$Trigger = 0) {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "FreeSave: no account folder or base save"; return }
             $ship = @()
@@ -783,6 +789,7 @@ jobs:
               if ($template -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $l.Trim() }
             }
             if ($Cargo) { $ship += "cargo = $Cargo" }
+            if ($Dropper) { $ship += 'wg = 0, HpCM01' }
             $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
             $section = ''
             $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
@@ -813,6 +820,11 @@ jobs:
           # police1's start the police fought the lane's convoys and never scanned.)
           FreeSave '-29590,0,-29708' 'commodity_cardamine, 5'
           $result += RunOracle 'sn1' 'scan_notice.txt' 'none'
+          # The same with the dropper on (PT238): the patrol, angry over the cargo, fires missiles.
+          if (Want 'sn2') {
+            FreeSave '-29590,0,-29708' 'commodity_cardamine, 5' -Dropper
+            $result += RunOracle 'sn2' 'scan_notice.txt' 'none'
+          }
           # A shot at a rock of an asteroid field (asteroid_shot.txt, PT97): FreeSave in he01's
           # Badlands with a rock 300 ahead, at the owner's options.
           if (Want 'ast1') {
@@ -842,6 +854,11 @@ jobs:
           if (Want 'jg1') {
             FreeSave '-13278,0,-80576' 'commodity_water, 1' -Open
             $result += RunOracle 'jg1' 'jump_gate.txt' 'none'
+          }
+          # A surface wider than 4:3 (PT221), at SpaceSave's place.
+          if (Want 'ws1') {
+            FreeSave '-33267,0,-26300' 'commodity_water, 1'
+            $result += RunOracle 'ws1' 'wide_screen.txt' 'none'
           }
           # The story's save points in space (sp3 to sp13), at the owner's options but for the
           # difficulty, 0.00 (the server damages nothing of the player's, whom these fights kill
@@ -1533,10 +1550,10 @@ jobs:
             'port-mp1' = 117; 'port-bp1' = 93; 'port-bp1o' = 90; 'port-m02' = 75; 'port-m01a' = 70
             'port-m01b' = 70; 'port-m03' = 70; 'port-m04' = 72; 'port-m05' = 72; 'port-m06' = 72
             'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
-            'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
+            'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52; 'port-sn2' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-ws1' = 40; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

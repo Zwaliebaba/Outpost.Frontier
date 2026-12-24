@@ -37,6 +37,8 @@ enum Verdict {
     Judged,
     /// Reported only while the named temporary row is open.
     Reported(String),
+    /// Reported only until its first run is read; it names no divergence.
+    New,
     Pending,
 }
 
@@ -56,6 +58,7 @@ fn parse_scenes(text: &str) -> Vec<Scene> {
             assert_eq!(f.len(), 5, "screenshot_set.txt: five fields in {l:?}");
             let verdict = match f[4] {
                 "judged" => Verdict::Judged,
+                "new" => Verdict::New,
                 "pending" => Verdict::Pending,
                 row if row.starts_with('D') => Verdict::Reported(row.to_string()),
                 other => panic!("screenshot_set.txt: unknown verdict {other:?}"),
@@ -288,6 +291,7 @@ fn the_screenshot_set_matches_the_cpp_clients() {
         let verdict = match &s.verdict {
             Verdict::Judged => "judged".to_string(),
             Verdict::Reported(row) => format!("reported ({row})"),
+            Verdict::New => "reported (new)".to_string(),
             Verdict::Pending => "pending".to_string(),
         };
         let Some((port, cpp, label)) = &s.runs else {
