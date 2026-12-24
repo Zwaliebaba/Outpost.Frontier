@@ -324,6 +324,12 @@ impl WorldConfig {
     pub fn in_client(&self) -> bool {
         self.single_player || !self.server_physics
     }
+
+    /// Whether the world is a multiplayer client's own.
+    #[must_use]
+    pub fn remote_client(&self) -> bool {
+        !self.single_player && !self.server_physics
+    }
 }
 
 impl Default for WorldConfig {
@@ -1531,6 +1537,14 @@ impl World {
         };
         for owner in attached {
             self.remove_now(owner);
+        }
+        // `ClientObjDb_Unregister` takes a solar out of the client's set; on
+        // a server the solar's own destroy has done it.
+        if self.config.remote_client()
+            && let Some(o) = self.objects.get(h)
+            && o.kind == super::ObjectKind::Solar
+        {
+            self.remove_from_solar_partition(o.physical.system, h);
         }
         let Some(mut obj) = self.objects.remove(h) else {
             return;

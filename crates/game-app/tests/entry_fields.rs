@@ -1027,3 +1027,49 @@ fn a_left_system_goes_from_a_remote_clients_world() {
         }
     }
 }
+
+/// PT231: a remote client's own world has the solars' set that Common's
+/// queries read (`FIObjDB::GetBucket`), so the player's scanner finds the
+/// station next to the ship; it goes with the system.
+#[test]
+fn the_scanner_finds_the_stations_of_a_remote_clients_world() {
+    use game_sim::ai::world::AiWorld;
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: false,
+        server_physics: false,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut ClientObjects::default(),
+        &mut EntryFields::default(),
+        system,
+    );
+    let station = world.find(create_id(b"he01_08")).expect("a station");
+    let at = world.inspect(station).unwrap().position;
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(at.x, at.y, at.z + 1500.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("a ship");
+    let scan = |w: &mut World| AiWorld::scan_list(w, ship, 0xfdff, false).unwrap();
+    assert!(scan(&mut world).contains(&station));
+    let near = |w: &World| w.solars_in_sphere(system, at, 100.0);
+    assert!(near(&world).expect("the set").contains(&station));
+    assert!(world.leave_system(ship).is_some());
+    game_app::star_system::leave_own_system(&mut world, system);
+    assert!(near(&world).is_none());
+}

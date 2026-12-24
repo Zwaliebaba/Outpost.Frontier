@@ -195,7 +195,15 @@ pub(super) fn create_solar(world: &mut World, system: u32, m: &CreateSolar) -> O
         collision_groups: Some(collision_groups(object)),
         ..SolarSpawn::default()
     };
-    world.spawn_solar(system, &spawn).ok()
+    let h = world.spawn_solar(system, &spawn).ok()?;
+    // `ClientObjDb_RegisterGameobj` adds it to the solars' set.
+    if world
+        .get(h)
+        .is_some_and(|o| o.simple.type_bits & 0xfdff != 0)
+    {
+        world.add_to_solar_partition(system, h);
+    }
+    Some(h)
 }
 
 /// A packet's orientation floats (`w`, `x`, `y`, `z`).
