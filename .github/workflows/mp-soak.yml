@@ -2,7 +2,7 @@ name: Multiplayer soak
 
 # P6.6 (decision O65 (4)), Gate G6.3's client half: two OutpostFrontier.exe on one
 # OutpostServer.exe for an hour (apps/outpost-frontier/tests/mp_soak.rs).
-# On trial (PT160): thirty dockings, with the windows left at a docking deleted.
+# On trial (PT160, PT227): thirty dockings with both fixes.
 on:
   workflow_dispatch:
     inputs:
