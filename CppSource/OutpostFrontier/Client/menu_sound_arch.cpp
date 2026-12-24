@@ -1787,9 +1787,24 @@ namespace
         return *reinterpret_cast<unsigned const*>(reinterpret_cast<char const*>(Arch) + 4);
     }
 
+    // Oracle instrumentation (PT155): the start recorded unless the source holds the archetype.
+    void OracleNoteSourceStart(FSoundSource* Source, Archetype::ISound* Arch, int Extra)
+    {
+        if (!OracleModeActive() || Arch == nullptr)
+            return;
+        Archetype::ISound* const Linked = Arch->GetLinked();
+        if (Linked == nullptr)
+            return;
+        if (Source->Arch != nullptr && ArchIdentity(Source->Arch) == ArchIdentity(Linked))
+            return;
+        OracleOnSourceStart(ArchIdentity(Arch), Source->Is3d() != 0, Source->IsLooping() != 0,
+                            Extra);
+    }
+
     // (slot 22, RET 8) -- listing 004291c0..00429328.
     unsigned char SourceStart(FSoundSource* Source, Archetype::ISound* Arch, int Extra)
     {
+        OracleNoteSourceStart(Source, Arch, Extra); // Oracle instrumentation (PT155)
         if (Source->IsActive() != 0) // vt+0x14
         {
             // Same archetype already playing: only move the start offset (vt+0x64, slot 25).

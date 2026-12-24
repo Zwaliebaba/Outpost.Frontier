@@ -404,6 +404,9 @@ impl World {
         let kind = obj.kind;
         let (position, orientation) = (obj.engine.position, obj.engine.orientation);
         let path = self.archetype_path(kind, archetype);
+        let phantom = self
+            .archetype_root(kind, archetype)
+            .is_some_and(|r| r.phantom_physics);
         let geometry = match sphere {
             Some(radius) => Geometry::ball(radius),
             None => {
@@ -429,6 +432,9 @@ impl World {
             pin_mass_center: pin,
         });
         world.set_collision_state(body, enable);
+        if phantom {
+            world.make_body_phantom(body);
+        }
         world.set_client_class(body, kind.class());
         if fixed {
             // The construction template's fixed flag (+0x1c): the body
@@ -579,8 +585,19 @@ impl World {
     }
 
     pub(crate) fn archetype_path(&self, kind: ObjectKind, archetype: u32) -> Vec<u8> {
+        self.archetype_root(kind, archetype)
+            .map(|r| self.strings.get(r.da_archetype).to_vec())
+            .unwrap_or_default()
+    }
+
+    /// An object's archetype (`CObject::Archetype`).
+    fn archetype_root(
+        &self,
+        kind: ObjectKind,
+        archetype: u32,
+    ) -> Option<&crate::data::archetype::root::Root> {
         let a = &self.data.archetypes;
-        let root = match kind {
+        match kind {
             ObjectKind::Ship => a.ships.get(&archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Solar => a.solars.get(&archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| &s.root),
@@ -593,9 +610,7 @@ impl World {
                 .get(&archetype)
                 .map(|e| &e.root)
                 .or_else(|| a.simples.get(&archetype)),
-        };
-        root.map(|r| self.strings.get(r.da_archetype).to_vec())
-            .unwrap_or_default()
+        }
     }
 
     /// The hardpoint ids of the part an instance stands for (a hardpoint in
@@ -932,12 +947,15 @@ impl World {
         if desc.equipped == 0 {
             let count = u32::try_from(desc.count).unwrap_or(0);
             let cargo = Equip::cargo(desc.id, &arch, desc.mission, desc.health, count);
+            let hp = hp_name(&self.strings, desc.hardpoint);
+            let internal = desc.is_internal(&self.strings);
             if let Some(eq) = self
                 .objects
                 .get_mut(owner)
                 .and_then(|o| o.equipped.as_deref_mut())
             {
-                eq.equipment.add(cargo);
+                eq.equipment
+                    .add_cargo(cargo, (!internal).then_some(hp.as_slice()));
             }
             return;
         }
@@ -1248,6 +1266,7 @@ impl World {
         eq_arch: &crate::data::archetype::eq_obj::EqObj,
         loadout: u32,
         extra: &[crate::data::equip_desc::EquipDesc],
+        described: Option<&[(crate::equip::SubObjId, f32)]>,
         ship: bool,
     ) {
         let mut groups = Vec::new();
@@ -1292,6 +1311,10 @@ impl World {
                 docking_points,
                 ..Equipped::default()
             }));
+        }
+        // Before the equipment, which finds no hardpoint on a lost group.
+        if let Some(descs) = described {
+            self.load_arch_groups(h, descs);
         }
         if let Some(l) = self.data.loadouts.get(loadout).cloned() {
             for item in &l.items {
@@ -1378,10 +1401,14 @@ impl World {
         };
         self.build_body(h, parms, None, false);
         self.add_initial_velocity(h, s.velocity, s.angular_velocity);
-        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, true);
-        if let Some(descs) = &s.collision_groups {
-            self.load_arch_groups(h, descs);
-        }
+        self.init_equipped_with(
+            h,
+            &arch.eq_obj,
+            s.loadout,
+            &s.equipment,
+            s.collision_groups.as_deref(),
+            true,
+        );
         // `CEqObj::init`'s reputation group, costume (the accessories up to
         // the eight of its array) and voice.
         if let Some(eq) = self
@@ -1487,8 +1514,9 @@ impl World {
     /// `CEqObj::load_arch_groups(Descs)`: only the described groups, in
     /// the descriptions' order, each at its fraction of the archetype's hit
     /// points (`SetRelativeHealth`); a group at health 0 is killed with the
-    /// health-proxy fate and then destroyed (`DestroyDeadGroups`), as the
-    /// world marks a group a damage list destroys. A description of a group
+    /// health-proxy fate and then destroyed (`DestroyDeadGroups`,
+    /// [`World::destroy_dead_groups`]): its part goes and what the breach
+    /// shows is attached. A description of a group
     /// the archetype lacks, which the reference builds through null, and a
     /// second one of the same group, which `AddNewArchGroup` refuses with a
     /// warning, are skipped (D624).
@@ -1511,10 +1539,11 @@ impl World {
             group.hit_pts = (f64::from(group.max_hit_pts) * f64::from(health)) as f32;
             if health == 0.0 {
                 group.fate = crate::equip::Fate::HealthProxy;
-                group.state = crate::object::damage::GroupState::Destroyed;
+                group.state = crate::object::damage::GroupState::Killed;
             }
             eq.arch_groups.push(group);
         }
+        self.destroy_dead_groups(h);
     }
 
     fn add_initial_velocity(&mut self, h: ObjHandle, velocity: Vector, angular_velocity: Vector) {
@@ -1651,10 +1680,14 @@ impl World {
         {
             world.add_to_angular_velocity_os(body, s.angular_velocity);
         }
-        self.init_equipped_with(h, &arch.eq_obj, s.loadout, &s.equipment, false);
-        if let Some(descs) = &s.collision_groups {
-            self.load_arch_groups(h, descs);
-        }
+        self.init_equipped_with(
+            h,
+            &arch.eq_obj,
+            s.loadout,
+            &s.equipment,
+            s.collision_groups.as_deref(),
+            false,
+        );
         if let Some(eq) = self
             .objects
             .get_mut(h)
@@ -1666,12 +1699,17 @@ impl World {
             eq.space_costume.clone_from(&s.costume);
             eq.docking_base = s.base;
             eq.docking_point_base = s.dock_with;
-            if !self.config.single_player {
+            // A mission's solar has its weapons, and can be destroyed
+            // (`CSolar::init`, `common_csolar.cpp:107`).
+            if !self.config.single_player && !s.dynamic {
                 eq.weapons_offline = true;
             }
         }
         self.set_collisions(h, true);
         self.init_animations(h);
+        // `CSolar::init` ends with it: a solar stays in the zone it is made
+        // in, which hides it from scanners outside as it does a ship.
+        self.update_zones(h);
         Ok(h)
     }
 

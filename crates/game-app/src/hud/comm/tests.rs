@@ -26,6 +26,8 @@ struct Host {
     animated: Vec<u32>,
     /// The costumes a body was asked for.
     costumes: Vec<CommCostume>,
+    /// The objects the client has let go of and the world has not.
+    left: Vec<u32>,
 }
 
 impl Host {
@@ -118,7 +120,16 @@ impl CommHost for Host {
         (ids == 7).then(|| "1, 0".encode_utf16().collect())
     }
     fn object(&self, id: u32) -> Option<(Vector, f32)> {
+        if self.left.contains(&id) {
+            return None;
+        }
         self.objects.get(&id).copied()
+    }
+    fn watch(&self, id: u32) -> Option<ObjHandle> {
+        self.object(id).map(|_| ObjHandle::from_key(id.into()))
+    }
+    fn watched(&self, speaker: ObjHandle) -> Option<Vector> {
+        self.objects.get(&speaker.index()).map(|o| o.0)
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.player
@@ -271,6 +282,28 @@ fn a_gone_speaker_stops_the_voice() {
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].result, CommResult::Success);
     assert_eq!(host.played, [10]);
+    assert_eq!(host.stopped, [1]);
+}
+
+/// PT284: the channel watches the ship, not the client's record of it: one
+/// that goes to another system finishes its line.
+#[test]
+fn a_speaker_who_leaves_the_system_finishes_the_line() {
+    let mut host = Host::new();
+    let mut inboxes = CommInboxes::default();
+    let mut slots = CommSlots::default();
+    assert!(inboxes.send(Some(1), msg(50, 60, &[10])));
+    let _ = slots.update(&mut host, &mut inboxes, 0.0, true);
+    assert!(slots.update(&mut host, &mut inboxes, 0.0, true).is_empty());
+    host.left.push(50);
+    for _ in 0..2 {
+        host.advance();
+        assert!(slots.update(&mut host, &mut inboxes, 0.0, true).is_empty());
+        assert!(host.stopped.is_empty(), "it speaks on");
+    }
+    // The ship is gone: so is the voice.
+    host.objects.remove(&50);
+    assert_eq!(slots.update(&mut host, &mut inboxes, 0.0, true).len(), 1);
     assert_eq!(host.stopped, [1]);
 }
 

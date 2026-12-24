@@ -849,3 +849,55 @@ fn the_docking_port_answers_only_for_the_dock_behaviour_with_status_one() {
     m.state.docking_port_flag = false;
     assert_eq!(m.docking_port(), None, "the flag down");
 }
+
+/// The player's docking probe in formation on a server's client: the
+/// leader's own target while the behaviour its server last reported is the
+/// dock's (`common_behaviormanager.cpp:1732-1739`), within 1000 of the
+/// player (PT253).
+#[test]
+fn a_docking_leader_shows_its_dock_on_a_servers_client() {
+    use crate::data::archetype::eq_obj::Ship;
+    use crate::data::config::GameData;
+    use crate::object::World;
+    use crate::object::world::{ShipSpawn, WorldConfig};
+    for single_player in [false, true] {
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player,
+            server_physics: false,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let mut spawn = |id: u32, x: f32| {
+            let at = ShipSpawn {
+                id: Some(id),
+                ..ShipSpawn::new(0x1234, 0, Vector::new(x, 0.0, 0.0), Matrix::IDENTITY)
+            };
+            world.spawn_ship(7, &at).expect("a ship")
+        };
+        let (me, leader) = (spawn(1, 0.0), spawn(2, 50.0));
+        let (dock, far) = (spawn(3, 900.0), spawn(4, 1100.0));
+        let mut status = |behavior: i32, target| {
+            let o = world.get_mut(leader).unwrap();
+            o.as_equipped_mut().unwrap().behavior_index = behavior;
+            o.as_ship_mut().unwrap().target = target;
+            world
+                .with_behavior_manager(me, |m, world| {
+                    m.state.behavior = ids::FORMATION;
+                    m.state.sys.formation.formation_leader = Some(2);
+                    m.player_docking_probe(world, me, 1);
+                    m.state.docking_port_status
+                })
+                .expect("a manager")
+        };
+        // Single player asks the leader's own manager: none here.
+        let shown = i32::from(!single_player);
+        assert_eq!(status(ids::DOCK, Some(dock)), shown);
+        assert_eq!(status(ids::DOCK, Some(far)), 0, "too far");
+        assert_eq!(status(ids::DOCK, None), 0);
+        assert_eq!(status(ids::GOTO, Some(dock)), 0, "not docking");
+    }
+}

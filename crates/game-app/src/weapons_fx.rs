@@ -557,14 +557,13 @@ impl WeaponsFx {
             }
             if !fired_ids.is_empty() {
                 let t = target.unwrap_or(Vector::new(f32::MAX, f32::MAX, f32::MAX));
-                out.insert(
-                    0,
-                    FireWeapon {
-                        object_id,
-                        target: FireWeapon::target_from([t.x, t.y, t.z]),
-                        hardpoints: fired_ids,
-                    },
-                );
+                // After the messages the launchers fired along their
+                // barrels sent themselves.
+                out.push(FireWeapon {
+                    object_id,
+                    target: FireWeapon::target_from([t.x, t.y, t.z]),
+                    hardpoints: fired_ids,
+                });
             }
             self.play_fire_sounds(cx, h, &fired);
             return out;

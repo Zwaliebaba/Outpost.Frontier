@@ -984,7 +984,9 @@ impl World {
         point: Vector,
         hooks: &mut dyn ServerHooks,
     ) {
-        let shooter_object = self.find(shooter);
+        // `find_object` in the target's system (PT273).
+        let system = self.get(target).map_or(0, |o| o.physical.system);
+        let shooter_object = self.find_in_system(system, shooter);
         self.munition_collision_from(target, shooter, shooter_object, munition, sub, point, hooks);
     }
 
@@ -1233,7 +1235,7 @@ impl World {
             };
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             let Some(eq) = o.equipped.as_deref_mut() else {
@@ -1332,7 +1334,7 @@ impl World {
         for entry in entries {
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             if let KindData::Loot(l) = &mut o.data {
@@ -1719,16 +1721,7 @@ impl World {
                 }
             }
         }
-        let mut none = Vec::new();
-        for id in self.group_ids(h) {
-            let killed = self
-                .group(h, id)
-                .is_some_and(|g| g.state == GroupState::Killed);
-            if killed {
-                self.destroy_lower_groups(h, id, &mut none);
-                none.extend(self.destroy_group_state(h, id));
-            }
-        }
+        self.destroy_dead_groups(h);
         out
     }
 
@@ -1910,8 +1903,9 @@ impl World {
 
     /// `CArchGroupManager::DestroyGroups(List)` (`common_carchgroup.cpp:
     /// 834-866`): each entry for a group with a fate kills that group with
-    /// it unless it is dead already, then every killed group destroys its
-    /// lower groups and itself. The separations, in order.
+    /// it unless it is dead already, then every killed group ends the
+    /// owner's animations (`flush_animations`), destroys its lower groups
+    /// and itself. The separations, in order.
     pub(crate) fn destroy_groups(
         &mut self,
         h: ObjHandle,
@@ -1940,11 +1934,21 @@ impl World {
                 }
             }
         }
+        out.extend(self.destroy_dead_groups(h));
+        out
+    }
+
+    /// `CArchGroupManager::DestroyDeadGroups` (`common_carchgroup.cpp:
+    /// 818-834`): every killed group destroys its lower groups and itself.
+    /// The separations, in order.
+    pub(crate) fn destroy_dead_groups(&mut self, h: ObjHandle) -> Vec<GroupSeparation> {
+        let mut out = Vec::new();
         for id in self.group_ids(h) {
             let killed = self
                 .group(h, id)
                 .is_some_and(|g| g.state == GroupState::Killed);
             if killed {
+                self.flush_bay_animation(h);
                 self.destroy_lower_groups(h, id, &mut out);
                 out.extend(self.destroy_group_state(h, id));
             }
@@ -2742,12 +2746,15 @@ impl World {
                     .is_some_and(|o| !o.dead && (o.equipped.is_some() || takes_blast(o.kind)))
             })
             .collect();
-        let inflictor_owner = self
-            .find(inflictor)
+        // `find_object(Blast.InflictorId)` in the blast's own system: whoever
+        // has left it owns the damage no more, and the PvP gate does not
+        // hold it (PT273).
+        let source = self.find_in_system(system, inflictor);
+        let inflictor_owner = source
             .and_then(|i| self.objects.get(i))
             .map_or(0, |o| o.simple.owner_player);
         for h in candidates {
-            if hooks.pvp_blocked(self, self.find(inflictor), h) {
+            if hooks.pvp_blocked(self, source, h) {
                 continue;
             }
             if self.objects.get(h).is_some_and(|o| o.equipped.is_none()) {

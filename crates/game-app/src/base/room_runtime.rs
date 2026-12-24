@@ -1648,7 +1648,8 @@ fn load_flashlights(room: &RoomData, frames: &[Vec<Transform>]) -> Vec<FlashLigh
 
 impl RoomRuntime {
     /// `DestroyRoomRuntime`'s props (`~FObjectProp`, `~FRoomObject`): each
-    /// prop's instance destroyed, then its material entries released.
+    /// prop's instance destroyed, then its material entries released; then
+    /// the room's animations ended (`AnimScriptSetStopPlayback`).
     pub fn destroy(&mut self, engine: &mut (dyn InstanceEngine + '_)) {
         for object in self.character_objects.iter_mut().filter_map(Option::take) {
             object.borrow_mut().destroy(engine);
@@ -1673,6 +1674,10 @@ impl RoomRuntime {
                 engine.release_material_entry(entry);
             }
         }
+        for playback in self.animations.iter_mut().filter_map(Option::take) {
+            engine.end_playback(playback);
+        }
+        self.scripts = ScriptSet::default();
     }
 }
 

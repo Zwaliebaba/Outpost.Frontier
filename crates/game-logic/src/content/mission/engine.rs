@@ -1306,9 +1306,7 @@ fn on_mission_fail(cx: &mut Cx<'_>, id: ControllerId) {
     let npcs: Vec<_> = s.object.npc_objects.values().copied().collect();
     let _ = api::player::display_mission_message(cx, player, &text, 0, true);
     for key in npcs {
-        if let Some(npc) = cx.logic.content.state.npc_ships.get_mut(&key) {
-            npc.muted = true;
-        }
+        crate::content::npc_ships::set_muted(cx, key, true);
     }
     spawn::destroy_mission_objects(cx, id);
     // FMissionObject::OnMissionFail.

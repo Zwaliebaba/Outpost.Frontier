@@ -1,12 +1,14 @@
-//! The machine's local time for the server's saves (`GetLocalTime`,
+//! The machine's local time for a server's saves (`GetLocalTime`,
 //! decision O42 as resolved by the owner on 2026-11-25): `jiff` reads the
 //! system's time zone (the registry's zone on Windows with the bundled
 //! database, `/etc/localtime` and the zoneinfo files elsewhere) with safe
-//! calls that hold in a process with threads, so the executable stays free
-//! of unsafe code (T14).
+//! calls that hold in a process with threads, so no unsafe code is needed
+//! (T14). Every server's saves start with it ([`crate::saves::Saves`]), the
+//! single-player client's in-process server too (PT267).
 
-use game_logic::saves::{LocalClock, SystemTime};
 use jiff::ZonedDateTime;
+
+use crate::saves::{LocalClock, SystemTime};
 
 /// `GetLocalTime`'s fields of a zoned time: the civil date and time in its
 /// zone, the day of the week from Sunday as 0, the milliseconds.
@@ -70,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn the_host_clock_matches_the_utc_clock_up_to_the_offset() {
+    fn the_host_clock_is_utc_and_the_offset() {
         // Read from a second thread too: the offset must be had in a
         // process with threads.
         let local = std::thread::spawn(|| HostClock.local_time())
@@ -78,7 +80,7 @@ mod tests {
             .unwrap();
         let now = ZonedDateTime::now();
         let offset = i64::from(now.offset().seconds());
-        let utc = game_logic::saves::UtcClock.local_time();
+        let utc = SystemTime::from_unix_millis(now.timestamp().as_millisecond());
         let seconds = |t: &SystemTime| {
             let (h, l) = t.file_time();
             ((u64::from(h) << 32 | u64::from(l)) / 10_000_000) as i64

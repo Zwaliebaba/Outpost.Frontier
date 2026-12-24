@@ -30,7 +30,7 @@ use super::{ControllerRef, ServerHooks, TickList, World, WorldEvent};
 impl World {
     /// `CEquip::Activate(true)` on the ship's first engine when it is not
     /// active (`EquipManager.FindFirst(EquipTypeEngine)`).
-    fn activate_first_engine(&mut self, h: ObjHandle) {
+    pub(crate) fn activate_first_engine(&mut self, h: ObjHandle) {
         let engine = self
             .objects
             .get(h)

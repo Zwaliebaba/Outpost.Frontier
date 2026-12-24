@@ -6,7 +6,6 @@
 //! frame loop of `ServerThreadProc` (`OutpostServer.cpp:337-410`).
 #![forbid(unsafe_code)]
 
-pub mod clock;
 pub mod config;
 pub mod console;
 
@@ -168,9 +167,6 @@ pub fn run(
         "Read {models} solar models in {:.1} s",
         reading.elapsed().as_secs_f64()
     ));
-    // The saves' `tstamp`, autosave descriptions and cheat log in the
-    // machine's local time (`GetLocalTime`).
-    started.logic.saves.clock = Box::new(clock::HostClock);
     let identity = ServerIdentity::load_or_generate(accounts.path())?;
     let settings = HostSettings {
         max_players: config.max_players,

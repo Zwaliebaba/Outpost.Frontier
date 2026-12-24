@@ -1401,7 +1401,7 @@ fn a_remote_clients_rocks_are_the_servers() {
         let ended = read(options(true), &client, &mut fields, &mut objects);
         assert_eq!(ended, count, "every record ends");
         assert_eq!(read(options(true), &client, &mut fields, &mut objects), 0);
-        game_app::star_system::leave_own_system(&mut client, system);
+        game_app::star_system::leave_own_system(&mut client, system, None);
         assert_eq!(client.census(), (0, 0));
         assert!(client.physics(system).is_none());
     }

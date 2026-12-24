@@ -919,6 +919,14 @@ impl<B: Backend + 'static> EngineInstances<'_, B> {
             .eval_playback(&scene, id, flags, start, speed, blend, scale, factor, None)
     }
 
+    /// `IAnimation2::StopPlayback`, then `DestroyScript`, on a playback.
+    pub fn end_playback(&mut self, id: u32) {
+        let scene = self.scene.borrow();
+        let mut animation = self.animation.borrow_mut();
+        animation.stop_playback(&scene, id);
+        animation.destroy_script(&scene, id);
+    }
+
     /// `IEngine::FindArchetype` by name: the archetype named `name` (its
     /// name CRC), taking a reference.
     pub fn find_archetype(&mut self, name: &[u8]) -> Option<ArchetypeId> {

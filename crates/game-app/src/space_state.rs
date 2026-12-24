@@ -111,8 +111,9 @@ where
     refresh(now());
 
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
-    // and its solars. Without a world (multiplayer, P5.10) only the
+    // and its solars. Without a session there is no world: only the
     // physics flag is raised.
+    link.receiver.player.forget_music();
     let system = player_system(link);
     match session.as_deref_mut() {
         Some(s) => {
@@ -452,6 +453,7 @@ where
         }
         None => enter(world),
     }
+    link.receiver.player.forget_music();
     link.send(ToServer::Client(ClientMessage::SystemSwitchOutComplete(
         game_sim::protocol::to_server::SystemSwitchOutComplete { value: ship_id },
     )));
@@ -489,7 +491,7 @@ pub fn apply_launch_placement<T>(link: &mut ClientLink<T>, world: &mut World) {
 /// hardpoint it names, `StringAlloc`, or in the cargo bay) and collision
 /// groups, and the group's rank; at the origin with the identity, as
 /// `CSimple::CreateParms` leaves them, until the launch beams it. Without
-/// a world (multiplayer, P5.10) only the object is registered. The game
+/// a session there is no world: only the object is registered. The game
 /// object's render set-up (the companions' `Load`, the instance tree's
 /// materials) is the renderer's; of slot 92 (`Slot170`) the port makes the
 /// local player's ship its behaviour interface for the "Player" state
@@ -3581,8 +3583,8 @@ where
         link.receiver.player.space_next_state = 0;
     }
     let Some(session) = session else {
-        // Multiplayer's own world comes with P5.10: the lanes' effect
-        // calls have nothing to be made on.
+        // Without a session there is no world: the lanes' effect calls
+        // have nothing to be made on.
         let _ = link.receiver.lanes.take_effects();
         app.refresh_effect_camera();
         process_pending_land(link, None);

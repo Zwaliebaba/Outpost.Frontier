@@ -38,7 +38,7 @@ pub const DISPLAY: (u32, u32, i32) = (0x400, 0x300, 0x20);
 
 /// The files of one run (`kStreamFiles`), in stream order, without the
 /// C++'s `server.jsonl`.
-pub const FILES: [&str; 10] = [
+pub const FILES: [&str; 11] = [
     "session.jsonl",
     "tree.jsonl",
     "keymap.jsonl",
@@ -49,6 +49,7 @@ pub const FILES: [&str; 10] = [
     "rand.jsonl",
     "mission.jsonl",
     "ai.jsonl",
+    "sources.jsonl",
 ];
 
 /// One oracle run of the port's client: the script, the output folder and
@@ -66,6 +67,8 @@ pub struct OracleRun {
     pub layout: Vec<String>,
     /// `audio.jsonl`.
     pub audio: audio::AudioLog,
+    /// `sources.jsonl` ([`audio::source_start`]'s lines).
+    pub sources: Vec<String>,
     /// `effects.jsonl` (`oracle::effects`' lines).
     pub effects: Vec<String>,
     /// `rand.jsonl`: the thread's `rand` draws ([`Self::take_draws`]).
@@ -81,7 +84,7 @@ pub struct OracleRun {
 /// The streams [`OracleRun::spill`] writes as the run goes, by their index
 /// in [`FILES`]: all but `session.jsonl` and `tree.jsonl`, which stay with
 /// the script.
-const SPILLED: [usize; 8] = [2, 3, 4, 5, 6, 7, 8, 9];
+const SPILLED: [usize; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 /// The open files of the spilled streams, in [`SPILLED`] order.
 #[derive(Debug)]
@@ -120,6 +123,7 @@ impl OracleRun {
             keymap: Vec::new(),
             layout: Vec::new(),
             audio: audio::AudioLog::new(),
+            sources: Vec::new(),
             effects: Vec::new(),
             rand: Vec::new(),
             mission: Vec::new(),
@@ -166,7 +170,7 @@ impl OracleRun {
     /// ([`crate::client::ClientCore::iclient_held_bytes`]).
     #[must_use]
     pub fn held_bytes(&self) -> u64 {
-        let streams: [&[String]; 10] = [
+        let streams: [&[String]; 11] = [
             self.script.session(),
             self.script.tree(),
             self.script.ai(),
@@ -177,6 +181,7 @@ impl OracleRun {
             &self.effects,
             &self.rand,
             &self.mission,
+            &self.sources,
         ];
         let bytes: usize = streams.iter().flat_map(|s| s.iter()).map(String::len).sum();
         u64::try_from(bytes).unwrap_or(u64::MAX)
@@ -215,6 +220,7 @@ impl OracleRun {
             std::mem::take(&mut self.rand),
             std::mem::take(&mut self.mission),
             self.script.take_ai(),
+            std::mem::take(&mut self.sources),
         ];
         let spill = self.spill.as_mut().expect("made above");
         spill.rand_written += streams[5].len();
@@ -228,7 +234,7 @@ impl OracleRun {
         Ok(())
     }
 
-    /// The ten files written, each line ended by `\n`; after
+    /// The eleven files written, each line ended by `\n`; after
     /// [`Self::spill`], its streams' remaining lines appended to the lines
     /// it wrote.
     ///
@@ -242,7 +248,7 @@ impl OracleRun {
             .chain(self.script.scene_dumps())
             .cloned()
             .collect();
-        let streams: [&[String]; 10] = [
+        let streams: [&[String]; 11] = [
             self.script.session(),
             self.script.tree(),
             &self.keymap,
@@ -253,6 +259,7 @@ impl OracleRun {
             &self.rand,
             &self.mission,
             self.script.ai(),
+            &self.sources,
         ];
         for (k, (name, lines)) in FILES.iter().zip(streams).enumerate() {
             let path = self.out.join(name);
@@ -826,6 +833,8 @@ mod tests {
         run.audio
             .lines
             .push(format!("{{\"frame\":{frame},\"rec\":\"snd\"}}"));
+        run.sources
+            .push(format!("{{\"frame\":{frame},\"rec\":\"srcstart\"}}"));
         run.effects
             .push(format!("{{\"frame\":{frame},\"rec\":\"fx\"}}"));
         run.mission

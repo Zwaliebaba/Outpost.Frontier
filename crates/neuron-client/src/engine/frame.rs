@@ -933,6 +933,20 @@ impl<B: Backend + 'static> Engine<B> {
                     if let Some(lighting) = &model.lighting {
                         apply_model_lighting(&mut self.lights, services.stack, lighting, &view);
                     }
+                    if let Some(marker) = &model.marker {
+                        let rank = super::marker::draw_marker(
+                            &mut services,
+                            &mut clipped,
+                            self.appearance.as_ref(),
+                            model.root.index() as usize,
+                            marker,
+                        );
+                        if rank >= 3 {
+                            services.stack.flush_all(1);
+                        }
+                        report.models += 1;
+                        continue;
+                    }
                     // `DrawSpaceObject` (`space_scene_obj_draw.cpp`): the
                     // render manager's rank 3 and up flushes the batcher, so
                     // an object's translucent faces draw right after it,

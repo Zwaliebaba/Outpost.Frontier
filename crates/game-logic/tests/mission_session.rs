@@ -1885,6 +1885,48 @@ fn the_switches_of_the_missions_on_outdir() {
     assert!(checked.get(), "the probe ran at tick 3");
 }
 
+/// `FMissionScript::OnMissionFail` mutes the mission's ships through
+/// `SetField1b1`, which stops their speech timers too: an escort that spoke
+/// within the last second stays silent.
+#[test]
+fn a_failed_missions_escort_stays_silent_on_outdir() {
+    let root = outdir();
+    let Some(file) = read_session() else {
+        println!("notice: CppSource/Oracle/mission_session.txt does not parse");
+        return;
+    };
+    let session = file.mission.1;
+    let checked = Cell::new(false);
+    let mut probe = |cx: &mut Cx<'_>, id: ControllerId, tick: u32| {
+        if tick != 3 {
+            return;
+        }
+        checked.set(true);
+        let key = npc_of(cx, id, b"fp7base_escort1").expect("the escort");
+        let muted = |cx: &Cx<'_>| cx.logic.content.state.npc_ships[&key].muted;
+        // It has spoken, and speaks again a second later.
+        npc_ships::start_timer(cx, key, 1.0);
+        assert!(muted(cx));
+        controller::fire_timers(cx, 1.5);
+        assert!(!muted(cx));
+        // The mission fails within that second.
+        npc_ships::start_timer(cx, key, 1.0);
+        if let Some(p) = cx.logic.content.state.players.get_mut(&session) {
+            p.live_mission = id.0;
+        }
+        let script = runtime::script_mut(cx, id).expect("the mission");
+        engine::set_desired_state(script, engine::MISSION_STATE_FAIL, 1);
+        engine::apply_desired_state(cx, id);
+        controller::fire_timers(cx, 1.5);
+        assert!(muted(cx), "the escort talks on");
+    };
+    if run_session(&root, &root.join("data"), &file, &mut probe).is_none() {
+        println!("notice: outdir/ is missing or the session could not start; it was not run");
+        return;
+    }
+    assert!(checked.get(), "the probe ran at tick 3");
+}
+
 /// The `+oracle` client's `destroy <label>` (PT10, decision O73,
 /// `OracleDestroyMissionLabel`): at tick 3 a trigger waiting on
 /// `Cnd_Destroyed = lbl_fp7_convoy, -1, ALL_IGNORE_LANDING` is added to the
