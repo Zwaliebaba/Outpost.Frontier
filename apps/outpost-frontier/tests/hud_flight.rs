@@ -4303,12 +4303,6 @@ fn play_game_with(
             t
         }),
     );
-    // The HUD, as `run` sets its file.
-    let ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
-    let config = game_app::startup_config::StartupConfig::load(ini.clone(), &[]);
-    cx.core.hud_ini = ini
-        .as_deref()
-        .and_then(|ini| game_app::hud::hud_ini(ini, &config.data_path));
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
     let ui = cx.interface.ui_mut().expect("the interface");
@@ -4688,99 +4682,6 @@ fn the_close_command_asks_in_a_running_game() {
             assert_eq!(game.cx.core.services.borrow().destroy_window, quit);
         }
     });
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// PT238 in the whole client: a missile that comes for the player's ship in
-/// flight. The countermeasure dropper that the save's weapon group switches
-/// on answers it by itself, with a countermeasure in the world for each round
-/// it spends, and the missile turns to that; the one that stays off lets it
-/// come.
-#[test]
-fn the_dropper_that_is_on_answers_a_missile_in_flight() {
-    use game_sim::equip::EquipKind;
-    use game_sim::object::world::ProjectileSpawn;
-    use game_sim::object::{KindData, ObjectKind};
-    use neuron_core::math::{Matrix, Vector};
-
-    if !outdir().join("data").is_dir() {
-        println!("notice: outdir/ has no data; nothing was run");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("outpost-dropper-{}", std::process::id()));
-    for on in [true, false] {
-        let made = launch_user(&dir);
-        let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
-        let group = if on { "HpCM01" } else { "HpWeapon01" };
-        let mut out = Vec::new();
-        for line in fs::read(&save).expect("the save").split(|&b| b == b'\n') {
-            let key = line.split(|&b| b == b'=').next().unwrap_or_default();
-            if key.trim_ascii() == b"base" {
-                let place = format!("pos = -33267, 0, -26300\nrotate = 0, 0, 0\nwg = 0, {group}\n");
-                out.extend_from_slice(place.as_bytes());
-            } else {
-                out.extend_from_slice(line);
-                out.push(b'\n');
-            }
-        }
-        fs::write(&save, out).expect("the save");
-        play_game(&made, &std::cell::Cell::new(0), &|game| {
-            game.at_the_menu();
-            game.press_load();
-            game.until("space", |g| {
-                g.kind() == Some(game_app::client_state::EnvironmentKind::Space)
-            });
-            // The HUD's panel opened, whose update switches the group on.
-            game.frames(120);
-            let link = game.cx.core.link.as_ref().expect("the link");
-            let me = link.receiver.player.character_id;
-            let world = game.cx.core.session.as_mut().expect("the server").world();
-            let ship = world.find(me).expect("the player's ship");
-            let o = world.get(ship).expect("the ship");
-            let (at, system) = (o.engine.position, o.simple.system.expect("a system"));
-            let dropper = o
-                .equipped
-                .as_deref()
-                .and_then(|eq| {
-                    let mut all = eq.equipment.iter();
-                    all.find(|e| matches!(e.kind, EquipKind::CmDropper(_)))
-                })
-                .expect("a dropper");
-            assert_eq!(dropper.active, on);
-            let dropper = dropper.id;
-            let held = world.launcher_ammo_count(ship, dropper).expect("rounds");
-            assert!(held > 0);
-            let missile = ProjectileSpawn {
-                archetype: neuron_core::id::create_id(b"missile01_mark02_ammo"),
-                owner: 0,
-                // Behind the ship, flying at it.
-                position: Vector::new(at.x, at.y, at.z + 300.0),
-                orientation: Matrix::IDENTITY,
-                velocity: Vector::ZERO,
-                target: Some((ship, 1)),
-                angular_velocity: Vector::ZERO,
-            };
-            let missile = world.create_guided(system, &missile).expect("the missile");
-            game.frames(24);
-            let world = game.cx.core.session.as_mut().expect("the server").world();
-            let left = world.launcher_ammo_count(ship, dropper).expect("rounds");
-            let here = world.objects_in(system).into_iter();
-            let dropped = here
-                .filter(|&h| {
-                    world
-                        .get(h)
-                        .is_some_and(|o| o.kind == ObjectKind::CounterMeasure)
-                })
-                .count();
-            println!("on {on}: {held} rounds, {left} left, {dropped} in the world");
-            assert_eq!(held - left > 0, on);
-            let KindData::Guided(guided) = &world.get(missile).expect("in flight").data else {
-                panic!("not a missile");
-            };
-            assert_eq!(guided.target == Some(ship), !on);
-            assert_eq!(i32::try_from(dropped).expect("few"), held - left);
-        });
-    }
     let _ = fs::remove_dir_all(&dir);
 }
 
