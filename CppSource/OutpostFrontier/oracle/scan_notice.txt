@@ -71,7 +71,15 @@ shipview 19 25
 wait 95
 tree scan-1092
 contactview scan-1092
-wait 300
+# PT330: two missiles of the patrol hit the player's own ship, at f1186 (f1187 in the port) and at
+# f1213 in both: which way the hit's effects point.
+waitframe 1188
+shot missile-hit-1188
+waitframe 1215
+shot missile-hit-1215
+waitframe 1219
+shot missile-hit-1219
+waitframe 1392
 tree scan-1392
 contactview scan-1392
 

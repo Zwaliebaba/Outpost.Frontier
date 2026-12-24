@@ -376,12 +376,22 @@ fn a_body_is_solid_once_it_is_free() {
             world.set_collision_state(small, true);
         }
         assert!(world.collision_state(small));
+        world.set_body_notes(true);
         world.add_to_velocity(small, Vector::new(20.0, 0.0, 0.0));
         for _ in 0..20 {
             step(&mut world, &mut NoControllers, &mut random, 0.05);
             assert!(world.collisions().is_empty(), "off {made_off}");
         }
         assert!(world.transform(small).unwrap().0.x > 12.0, "outside");
+        let notes: Vec<_> = world
+            .take_body_notes()
+            .into_iter()
+            .filter_map(|n| match n {
+                BodyNote::Collisions { key: 2, what, .. } => Some(what),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes, [CollisionChange::Waits, CollisionChange::Solid]);
         // Back again: now it is solid.
         world.add_to_velocity(small, Vector::new(-60.0, 0.0, 0.0));
         let mut hits = 0;

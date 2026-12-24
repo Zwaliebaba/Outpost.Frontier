@@ -10,6 +10,7 @@
 
 use neuron_client::window::WindowEvent;
 use neuron_core::math::Vector;
+use neuron_core::physics::CollisionChange;
 
 use super::json::OracleJson;
 use super::tree::{ButtonState, TreeDump};
@@ -516,10 +517,10 @@ pub struct BodyRow {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BodyRowKind {
-    /// The object's collisions went on or off, and where it was.
+    /// The object's collision state changed, and where it was.
     Solid {
         object: BodyObject,
-        on: bool,
+        what: CollisionChange,
         pos: [f32; 3],
     },
     /// Two objects met: with which part each, where, the normal and A's
@@ -1130,9 +1131,20 @@ impl OracleScript {
             let mut j = OracleJson::new();
             j.uint("frame", frame);
             match row.kind {
-                BodyRowKind::Solid { object: o, on, pos } => {
-                    j.str("rec", "solid")
-                        .str("what", if on { "enable" } else { "disable" });
+                BodyRowKind::Solid {
+                    object: o,
+                    what,
+                    pos,
+                } => {
+                    j.str("rec", "solid").str(
+                        "what",
+                        match what {
+                            CollisionChange::On => "enable",
+                            CollisionChange::Off => "disable",
+                            CollisionChange::Waits => "wait",
+                            CollisionChange::Solid => "convert",
+                        },
+                    );
                     object(&mut j, "", o);
                     j.float_array("pos", &pos);
                 }
@@ -2446,7 +2458,7 @@ mod tests {
                     system: 5,
                     kind: BodyRowKind::Solid {
                         object: piece,
-                        on: true,
+                        what: CollisionChange::On,
                         pos: [1.0, 0.0, 0.0],
                     },
                 },

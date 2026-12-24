@@ -6,10 +6,10 @@ use parry3d::query::{Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, inters
 use parry3d::shape::Ball;
 
 use super::{
-    Body, BodyHandle, CollisionEvent, ControllerContext, ControllerHost, ControllerKind, Entry,
-    GolemKind, IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom, PhantomEvent, PhantomHandle,
-    PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e, names_collide, r, revive_core,
-    short_name, unit_psi_begin, unit_psi_end,
+    Body, BodyHandle, CollisionChange, CollisionEvent, ControllerContext, ControllerHost,
+    ControllerKind, Entry, GolemKind, IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom,
+    PhantomEvent, PhantomHandle, PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e,
+    names_collide, r, revive_core, short_name, unit_psi_begin, unit_psi_end,
 };
 use crate::diag::tick_profile::{self, PhysicsTickSection};
 use crate::physics::golem::GolemOutcome;
@@ -598,8 +598,9 @@ impl PhysicsWorld {
         let all = || self.bodies.indices().into_iter().map(BodyHandle);
         let entering: Vec<_> = all()
             .filter(|&h| {
-                self.body(h)
-                    .is_some_and(|b| b.collisions_enabled && b.entry == Entry::Phantom)
+                self.body(h).is_some_and(|b| {
+                    b.collisions_enabled && matches!(b.entry, Entry::Phantom | Entry::Waiting)
+                })
             })
             .collect();
         if entering.is_empty() {
@@ -617,13 +618,21 @@ impl PhysicsWorld {
             .map(|h| (h, self.has_intruder(h, &single, clock)))
             .collect();
         for (h, inside) in settled {
-            if let Some(body) = self.bodies.get_mut(h.0) {
-                body.entry = match (inside, body.never_updated) {
-                    (false, _) => Entry::Solid,
-                    (true, false) => Entry::Phantom,
-                    // No update will ask again.
-                    (true, true) => Entry::Held,
-                };
+            let Some(body) = self.bodies.get_mut(h.0) else {
+                continue;
+            };
+            let was = body.entry;
+            body.entry = match (inside, body.never_updated) {
+                (false, _) => Entry::Solid,
+                (true, false) => Entry::Waiting,
+                // No update will ask again.
+                (true, true) => Entry::Held,
+            };
+            let now = body.entry;
+            if was == Entry::Phantom && now == Entry::Waiting {
+                self.note_collisions(h, CollisionChange::Waits);
+            } else if was == Entry::Waiting && now == Entry::Solid {
+                self.note_collisions(h, CollisionChange::Solid);
             }
         }
     }

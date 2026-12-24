@@ -206,9 +206,9 @@ pub fn body_row(world: &World, system: u32, note: &neuron_core::physics::BodyNot
         )
     };
     let kind = match *note {
-        BodyNote::Collisions { key, on, pos } => BodyRowKind::Solid {
+        BodyNote::Collisions { key, what, pos } => BodyRowKind::Solid {
             object: object(key),
-            on,
+            what,
             pos: pos.to_words(),
         },
         BodyNote::Contact(c) => BodyRowKind::Contact {

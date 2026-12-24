@@ -209,8 +209,10 @@ enum GolemKind {
 enum Entry {
     /// Nothing is inside it, or was when it was last asked.
     Solid,
-    /// A phantom until a PSI finds it free.
+    /// A phantom that no PSI has asked yet.
     Phantom,
+    /// A phantom with another body inside, until a PSI finds it free.
+    Waiting,
     /// A phantom until its collisions are switched on anew.
     Held,
 }
@@ -419,12 +421,28 @@ pub struct PhysicsWorld {
 /// it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BodyNote {
-    /// A body's collisions went on or off
-    /// ([`PhysicsWorld::set_collision_state`]): its object's key and its
+    /// A body's collision state changed: its object's key and its
     /// position.
-    Collisions { key: u64, on: bool, pos: Vector },
+    Collisions {
+        key: u64,
+        what: CollisionChange,
+        pos: Vector,
+    },
     /// A contact between two bodies that the step reports.
     Contact(super::CollisionEvent),
+}
+
+/// What happened to a body's collisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionChange {
+    /// Switched on ([`PhysicsWorld::set_collision_state`]).
+    On,
+    /// Switched off.
+    Off,
+    /// The first PSI after that found another body inside: no contacts yet.
+    Waits,
+    /// A later PSI found it free: contacts from now on.
+    Solid,
 }
 
 /// One simulation unit's PSI as the oracle's `psiunit` record reads it
@@ -1101,12 +1119,14 @@ impl PhysicsWorld {
             && let Some(body) = self.body(h)
             && body.collisions_enabled != enable
         {
-            let note = BodyNote::Collisions {
-                key: body.user_key,
-                on: enable,
-                pos: self.transform(h).map_or(Vector::ZERO, |(p, _)| p),
-            };
-            self.body_notes.iter_mut().for_each(|n| n.push(note));
+            self.note_collisions(
+                h,
+                if enable {
+                    CollisionChange::On
+                } else {
+                    CollisionChange::Off
+                },
+            );
         }
         if let Some(body) = self.bodies.get_mut(h.0) {
             if enable && !body.collisions_enabled {
@@ -1117,6 +1137,19 @@ impl PhysicsWorld {
                 body.contacts_stopped = false;
             }
         }
+    }
+
+    /// A [`BodyNote::Collisions`] while the notes are taken.
+    fn note_collisions(&mut self, h: BodyHandle, what: CollisionChange) {
+        if self.body_notes.is_none() {
+            return;
+        }
+        let Some(key) = self.user_key(h) else {
+            return;
+        };
+        let pos = self.transform(h).map_or(Vector::ZERO, |(p, _)| p);
+        let note = BodyNote::Collisions { key, what, pos };
+        self.body_notes.iter_mut().for_each(|n| n.push(note));
     }
 
     /// The body gives no more contacts, but the queries still find it: the
