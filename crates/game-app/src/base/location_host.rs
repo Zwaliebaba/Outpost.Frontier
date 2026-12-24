@@ -11,12 +11,9 @@
 //! (`room_runtime`), with their props' engine instances when the host has
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). The base's solar and
-//! the visit flags are the controller's, through its server. Not yet the
-//! host's: the rest of the room's runtime, what the room's
-//! scene sequences do to the rest of the client (`room_scenes`,
-//! `script_sequence`, divergences D1705 and D1706), and the navigation
-//! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
-//! until then those calls do nothing.
+//! the visit flags are the controller's, through its server. The rooms'
+//! scene sequences are `room_scenes`'s and `script_sequence`'s
+//! (divergences D1705 and D1706).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1898,10 +1895,12 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_walk_leave(&mut self) {
         self.walk_leave();
     }
-    /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed.
+    /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed and
+    /// deleted.
     fn nav_bar_destroy(&mut self) {
         if let Some((ui, id)) = self.find(nav_bar::NAME) {
             ui.destroy(id);
+            ui.delete(id);
         }
     }
     /// `NnArrivalTextDestroy` on the client's arrival text window.
@@ -3869,6 +3868,26 @@ mod tests {
         );
         assert!(host.sync_failed);
         assert_eq!(host.read_room(b"missing.ini"), RoomData::default());
+    }
+
+    /// `NavBarDestroy` deletes the bar and what hangs on it; the next base
+    /// makes its own (PT160).
+    #[test]
+    fn the_nav_bar_is_deleted_with_the_base() {
+        use neuron_client::ui::tree::Payload;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let before = ui.live_count();
+        nav_bar::register(&mut ui.factory);
+        let bar = ui.create_by_class(Some(nav_bar::NAME), b"NavBar", None, &mut Payload::None);
+        let bar = bar.expect("the bar");
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.nav_bar_destroy();
+        assert!(!ui.contains(bar));
+        assert_eq!(ui.live_count(), before);
     }
 
     #[test]

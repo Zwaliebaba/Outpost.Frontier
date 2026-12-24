@@ -2757,6 +2757,9 @@ struct ProbeOut {
     /// The mouse cursor at the end of each state of the client, and of each
     /// one's 30th frame: whether the state is a base, and its name.
     cursors: Vec<(bool, String)>,
+    /// The windows there are, registered or not, at each of those 30th
+    /// frames: whether the state is a base, and how many.
+    windows: Vec<(bool, usize)>,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
     /// one.
     autosave: String,
@@ -2941,6 +2944,7 @@ fn fly_probe_with(
             tunnel: Vec::new(),
             base: 0,
             cursors: Vec::new(),
+            windows: Vec::new(),
             marks: Marks::default(),
             autosave: String::new(),
             listener: ListenerCheck::default(),
@@ -2966,6 +2970,7 @@ fn fly_probe_with(
     let mut tunnel = Vec::new();
     let mut base = 0;
     let mut cursors = Vec::new();
+    let mut windows = Vec::new();
     let (mut state, mut state_frames) = (None, 0);
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -3195,6 +3200,8 @@ fn fly_probe_with(
         state_frames += 1;
         if state_frames == 30 {
             cursors.push(cursor.clone());
+            let ui = cx.interface.ui_mut().expect("the interface");
+            windows.push((cursor.0, ui.live_count()));
         }
         enter_next_state(&mut frame, &mut states, &mut cx);
         if states.current() != state {
@@ -3650,6 +3657,7 @@ fn fly_probe_with(
         tunnel,
         base,
         cursors,
+        windows,
         marks,
         autosave,
         listener,
@@ -7152,7 +7160,8 @@ impl tracing::Subscriber for SpewCount {
 
 /// PT184: who flies with the cockpit's camera has it at the next launch,
 /// and again when the save is loaded: the choice is in the save's session
-/// flags.
+/// flags. The base between has the arrow (PT187), and the second flight as
+/// many windows as the first (PT160).
 #[test]
 fn the_cockpit_camera_outlives_a_landing_and_a_load() {
     use game_app::space_camera::SpaceCameraMode;
@@ -7207,6 +7216,18 @@ fn the_cockpit_camera_outlives_a_landing_and_a_load() {
     assert!(
         landed.cursors.iter().any(|c| c.1 == "cross"),
         "the flight's"
+    );
+    // A landing and a launch leave no window behind (PT160).
+    let flights: Vec<usize> = landed
+        .windows
+        .iter()
+        .filter(|w| !w.0)
+        .map(|w| w.1)
+        .collect();
+    assert!(
+        matches!(flights[..], [_menu, first, second] if first == second),
+        "{:?}",
+        landed.windows
     );
     // Its save loaded in a new process: the flag alone names the camera.
     let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");

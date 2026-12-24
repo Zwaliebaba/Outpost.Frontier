@@ -413,13 +413,12 @@ where
         answered
     }
 
-    /// The system's file read through the session's data (single player:
-    /// the local server's universe).
+    /// The system's file read through the session's data: the local
+    /// server's universe, or the remote client's own world's.
     ///
     /// The player's system is `G_PlayerStarSystemId`: the selected
     /// character's base's system when it is in a base (`SetPlayerBaseId`
-    /// stores it), else its system; 0 without a selected character. In
-    /// multiplayer the port's client has no universe of its own (P6.1).
+    /// stores it), else its system; 0 without a selected character.
     fn base_solar(&mut self, base: u32) -> u32 {
         let Some(world) = self.session.as_deref().map(Session::world_ref) else {
             return 0;
