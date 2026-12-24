@@ -682,6 +682,8 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_AleLib`: the `.ale` files loaded, by lower-cased name, with their
     /// use counts (a release unloads nothing).
     ale_lib: std::collections::HashMap<Vec<u8>, i32>,
+    /// The files it loaded since [`Engine::take_ale_loads`] was last asked.
+    ale_loads: Vec<Vec<u8>>,
     /// The frames run, numbering the effects' per-frame calls.
     frame_index: u64,
     /// Second compose, update or draw calls on one effect in one frame.
@@ -1197,6 +1199,7 @@ impl<B: Backend + 'static> Engine<B> {
             particles,
             vis_refs: std::collections::HashMap::new(),
             ale_lib: std::collections::HashMap::new(),
+            ale_loads: Vec::new(),
             particle_batcher: false,
             fx_meshes: FxMeshes::default(),
             #[cfg(feature = "volumetric-nebula")]
@@ -3107,6 +3110,12 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// The `.ale` files loaded since the last call, in order, as the visual
+    /// effects name them (the oracle's `aleload` records).
+    pub fn take_ale_loads(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.ale_loads)
+    }
+
     /// `AleLibLoad`: a loaded `.ale` gains a use; otherwise its node and
     /// effect libraries go into the particle system and it is registered
     /// with one. The report of a file that does not load.
@@ -3118,6 +3127,7 @@ impl<B: Backend + 'static> Engine<B> {
         }
         match self.load_effects(path) {
             Ok(_) => {
+                self.ale_loads.push(path.to_vec());
                 self.ale_lib.insert(key, 1);
                 None
             }

@@ -57,6 +57,10 @@ pub trait ParticleHost {
     fn finished(&mut self, fx: FxHandle, flags: u32) -> bool;
     /// `IFxEffect::Slot6`, the intensity (outer time).
     fn set_intensity(&mut self, fx: FxHandle, value: f32);
+    /// `EffectArchAddRef`'s `VisEffectArchAddRef`: the visual effect
+    /// referenced without an effect made, its `.ale` loaded by the first
+    /// reference. Nothing on a host without files.
+    fn reference_vis(&mut self, _vis: &ParticleVis) {}
     /// `IFxEffect::Slot14`, the LOD input.
     fn set_lod(&mut self, fx: FxHandle, value: f32);
     /// `IFxEffect::Slot3(0, xform)`.

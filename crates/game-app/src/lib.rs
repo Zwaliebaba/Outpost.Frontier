@@ -28,6 +28,7 @@ pub mod debris_arch;
 pub mod destruction;
 pub mod doors;
 pub mod effect_arch;
+pub mod effect_refs;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod engine_sound;

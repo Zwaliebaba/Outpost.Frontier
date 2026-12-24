@@ -3396,6 +3396,22 @@ void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float c
     OracleWriteRecord(kOracleEffects, J.Finish());
 }
 
+void OracleOnAleLoad(char const* AleName)
+{
+    if (!G.bActive)
+        return;
+    std::string File(AleName);
+    for (size_t Index = 0; Index < File.size(); ++Index)
+    {
+        if (File[Index] >= 'A' && File[Index] <= 'Z')
+            File[Index] = static_cast<char>(File[Index] - 'A' + 'a');
+    }
+    FOracleJson J;
+    Head(J, "aleload");
+    J.Str("file", File.c_str());
+    OracleWriteRecord(kOracleEffects, J.Finish());
+}
+
 void OracleOnNebulaRead(char const* Path, FNebulaEffect const* Nebula, bool bOpened)
 {
     if (!G.bActive || Nebula == nullptr)

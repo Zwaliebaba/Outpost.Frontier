@@ -351,6 +351,10 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
         };
         cleanup_effect(&mut engine.particles, live, &mut services);
     }
+    fn reference_vis(&mut self, vis: &ParticleVis) {
+        let reports = self.engine.vis_add_ref(vis);
+        self.reports.extend(reports);
+    }
 
     /// The game's: the client's host releases the visual effect.
     /// `VisEffectArchRelease`.

@@ -112,6 +112,11 @@ void OracleOnGunAnimation(int Id);
 void OracleOnBoltFired(unsigned Barrel, unsigned OwnerId, bool bUseLook, float const* Pos3,
                        float const* Orient9, float const* Vel3, float ProgressDenom);
 
+// AleLibLoad (vis_effect_arch.cpp, PT286): an `aleload` record in effects.jsonl with the file's
+// name in lower case, as an effect file is loaded for its first reference. The order decides
+// which of two files that name a node alike gives it.
+void OracleOnAleLoad(char const* AleName);
+
 // CliAsteroidLoadFieldIni (cli_asteroid.cpp, P5.8): an `asteroidfield` record in
 // layout.jsonl with the values the field's file gave, written after its sections are read and
 // before the load applies them (or with opened false when the file did not open).

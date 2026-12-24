@@ -716,6 +716,19 @@ pub struct ClientObjects {
     pub light_seeds: BTreeMap<GameobjKey, Vec<LightSeed>>,
     /// The objects `Slot15c(true)` marked ([`ClientObjects::mark_done`]).
     done: std::collections::BTreeSet<GameobjKey>,
+    /// The objects registered, and those gone, since the space state last
+    /// took them ([`crate::effect_refs`]).
+    made: Vec<Made>,
+    gone: Vec<GameobjKey>,
+}
+
+/// What an object's making has [`crate::effect_refs`] reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// A registered object.
+    Object(GameobjKey),
+    /// A debris piece's own explosion.
+    DebrisExplosion(GameobjKey, u32),
 }
 
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
@@ -887,7 +900,24 @@ impl ClientObjects {
             }
         }
         self.buckets[object.kind.index()].push((key, object));
+        self.made.push(Made::Object(key));
         key
+    }
+
+    /// A debris piece's own explosion (`FClientDebrisGameobj::Init`), which
+    /// it references.
+    pub(crate) fn note_debris_explosion(&mut self, key: GameobjKey, explosion: u32) {
+        self.made.push(Made::DebrisExplosion(key, explosion));
+    }
+
+    /// The objects registered since the last call, in order.
+    pub(crate) fn take_made(&mut self) -> Vec<Made> {
+        std::mem::take(&mut self.made)
+    }
+
+    /// The objects gone since the last call.
+    pub(crate) fn take_gone(&mut self) -> Vec<GameobjKey> {
+        std::mem::take(&mut self.gone)
     }
 
     /// `ClientObjDb_Unregister`: the object unlinked from its bucket, and a
@@ -896,6 +926,7 @@ impl ClientObjects {
     pub fn unregister(&mut self, key: GameobjKey) -> Option<ClientObject> {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
+        self.gone.push(key);
         self.attitude_cache.forget(key);
         self.light_seeds.remove(&key);
         self.done.remove(&key);
@@ -1193,6 +1224,8 @@ impl ClientObjects {
     /// the large-solar list emptied and the partition freed.
     pub fn clear_except(&mut self, keep: &[GameobjKey]) {
         for list in &mut self.buckets {
+            let gone = list.iter().map(|(k, _)| *k).filter(|k| !keep.contains(k));
+            self.gone.extend(gone);
             list.retain(|(k, _)| keep.contains(k));
         }
         self.attitude_cache.retain(keep);

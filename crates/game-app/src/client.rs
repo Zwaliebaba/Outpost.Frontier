@@ -148,6 +148,11 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// The `.ale` files the engine loaded since the last call, in order, for
+    /// the oracle's records; none without an engine.
+    fn take_effect_loads(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
     /// `f` on the engine's particle effects as the scene scripts' particle
     /// systems use them (`FSceneScriptPsys`); `None` without an engine.
     fn with_script_psys(
@@ -355,6 +360,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     #[cfg(windows)]
     fn key_down(&self, vk: u32) -> bool {
         neuron_client::platform::input::key_down(vk)
+    }
+    fn take_effect_loads(&mut self) -> Vec<Vec<u8>> {
+        self.take_ale_loads()
     }
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
@@ -4492,6 +4500,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .extend(session.take_mission_trace(run.script.frame()));
                 crate::oracle::trace::note_all(session.take_affect_trace());
             }
+            // The effect files the last frame loaded (`OracleOnAleLoad`).
+            let at = run.script.frame();
+            run.effects.extend(
+                self.interface
+                    .take_effect_loads()
+                    .iter()
+                    .map(|file| crate::oracle::effects::ale_load_line(at, file)),
+            );
             // The bolts the last frame made, at that frame (`OracleOnBoltFired`
             // writes each as it is made); the first tick in space starts the
             // keeping.
@@ -7337,6 +7353,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.interface.with_sound(&mut |s| {
             system_preloads.load(&preloads, &mut crate::system_preloads::SoundPreloads(s));
         });
+        // The entry's objects made, under the loading screen: the files of
+        // the effects they reference (PT286).
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            cx.interface.with_fx(&mut |fx| {
+                space_state::preload_effects(&mut app, link, session.world(), fx, &preloads);
+            });
+        }
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -7388,6 +7412,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
+            let effects = app.weapon_data.effects.clone();
+            cx.interface
+                .with_fx(&mut |fx| app.effect_refs.release_all(&effects, fx));
         }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated, the
         // script or docking camera's letterbox target 0 (at once under a

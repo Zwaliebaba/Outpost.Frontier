@@ -170,6 +170,9 @@ impl DebrisObject {
         } else {
             0
         };
+        if self.explosion != 0 {
+            cx.objects.note_debris_explosion(self.key, self.explosion);
+        }
         self.remaining = r(f64::from(cx.rng.rand())
             * e(RAND_SCALE)
             * (e(self.lifetime_max) - e(self.lifetime_min))

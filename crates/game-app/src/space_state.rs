@@ -2682,6 +2682,8 @@ pub struct SpaceApp {
     /// The live effects, walked in the frame's draw phase
     /// (`SpaceEffectsDrawFrame`).
     pub effects: crate::space_effects::SpaceEffects,
+    /// The effects the client's objects reference (PT286).
+    pub effect_refs: crate::effect_refs::EffectRefs,
     /// The destroyed objects' explosions and debris.
     pub destruction: crate::destruction::Destruction,
     /// The client's launchers and bolts (P5.6).
@@ -2931,6 +2933,7 @@ impl SpaceApp {
             destruction: crate::destruction::Destruction::default(),
             weapons: crate::weapons_fx::WeaponsFx::default(),
             munition_effect_delays: Vec::new(),
+            effect_refs: crate::effect_refs::EffectRefs::default(),
             hit_effects: crate::hit_effects::HitEffects::default(),
             surface_hits: true,
             splash_hits: false,
@@ -3574,6 +3577,7 @@ where
     let single_player = session.single_player();
     let mut world = session.world();
     follow_hand_overs(app, link, world);
+    reference_effects(app, link, world, &mut *weapons.fx);
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
@@ -4469,10 +4473,41 @@ pub fn delivered<T>(
     if app.cameras.active().is_none() {
         return;
     }
+    reference_effects(app, link, world, &mut *weapons.fx);
     delivered_jumps(app, link, world, &mut weapons);
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
     hear_doors(app, link, world, weapons);
+}
+
+/// The objects made since the last call reference their effects, whose files
+/// load then (PT286): where a delivery made them, before anything it asked
+/// for starts an effect.
+pub fn reference_effects<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    fx: &mut dyn crate::fx_host::FxHost,
+) {
+    preload_effects(app, link, world, fx, &[]);
+}
+
+/// A system's entry (`StarSysLoadIni`): the companions of the archetypes
+/// `preloads` names load, then its solars' and the ship's
+/// ([`reference_effects`]).
+pub fn preload_effects<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    fx: &mut dyn crate::fx_host::FxHost,
+    preloads: &[crate::star_system::Preload],
+) {
+    let cx = crate::effect_refs::RefsCx {
+        world,
+        data: &app.weapon_data,
+    };
+    app.effect_refs.preload(preloads, &cx, fx);
+    app.effect_refs.follow(&mut link.receiver.objects, &cx, fx);
 }
 
 /// The doors that moved since the last call, heard by the client's ships
@@ -4714,6 +4749,13 @@ where
     star_sys_leave(app, &mut weapons);
     app.system = system;
     app.entry_exteriors = entry_exteriors(fields);
+    preload_effects(
+        app,
+        link,
+        session.world(),
+        &mut *weapons.fx,
+        &fields.preloads,
+    );
     sweep_weapons(app, link, session, weapons, 0.0);
     true
 }

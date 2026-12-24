@@ -49,6 +49,9 @@ macro_rules! particle_host_via {
         fn cleanup(&mut self, fx: FxHandle) {
             self.$($field)+.cleanup(fx);
         }
+        fn reference_vis(&mut self, vis: &ParticleVis) {
+            self.$($field)+.reference_vis(vis);
+        }
         fn release_vis(&mut self, vis: &ParticleVis) {
             self.$($field)+.release_vis(vis);
         }
