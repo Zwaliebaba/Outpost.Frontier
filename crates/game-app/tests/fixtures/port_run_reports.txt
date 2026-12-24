@@ -86,3 +86,10 @@ port-sp3   point_landing.txt      sp3   landed      space,landed  iclient,fade,m
 port-sp5   point_gate.txt         sp5   arrival     space,arrival  iclient,fade,mission
 port-sp7   point_battle.txt       sp7   battle-end  space,battle-end  iclient,fade,mission
 port-sp13  point_hole.txt         sp13  arrival     space,arrival  iclient,fade,mission
+# port-ds1 opens the dealers and the own inventory in the states a player meets them in
+# (dealer_states.txt, PT294) from ds1's user-start (BaseFreeSave with 5000 credits and rank 5):
+# beside mounted guns, before and after a gun is taken off, sold and bought, goods bought and sold
+# up to a full hold, a ship too expensive, a ship's package backed out of and bought, the save
+# loaded again, then every page of the options. Every dump's tree is compared, with the client's
+# calls to the server.
+port-ds1   dealer_states.txt      ds1  options-closed  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,commodity-15,hold-nearly-full,hold-rest,hold-full,hold-sold,ship-dealer,ship-too-expensive,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded,options,options-toggled,options-cancelled,options-controls,options-controls-2,options-video,options-audio,options-again,options-closed  iclient,fade
