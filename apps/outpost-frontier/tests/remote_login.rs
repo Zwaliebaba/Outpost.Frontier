@@ -4275,8 +4275,8 @@ fn a_player_has_the_ship_repaired() {
 
 /// A ship of the base's own guard shot at: it, its companions and the
 /// faction's other ships turn on the player, in the client as on the
-/// server, and destroy the player's ship. After that the next launch from
-/// the same base meets the same feelings on both sides.
+/// server, and shoot through the shield. After the ship's loss the next
+/// launch from the same base meets the same feelings on both sides.
 #[test]
 fn a_faction_turns_on_the_player_and_shoots() {
     if !data_dir().join("INTERFACE").is_dir() {
@@ -4348,10 +4348,19 @@ fn a_faction_turns_on_the_player_and_shoots() {
         let friends = after.values().filter(|s| s.0 == faction);
         assert!(friends.clone().count() > 2 && friends.clone().all(|s| s.1 <= HOSTILE));
 
-        game.until("the end of the ship", |g| {
+        // Through the shield, which fills again meanwhile. (Left alone they
+        // destroy the ship; how long that takes hangs on the machine.)
+        game.until("harm to the hull", |g| {
             let (server, client) = hull(g, own);
-            server.is_none() && client.is_none()
+            server < Some(1.0) && server == client
         });
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let mut cx = logic.cx();
+            let ship = cx.world.find(own).expect("the ship on the server");
+            game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+        }
         game.respawn();
         let own = launch(game);
         assert_eq!(hull(game, own), (Some(1.0), Some(1.0)));
