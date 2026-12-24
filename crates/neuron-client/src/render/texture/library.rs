@@ -10,7 +10,7 @@
 //! the reference keeps beside its records are added: groups, playbacks,
 //! the generic slots and the device abilities.
 //!
-//! Records are named by their index in [`TextureLoader::records`] where
+//! Records are named by their number in [`TextureLoader::records`] where
 //! the reference passes `FTextureEntry` pointers; `None` stands for a null
 //! pointer. A destroyed record is treated as `None` where the reference
 //! would use freed memory (divergence D263).
@@ -30,7 +30,7 @@ use super::pipeline::{AsRenderer, GR_GENERIC, TexturePipeline};
 use super::playback::{FrameOut, Playback, Source, frame_out};
 use crate::render::ff::defaults::profile_number;
 
-/// A texture record, by its index in [`TextureLoader::records`].
+/// A texture record, by its number in [`TextureLoader::records`].
 pub type RecordId = usize;
 
 /// The number of generic slots (`GenericSlots[7]`).
