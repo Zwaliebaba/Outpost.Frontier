@@ -1,11 +1,14 @@
 # What the oracle comparisons rest on
 
 Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
-on 2026-12-23. It lists every comparison of the port with the C++ and says
-whether committed vectors pin it, or whether only a run of the C++ on the
-data checks it. It is the input to P7.4: what is pinned stays as it is when
-`CppSource/` goes; what is live only moves to the job that builds the C++
-from the tag `cpp-reference-final`. Nothing of phase 7 starts with this page.
+on 2026-12-23 and checked against the tests on 2026-12-24 (stream D). It
+lists every comparison of the port with the C++ and says whether committed
+vectors pin it, or whether only a run of the C++ on the data checks it; then
+what is tested in the port alone, what was compared by reading only, and
+what by nothing. It is the input to
+P7.4: what is pinned stays as it is when `CppSource/` goes; what is live only
+moves to the job that builds the C++ from the tag `cpp-reference-final`.
+Nothing of phase 7 starts with this page.
 
 - **Pinned**: the C++'s output is in the repository. `cargo test` compares
   the port with it on every pull request, on any host, without the C++.
@@ -14,15 +17,25 @@ from the tag `cpp-reference-final`. Nothing of phase 7 starts with this page.
 - **Live only**: the C++ runs in the job, and its output is thrown away
   after the comparison, because it is made from the original data, which is
   committed only once (O15).
+- **Tested only**: the port runs and is judged by its own rules. It shows
+  that the port works, not that it does what the original does.
+- **By reading**: somebody read the two sources side by side. It holds for
+  the day it was done. No test fails if the port changes afterwards, and a
+  reader can miss a thing: two streams read `IServerImpl.cpp` on the same
+  day, and one of them missed PT255.
+- **By nothing**: neither run nor read against the original.
 
 ## In short
 
-| | Pinned | Live only |
-| --- | --- | --- |
-| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - |
-| The same code on the original data | - | the data dumps |
-| The simulation, the server and the missions over time | the physics and AI steps they consist of | every whole run |
-| The client: screens, HUD, scenes, frames, sounds, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else |
+| | Pinned | Live only | Tested only | By reading only | By nothing |
+| --- | --- | --- | --- | --- | --- |
+| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - | - | - | - |
+| The same code on the original data | - | the data dumps | - | - | - |
+| The simulation and the server over time | the physics and AI steps they consist of | every whole run | load, two hours of play | what only a multiplayer server does | - |
+| The story | - | each mission's start, Mission 1A to its end, one point each of Missions 3, 5, 7 and 13 | all 14 mission files from start to success, every save on the way | - | the rest of the missions beside the original |
+| The client: screens, HUD, scenes, frames, sounds asked for, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches | - | commands no script gives | full screen, surfaces other than 1024x768 and 1600x900 |
+| Two players together | the wire format | what the server sends each client | logins, chat, groups, trade, lanes, gates, fights, deaths, reconnecting | the multiplayer branches | a session of the original |
+| What a player hears and how it feels | - | - | - | the sound code | sound out of the speakers, real mice, keyboards and graphics cards |
 
 So without the C++, the parts stay checked, and their work together does
 not. For the second, P7.4's job is the only guard.
@@ -102,11 +115,40 @@ A fourth, `neuron-client`'s `recorded_traces_match_their_frame_images`, needs
 traces recorded on the owner's machine (Gate G4's runbook) and is run by
 hand.
 
-## Not comparisons
+## Tested in the port alone
 
-These judge the port alone and need nothing of the C++: the two real clients
-of Gate G6.2 (`g62.yml`), the soaks (`soak_data`), the frame times, the
-walk-mode run, and the tests with values worked out by hand.
+These need nothing of the C++, so they stay as they are when it goes. They
+show that the port works; whether it does the same as the original they do
+not say. Beside them stand the tests of each crate with values worked out by
+hand.
+
+| What | Test | When it runs |
+| --- | --- | --- |
+| The story played: every mission from its start to its success through the whole client, and every save written on the way loaded | `hud_flight`: `mission_play` (13 tests, 14 mission files) | **by hand only**, see below |
+| The story's scripts read: each mission can reach its success; every name it uses is in the data | `mission_graph`, `mission_names` | every pull request |
+| Two and four scripted clients on the real server: login, launch, chat, group, trade, dock, fight, death, lost connection | `g3_client`, `g6_session` | every pull request |
+| Two real clients on the real server (Gate G6.2) | `g6_real_clients`, `g6_real_clients_together` (`g62.yml`) | every night when main changed |
+| Up to 128 scripted pilots on one server (P6.2) | `load` (`load.yml`) | when the driver changes, and by hand |
+| Two hours of single player: memory, textures, errors in the log | `soak_data` on `port-soak-long` (`client-oracle.yml`) | every week |
+| The frame times on the owner's machine | `frame_times` ([frame-times.md](frame-times.md)) | by hand |
+| The port's own features in the combinations no pull request builds | `features.yml` | every night when main changed |
+
+### The story play is run by hand
+
+`mission_play.rs` takes about 35 minutes for all missions on four cores, so
+its tests are `#[ignore]` and no workflow runs them. Run them
+
+- before every release, and
+- after every change to the missions, the AI or the saving,
+
+with the command at the head of the file. All 14 mission files passed on
+2026-12-24, and all 154 saves written on the way loaded; one of them came up
+where nobody can play on (PT320). A hand answers by clicks and commands, puts
+the ship near the next place and removes enemies, and the ship cannot be shot
+down. So the tests show that no mission waits for what cannot come, not that
+a fight or a flight feels as in the original. They found what no comparison
+could, because no run gets that far: the story stopped at Mission 11's jump
+hole (PT293).
 
 ## Compared by reading: the commands each window takes
 
@@ -163,6 +205,97 @@ and no test fails (PT245). Searched by script on 2026-12-24 (stream D):
   `game-logic` and the interface toolkit. One was a fault without an effect:
   a slider of the options that is locked during a game kept its colour and
   its use; the original list locks only one, and it is not on the page.
+
+## Compared by reading: single player and multiplayer
+
+The comparison runs of the client play single player, and those of the server
+its own scenarios, so a branch on `SinglePlayer()` or `IsMPServer()` is often
+taken by no run. On 2026-12-24 they were all read body against body: the
+client's and `Common`'s (163 places, on 2c77aaafe) and the server's by stream
+C, Content's by stream D; `IServerImpl.cpp`, `server_gameobject.cpp` and
+`server_savegame.cpp` were read by both.
+
+- In the client and `Common` the reading found PT242, PT252, PT253 and PT254;
+  the rest is equal.
+- In Content 62 of 62 are equal, in the server all but one: the original
+  moves the doors and gun joints once per frame, and the port did it once per
+  system with players (PT255). The condition was there, at the wrong level.
+- This is a reading, not a run. Gate G3's test client, the soaks and the
+  sessions of Gate G6.2 play multiplayer against the port's own server; none
+  of them has the original beside it.
+
+## Compared by reading: how often a frame does what
+
+PT255 was a call at the wrong level: once per system instead of once per
+frame. No run has players in two systems beside the original, so on
+2026-12-24 (stream D) everything the original does per frame was compared
+with the port for how often it runs.
+
+| C++ | How often there | In the port | The same |
+|---|---|---|---|
+| `ServerThreadProc`: `Update`, `UpdateGlobalTime`, `ElapseTime` | once per frame, with or without players | `ServerHost::frame` | yes |
+| `Server_StepSystems`: `AnimDB::Update` | once per frame, before any system, multiplayer only | was in each system's step, not at all without players | **no, PT255**; now `World::frame_anim` |
+| `Server_StepSystems`: `StarSystem_Update` | once per system with an active player | `step_systems` | yes |
+| `StarSystem_Update`: ships, missiles, solars near a player, loot, bullets, mines, asteroid fields, dock queue | per step of at most 0.2 s (single player: one step) and system | `World::sub_step` | yes |
+| the same: bullets' move, `PhySys::Update`, collisions | per step and system that has players in it, multiplayer only | the same function | yes |
+| `PhysicalSystem::Update`: `G_PhySysSimAccumulator` | one clock for all systems, though each adds to it | `PhysicsSystems::accumulator`, one too | yes |
+| the deferred deletes | per step, the system's own list | per step, the dead objects of all systems | no; an object deleted in a system goes with the next step of any system. No effect found |
+| `SystemPlayerView_Update` | per player in the system and frame, with the whole frame's time | `update_observers` | yes |
+| `StarSystem_SendChangedAffiliations` | per system and frame | `send_changed_affiliations` | yes |
+| `Server_PumpPhantomEvents`, the dying ships | once per frame, after the systems | `physics_update` | yes |
+| `BaseDB::update`, controller heartbeats, timers | once per frame | `tick::elapse_time` | yes |
+| `IServerImpl::Dock`: `StarSystem_Update(0.2)` | one more step of that system, without `AnimDB::Update` | `force_land` | yes, since PT255 |
+| Heartbeats of Content: missions 1/30 s; space support, game support, random missions 1 s; space population 3 s; story 5 s; base population and the story's launcher none | per period | the same periods | yes |
+| `FSpaceSupport`'s heartbeat: ships' lives, flagged objects, reputation, hostile contacts, delayed comm lines | the first three per system with the period, the hostile contacts per player and the comm's delays with the elapsed time | the same | yes |
+| `TickClientFrame`: time, interface, local server, state | once per frame; a prompt's loop runs interface and state only | `update_client_frame`, `prompt_loop_frame` | yes |
+| `UpdateSpaceState`: objects, `AnimDB::Update`, physics of the active system, bullets, collisions, lanes, docking, camera, `StarSysUpdate` | once per frame, none while the local server is held | `space_state::update` | yes |
+
+## Compared by reading: sound
+
+- **By vectors**: the arithmetic of levels, pitch, range, voices, listener
+  and reverb (`audio_*.jsonl`).
+- **By runs**: the calls the game makes, in every run with audio records
+  (`audio.jsonl`): which sound, when, where, how loud it is asked for, music
+  and voices. Not what is heard: the runners have no sound device.
+- **By reading only** (stream C): `menu_sound_arch.cpp`,
+  `voice_profiles.cpp`, `gf_scenescript_sound.cpp`; the rest of
+  `SoundManager.cpp` (start offset, `WavLib`) and `SoundStreamer.cpp`
+  (states, filling, trim, loop). The port's device code (`platform/audio`)
+  has no counterpart to compare with and was read for faults of its own.
+- **Only listening can judge**: X3DAudio against DirectSound 3D (D220, D275),
+  the MP3 decoder against the Fraunhofer codec (D273), DirectSound's volume
+  and pan curves (D229), and how wide the stereo background of a field or a
+  room is (PT246). Reverb (D224) is heard on neither side: none of the 1506
+  scene scripts asks for it.
+
+## Compared by nothing
+
+What the statement cannot claim, so that nobody reads it into the tables:
+
+- **A multiplayer session.** The original's server and client have not
+  played one on the runner (P6.0, open). What two players see of each other
+  is asserted (Gate G6.2) and what the server does is read, but neither was
+  held against the original in play.
+- **What is heard.** See the section on sound.
+- **The story between the points that are played.** The runs start all 14
+  mission files at their beginning (Gate G5.3) and play Mission 1A to its
+  end, its pirates removed by a command in the last part. Of Missions 3, 5, 7
+  and 13 they play one point each, with damage to the player switched off.
+  The mission scripts are read alike in both (`mission_scripts`), but the
+  whole story has not been played in both clients.
+  In the port alone it has, see "The story play is run by hand".
+- **Other surfaces.** The runs draw 1024x768 in a window, and one of them
+  1600x900 (ws1). Full screen and other sizes are read, or tested against the
+  port's own rules.
+- **What the port stops at and the original does not.** The asserts and
+  expectations of the client were read for what an object the server has
+  taken away can reach within a frame: one is left, an effect's freeze
+  without its object (D1404), and there the original ends too.
+- **Real devices.** The scripts post commands and set the cursor; they do not
+  move a mouse or press a key on hardware. The pictures come from the
+  runner's video adapter, not from a player's graphics card.
+- **Time.** The longest runs beside the original last minutes. The two-hour
+  soak runs the port alone.
 
 ## What P7.4 has to settle
 

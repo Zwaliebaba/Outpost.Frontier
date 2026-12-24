@@ -50,6 +50,9 @@ use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
 use outpost_frontier::local_server::{RealClock, start_local_server};
 
+#[path = "hud_flight/mission_play.rs"]
+mod mission_play;
+
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
@@ -1080,6 +1083,22 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
     .expect("the options");
     let run = run_client("asteroid_shot.txt", "rock", &made);
     let _ = fs::remove_dir_all(&dir);
+    let failed: Vec<_> = run
+        .session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"script\"") && !l.contains("\"ok\":true"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    // The script's end looks at the field through the turret view.
+    let turret = game_app::space_camera::SpaceCameraMode::Turret;
+    assert!(
+        matches!(
+            run.views.last(),
+            Some((_, (Some(mode), true))) if *mode == turret
+        ),
+        "{:?}",
+        run.views
+    );
     println!("{:?} {:?}", run.field_rocks, run.rock_effects);
     // The first space frame has the rocks of the cubes the server filled.
     let entered = run
@@ -1174,9 +1193,9 @@ thread_local! {
     /// whether at the docking ring or without a dock.
     static LAND_SHIP_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     /// The gate that ship docks with instead, to jump (PT257).
-    static JUMP_GATE: std::cell::Cell<Option<&str>> = const { std::cell::Cell::new(None) };
+    static JUMP_GATE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The mission's name of that ship; empty for the one nearest to it.
-    static JUMPER: std::cell::Cell<&str> = const { std::cell::Cell::new("") };
+    static JUMPER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     /// The server frames that ship was in the server's world after that.
     static JUMPED_STAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The server frames after that landing until the player's ship lands
@@ -2322,8 +2341,9 @@ fn run_client_script(
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
+    let size = oracle.script.display();
     let mut cx = ClientContext::new(
-        engine(),
+        size.map_or_else(engine, |(width, height)| engine_of(width, height)),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -5260,6 +5280,75 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
         });
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The wide comparison run's script (`wide_screen.txt`, 1600x900) through the
+/// whole client from a save in space: each line runs, the clicks find the
+/// contact list's button left of the 4:3 middle and the bar's right of it,
+/// the panel opens and closes by them, and the navigation map zooms in and
+/// changes to the universe.
+#[test]
+fn the_wide_comparison_script_runs_through_the_whole_client() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-wide-run-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -26300],
+        rotate: [0, 90, 0],
+    };
+    let made = mission_user(&dir, (7, 2), &start, &[]);
+    let run = run_client("wide_screen.txt", "ws1", &made);
+    let _ = fs::remove_dir_all(&dir);
+    let records = |rec: &str| {
+        let rec = format!("\"rec\":\"{rec}\"");
+        run.session.iter().filter(move |l| l.contains(&rec))
+    };
+    let failed: Vec<_> = records("script")
+        .filter(|l| !l.contains("\"ok\":true"))
+        // The interface's cursor is put there; the machine's has no window
+        // here.
+        .filter(|l| !l.contains("\"text\":\"cursor 700 330\""))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(!run.session.iter().any(|l| l.contains("\"timeout\"")));
+    // 200 pixels are free on each side of the 4:3 picture.
+    let cursor = |target: &str| -> i32 {
+        records("script")
+            .find(|l| l.contains(&format!("clickat {target}\"")))
+            .and_then(|l| l.split("cursor=").nth(1))
+            .and_then(|at| at.split(',').next())
+            .and_then(|x| x.parse().ok())
+            .expect(target)
+    };
+    let (contacts, button) = (cursor("AllFilterButton"), cursor("NNInventoryButtonRoot"));
+    assert!(contacts < 250 && button > 1400, "{contacts}, {button}");
+    let shows = |label: &str, name: &str| {
+        let label = format!("\"label\":\"{label}\"");
+        records("dump")
+            .find(|l| l.contains(&label))
+            .and_then(|l| l.split("\"dump\":").nth(1))
+            .and_then(|l| l.split([',', '}']).next())
+            .map(|n| {
+                let dump = format!("\"dump\":{n},");
+                let name = format!("\"name\":\"{name}\"");
+                run.tree
+                    .iter()
+                    .any(|l| l.contains(&dump) && l.contains(&name) && l.contains("\"vis\":true"))
+            })
+            .expect("the dump")
+    };
+    let panel = |label| shows(label, "Inventory_Close");
+    assert!(!panel("wide-contacts") && panel("wide-panel") && !panel("wide-panel-closed"));
+    // The map: the tool at the click zooms in, which leaves the grid's
+    // column E outside; then the universe with the houses' names (PT249).
+    assert!(shows("wide-map", "NavMapInZoom") && shows("wide-map", "NavMapGridLetterE"));
+    let zoomed = "wide-map-zoomed";
+    assert!(shows(zoomed, "NavMapGridLetterC") && !shows(zoomed, "NavMapGridLetterE"));
+    let houses = |label| shows(label, "NavMapHelionLabel");
+    assert!(!houses(zoomed) && houses("wide-map-universe"));
 }
 
 /// PT294 in the whole client: the inventory opened by its key and the one

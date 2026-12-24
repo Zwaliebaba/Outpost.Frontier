@@ -30,4 +30,10 @@ dump rock-hit
 wait 10
 dump rock-hit-later
 
+# The field in the turret view, from the same place: the rocks and billboards around another
+# camera (rock-hit-later is the view before it).
+command USER_AUTO_TURRET
+wait 60
+dump turret-in-field
+
 quit
