@@ -44,6 +44,7 @@ use game_logic::host::ServerHost;
 use game_logic::startup::{StartupInfo, startup};
 use game_logic::trade::TradeOffer;
 use game_logic::world::{MunitionHit, munition_collision};
+use game_sim::ai::behavior::{DirectiveOp, DockOp};
 use game_sim::data::config::GameData;
 use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::{Assets, WorldConfig};
@@ -2629,7 +2630,6 @@ fn a_jump_leaves_the_old_system_behind() {
             // The docking order given to the ship itself: the hole is not
             // among the contacts of a player who never was there.
             let dock = |g: &mut Game<'_, '_>, hole: u32| {
-                use game_sim::ai::behavior::{DirectiveOp, DockOp};
                 let id = g.ship();
                 let world = g.cx.core.session.as_mut().unwrap().world();
                 let ship = world.find(id).unwrap();
@@ -2713,6 +2713,117 @@ fn a_jump_leaves_the_old_system_behind() {
             wait(ann, bob, 150);
             assert_eq!(ships(bob, he01), (vec![a.min(b), a.max(b)], 2));
             assert!(!rocks(ann).0.is_empty(), "he01's rocks again");
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The one jump hole whose other end is in the same system (he01), there and
+/// back, on a server (PT293's multiplayer side): the jumper keeps the system
+/// and comes out at the other end, on the server too; who stays sees her go
+/// and come.
+#[test]
+fn a_jump_hole_leads_to_another_place_of_the_same_system() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-same-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let he01 = create_id(b"he01");
+    let holes = [b"he01a_to_he01b_hole", b"he01b_to_he01a_hole"].map(|n| create_id(n));
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left = left.wrapping_sub(1);
+                    left == 0
+                });
+            };
+            wait(ann, bob, 300);
+            let ends = holes.map(|id| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let hole = world.find(id).expect("the hole");
+                world.get(hole).unwrap().engine.position
+            });
+            let a = ann.ship();
+            let before = |at: Vector, up: f32| Vector::new(at.x, at.y + up, at.z + 700.0);
+            // Bob stays at the first end, out of the way.
+            let beside = |up: f32| Vector::new(ends[0].x, ends[0].y + up, ends[0].z + 2000.0);
+            for up in [60_000.0, 0.0] {
+                put(ann, before(ends[0], up), Vector::ZERO);
+                put(bob, beside(up), Vector::ZERO);
+                wait(ann, bob, 90);
+            }
+            let whole = (ann.solars(), bob.solars());
+            // How far Ann's ship is from `at` in the world `w`; nothing when
+            // it has none.
+            let far = |w: &World, at: Vector| {
+                let p = w.get(w.find(a)?)?.engine.position;
+                let [x, y, z] = [p.x - at.x, p.y - at.y, p.z - at.z];
+                Some((x * x + y * y + z * z).sqrt())
+            };
+            let own = |g: &Game<'_, '_>, at: Vector| {
+                far(g.cx.core.session.as_ref().unwrap().world_ref(), at)
+            };
+            // Its ships in a client's world, and the client's records.
+            let ships = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                let all = world.objects_in(he01).into_iter();
+                let ships = all.filter(|&h| world.get(h).unwrap().kind == ObjectKind::Ship);
+                let objects = &g.cx.core.link.as_ref().unwrap().receiver.objects;
+                let records = objects.bucket(ClientObjectKind::Ship).count();
+                (ships.count(), records)
+            };
+            assert!(own(bob, ends[0]).is_some(), "Bob sees Ann");
+
+            for (hole, exit) in [(holes[0], ends[1]), (holes[1], ends[0])] {
+                let id = ann.ship();
+                let world = ann.cx.core.session.as_mut().unwrap().world();
+                let order = DockOp {
+                    dock_object: hole,
+                    ..DockOp::default()
+                };
+                let ship = world.find(id).unwrap();
+                world.submit_directive(ship, &DirectiveOp::Dock(order));
+                both(ann, bob, "the other end", 1200, |ann, _| {
+                    own(ann, exit).is_some_and(|d| d < 1000.0)
+                });
+                // The jump's end, and Bob on the spot again.
+                put(bob, beside(0.0), Vector::ZERO);
+                wait(ann, bob, 150);
+                let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
+                assert!(near(own(ann, exit)));
+                {
+                    let remote = ann.remote.borrow();
+                    let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+                    assert!(near(far(&logic.world, exit)), "on the server");
+                }
+                let back = exit == ends[0];
+                assert_eq!(near(own(bob, exit)), back, "Bob's sight of her");
+                let count = if back { (2, 2) } else { (1, 1) };
+                assert_eq!((ships(ann), ships(bob)), (count, count));
+                assert_eq!((ann.solars(), bob.solars()), whole, "the system is whole");
+                if !back {
+                    put(ann, before(exit, 0.0), Vector::ZERO);
+                    wait(ann, bob, 30);
+                }
+            }
         });
     });
     let _ = fs::remove_dir_all(server);
