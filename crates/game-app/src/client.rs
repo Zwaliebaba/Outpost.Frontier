@@ -7854,11 +7854,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             // shared `rand` for the frame the camera draws, while the
             // camera's cut is still up (PT75).
             // The jump arm draws the tunnel and returns before them.
-            let in_tunnel = link
+            let tunnel = link
                 .receiver
                 .jumps
-                .player_in_tunnel(link.receiver.player.character_id)
-                .is_some();
+                .player_in_tunnel(link.receiver.player.character_id);
+            let in_tunnel = tunnel.is_some();
             // `SelectFieldControllers` as the draw begins (PT77).
             space_state::select_draw_fields(app, in_tunnel);
             #[cfg(feature = "volumetric-nebula")]
@@ -7882,8 +7882,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let fields = &mut core.entry_fields;
             // The clouds' cut draws from the shared `rand` after the
             // billboards', as `DrawCloudsPanels` follows `CliAsteroidTickFields`.
-            // The camera's cut as the draw begins (`update_scene` ends
-            // the draw pass, which lowers it).
             let mut rng = std::mem::take(&mut link.receiver.objects.rand);
             let cut = app.cameras.active_camera().is_some_and(|c| c.cut);
             let paused = core.clock.skip_local_server_tick(!core.multiplayer);
@@ -7927,6 +7925,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     }
                 }
             });
+            space_state::end_scene(app, tunnel);
             link.receiver.objects.rand = rng;
             // The port-only `playership` record of the space entry's
             // player ship creation.
