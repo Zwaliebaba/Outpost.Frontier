@@ -251,8 +251,8 @@ pub fn recorded_directive(a: &AnswerRecord) -> Option<RecordedDirective> {
 }
 
 /// The system manager's combat state (`sys`), in the port's types. The
-/// fields the record does not hold keep their defaults: the target
-/// manager's enemy clamp, the gun groups' countermeasure `player` flag.
+/// field the record does not hold keeps its default: the gun groups'
+/// countermeasure `player` flag.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SysRecord {
     /// `targeting`.
@@ -406,7 +406,6 @@ fn targeting(j: &Json) -> Option<TargetManager> {
         targeted_enemy_count: i(j, "targeted_enemies")?,
         over_clamp_kept: b(j, "over_clamp_kept")?,
         over_clamp_dropped: b(j, "over_clamp_dropped")?,
-        ..TargetManager::default()
     })
 }
 
@@ -906,6 +905,12 @@ pub fn object_view(j: &Json) -> Option<ObjectView> {
         extents,
         mass: f(j, "mass")?,
         hit_points: (f(j, "hp")?, f(j, "hp_max")?),
+        // The record has no one-value status; a ring's follows from its
+        // shield, none of which reads a maximum of 0.
+        ring_status: (opt_u(j, "type") == Some(0x80)).then_some(match shield {
+            Some((_, max, false)) if max != 0.0 => 0.0,
+            _ => 1.0,
+        }),
         shield,
         throttle: f(j, "throttle"),
         axis_throttle: v3(j, "axis"),
@@ -915,12 +920,8 @@ pub fn object_view(j: &Json) -> Option<ObjectView> {
         thrusters: b(j, "thrusters"),
         target: opt_u(j, "target"),
         subtarget: opt_u(j, "subtarget").and_then(|s| u16::try_from(s).ok()),
-        rank: opt_u(j, "rank"),
-        affiliation: opt_u(j, "affiliation"),
         base: opt_u(j, "base"),
         dock_target: opt_u(j, "dock_target"),
-        power: None,
-        zone_props: None,
         formation_leader: opt_u(j, "formation_leader"),
         formation_offset: v3(j, "formation_offset"),
         follow_leader: opt_u(j, "follow_leader"),
@@ -937,7 +938,6 @@ pub fn object_view(j: &Json) -> Option<ObjectView> {
         toughness: i(j, "toughness").unwrap_or(0),
         behavior_id: i(j, "behavior_id").unwrap_or(-1),
         max_bank_angle: f(j, "max_bank").unwrap_or(0.0),
-        scanner_interference: 0.0,
         atmosphere_range: f(j, "atmosphere").unwrap_or(0.0),
         engine: j.get("engine").and_then(Json::as_array).and_then(|a| {
             Some(EngineStatus {

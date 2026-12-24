@@ -512,6 +512,7 @@ impl ClientAsteroidField {
                 reports: &mut cx.reports,
             };
             common.load(&mut reader, file.field.cube_size, &mut fcx);
+            (common.fill_dist, common.empty_freq) = common_fill(&file, scale);
         }
         if let Some(block) = billboards.as_mut() {
             match common.exclusion.as_mut() {
@@ -632,6 +633,17 @@ impl ClientAsteroidField {
     }
 }
 
+/// What a field sets on its common field: `set_fill_dist(ftol(fill *
+/// Scale230))` at the load and each `CliAsteroidApplyDetail`, and
+/// `set_empty_freq` at the load.
+pub(super) fn common_fill(
+    file: &super::asteroid_field::AsteroidFieldFile,
+    scale: f32,
+) -> (i32, f32) {
+    let fill = neuron_core::num::trunc_to_i32(f64::from(file.field.fill_dist) * f64::from(scale));
+    (fill, file.field.empty_cube_frequency)
+}
+
 impl ClientAsteroidField {
     /// `CliAsteroidApplyDetail(detail)`, when the `Asteroids` option is
     /// applied after the load (`CliAsteroidApplyGlobalDetail`): the fill's
@@ -639,8 +651,9 @@ impl ClientAsteroidField {
     /// planes and quality, their rocks rebuilt from `rand`
     /// (`BillboardSetQuality`'s `BillboardEnsureRocks`), the client
     /// asteroids' exclusion cut-off (`SetMaxCliDist`) and each dynamic
-    /// manager's slots at the new detail. The common field's fill is the
-    /// space frame's ([`super::entry::EntryFields::common_fills`]).
+    /// manager's slots at the new detail. The field's own common field
+    /// takes its fill here (PT241), the shared world's in the space frame
+    /// ([`super::entry::EntryFields::common_fills`]).
     pub fn apply_detail(&mut self, detail: f32, mut world: Option<&mut World>, rand: &mut CrtRand) {
         let d = f64::from(detail);
         let scale = ((1.0 - d) * f64::from(0.65_f32) + d) as f32;
@@ -648,6 +661,7 @@ impl ClientAsteroidField {
         if !self.file.opened {
             return;
         }
+        self.common.field.fill_dist = common_fill(&self.file, scale).0;
         let fill_dist = f64::from(self.file.field.fill_dist);
         if let Some(block) = self.billboards.as_mut() {
             let fill = (fill_dist * f64::from(scale)) as f32;

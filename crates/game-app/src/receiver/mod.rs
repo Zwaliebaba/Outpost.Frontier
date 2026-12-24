@@ -3564,7 +3564,12 @@ impl ClientReceiver {
                 dock_type: gate_type,
                 ship: info.field_00,
             };
-            world.dock_event_of(player, &event);
+            // Its guns let go of their targets, which the player's client
+            // tells the server itself (`CliEquippedObjSetGunTarget`), so
+            // the player hears nothing of it.
+            let requests = world.requests_of(|w| w.dock_event_of(player, &event));
+            self.outbox
+                .extend(crate::space_frame::server_messages(world, &requests));
         }
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
             let player = info.field_00 == self.player.character_id;

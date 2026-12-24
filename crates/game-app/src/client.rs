@@ -671,6 +671,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_SpaceColor`: the last system file's `space_color` (0, 0, 0x40
     /// until one sets it), kept from one space entry to the next (D1436).
     pub space_color: [u8; 3],
+    /// `G_StarSphereBackground`'s layer names: the last `[Background]`
+    /// section's (none until one is read), kept in the same way (PT248).
+    pub star_layers: crate::star_system::Background,
     /// `SpaceApp::PlayerPreference` of the one controller the C++ keeps for
     /// the process: 0 the cockpit's camera, 1 the chase camera, the
     /// player's last choice.
@@ -931,6 +934,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 space_color: space_state::SPACE_COLOR,
+                star_layers: crate::star_system::Background::default(),
                 camera_preference: 1,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
@@ -7091,10 +7095,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
-        // The planet rings' `FindPerfOptionByIds(0x658)`.
-        if let Some(applied) = perf.applied(b"high_detail_textures") {
-            core.entry_fields.texture_detail = applied;
-        }
+        core.entry_fields
+            .set_texture_detail(perf.applied(b"high_detail_textures"));
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry_wait = &mut core.entry_wait;
@@ -7188,6 +7190,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         app.space_color = cx.core.space_color;
         app.clear_color = cx.core.space_color;
         app.clear_next = cx.core.space_color;
+        app.scene.set_layer_names(&cx.core.star_layers);
         // The loaded effect types from the space state's first effect on.
         app.effects.types = crate::space_effects::walk_types(&app.weapon_data.effects.types);
         if let Some(link) = cx.core.link.as_mut() {
@@ -7320,9 +7323,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 }
             }
         }
-        // The scene's models go with the space state; `G_SpaceColor` stays.
+        // The scene's models go with the space state; `G_SpaceColor` and
+        // the star sphere's layer names stay.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
+            cx.core.star_layers = app.scene.layer_names();
             cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
@@ -7533,6 +7538,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
                 perf.applied(b"Asteroids"),
                 perf.applied(b"Nebula"),
+                perf.applied(b"high_detail_textures"),
             );
         }
         // In single player the client's asteroid fields are the ones the

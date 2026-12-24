@@ -520,9 +520,6 @@ pub struct TargetManager {
     pub over_clamp_kept: bool,
     /// +0x69 a player over the enemy clamp was dropped.
     pub over_clamp_dropped: bool,
-    /// `set_player_enemy_clamp`'s bounds (process-wide in the reference,
-    /// D172), both 2 until set.
-    pub enemy_clamp: (i32, i32),
 }
 
 impl Default for TargetManager {
@@ -546,7 +543,6 @@ impl Default for TargetManager {
             targeted_enemy_count: 0,
             over_clamp_kept: false,
             over_clamp_dropped: false,
-            enemy_clamp: (2, 2),
         }
     }
 }
@@ -571,11 +567,6 @@ impl TargetManager {
             }
             None => 0,
         }
-    }
-
-    /// `set_player_enemy_clamp`.
-    pub fn set_player_enemy_clamp(&mut self, min: i32, max: i32) {
-        self.enemy_clamp = (min, max);
     }
 
     /// `UpdateCommitTimer`: the drift commit lapses once its timer is
@@ -838,7 +829,7 @@ impl TargetManager {
                     slots.push((*h, v.clone()));
                 }
             }
-            if v.type_flags & 0xfdff != 0 && v.hit_points.0 == 0.0 {
+            if v.type_flags & 0xfdff != 0 && v.status() == 0.0 {
                 continue;
             }
             if job.allow_player_targeting == 0 && v.is_player {
@@ -892,12 +883,13 @@ impl TargetManager {
                         .then(|| env.world.targeted_enemy_count(*h)),
                 })
                 .collect();
+            let clamp = env.world.player_enemy_clamp();
             let pick = select_attack_candidate(
                 attack_preferences(env.personality),
                 own.position,
                 &candidates,
                 sticky,
-                self.enemy_clamp,
+                clamp,
                 &mut &mut *env.world,
             );
             self.over_clamp_kept |= pick.over_clamp_kept;

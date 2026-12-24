@@ -56,8 +56,9 @@ pub struct SpaceNebula {
     /// The zone shells the sections named (`+0x38`), by name id.
     pub shells: BTreeMap<u32, ZoneShell>,
     /// `+0x24`: the exclusion zone the camera is in, by its slot in the
-    /// manager (the reference keeps a pointer into the manager's
-    /// storage, which its sort moves under it alike).
+    /// manager. The reference keeps a pointer to the zone, which its sort
+    /// does not move: a camera cut from one pocket straight into another
+    /// can name another zone here for as long as it stays (D1724).
     pub exclusion: Option<usize>,
     /// `+0x28`: the camera's immersion in it.
     pub exclusion_immersion: f32,

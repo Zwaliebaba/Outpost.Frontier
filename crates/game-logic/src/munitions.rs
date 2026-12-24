@@ -176,10 +176,9 @@ fn is_destroyed(cx: &Cx<'_>, h: ObjHandle) -> bool {
     cx.logic.objects.get(h).is_some_and(|o| o.destroyed) || cx.world.get(h).is_none_or(|o| o.dead)
 }
 
-/// The root of a phantom intruder ([`World::root_object`]).
+/// The root of a phantom intruder ([`World::root_of_key`]).
 fn intruder_root(world: &World, key: u64) -> Option<ObjHandle> {
-    let intruder = ObjHandle::from_key(key);
-    world.get(intruder).map(|_| world.root_object(intruder))
+    Some(world.root_of_key(key)).filter(|&root| world.get(root).is_some())
 }
 
 /// The root of an intruder when it is a `CSimple` (`(ObjectClass & 3) ==

@@ -224,8 +224,14 @@ pub struct ObjectView {
     pub extents: Option<(Vector, Vector)>,
     /// `get_mass` (12).
     pub mass: f32,
-    /// `get_status` (15): hit points and their maximum.
+    /// `get_status(HitPts, MaxHitPts)` (15): hit points and their maximum.
+    /// The one-value form is [`ObjectView::status`].
     pub hit_points: (f32, f32),
+    /// What `get_status(Health)` (16) answers for a trade-lane ring (type
+    /// bits 0x80): 0 with a shield that is not working, else 1, also
+    /// without shields, where the reference leaves the 1 its callers set;
+    /// `None` for any other object.
+    pub ring_status: Option<f32>,
     /// `get_shield_status` (17): current, maximum, active.
     pub shield: Option<(f32, f32, bool)>,
     /// `get_throttle` (19).
@@ -244,18 +250,10 @@ pub struct ObjectView {
     pub target: Option<u32>,
     /// `get_subtarget` (30).
     pub subtarget: Option<u16>,
-    /// `get_rank` (32).
-    pub rank: Option<u32>,
-    /// `get_affiliation` (33).
-    pub affiliation: Option<u32>,
     /// `get_base` (35).
     pub base: Option<u32>,
     /// `get_dock_target` (36).
     pub dock_target: Option<u32>,
-    /// `get_power` (37).
-    pub power: Option<f32>,
-    /// `get_zone_props` (38).
-    pub zone_props: Option<u32>,
     /// `get_formation_leader` (44), an object id.
     pub formation_leader: Option<u32>,
     /// `get_formation_offset` (43).
@@ -281,8 +279,6 @@ pub struct ObjectView {
     pub behavior_id: i32,
     /// `get_max_bank_angle` (64).
     pub max_bank_angle: f32,
-    /// `get_scanner_interference` (39).
-    pub scanner_interference: f32,
     /// `get_atmosphere_range` (80); 0 when it fails (every caller seeds
     /// its out value with 0).
     pub atmosphere_range: f32,
@@ -308,6 +304,17 @@ impl ObjectView {
     #[must_use]
     pub fn transform(&self) -> Transform {
         Transform::new(self.orientation, self.position)
+    }
+
+    /// `get_status(Health)` (16, `common_iobjinspectimpl.cpp:235`): a
+    /// trade-lane ring's shields ([`ObjectView::ring_status`]), any other
+    /// object's hit points over their maximum, a negative ratio as 0.
+    #[must_use]
+    pub fn status(&self) -> f32 {
+        self.ring_status.unwrap_or_else(|| {
+            let relative = f64::from(self.hit_points.0) / f64::from(self.hit_points.1);
+            if relative < 0.0 { 0.0 } else { relative as f32 }
+        })
     }
 
     /// `(class & mask) == mask`.
@@ -844,6 +851,14 @@ pub trait AiWorld {
     /// is the dedicated server's multiplayer.
     fn single_player(&self) -> bool {
         false
+    }
+
+    /// `TargetManager::set_player_enemy_clamp`'s bounds, which every
+    /// ship's target choice reads: below the first a ship takes the player
+    /// for certain, above the second it leaves the player out (D172). The
+    /// default is the reference's start value.
+    fn player_enemy_clamp(&self) -> (i32, i32) {
+        (2, 2)
     }
 
     /// `is_using_tradelane` (`CShip::bUsingTradelane`): the ship is in a

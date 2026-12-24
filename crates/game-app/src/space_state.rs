@@ -1535,7 +1535,9 @@ pub struct FogClearNote {
 /// whose applied value moved, in the options' order: the active camera's
 /// cut raised, then every nebula's clouds and exterior, or every field's
 /// billboards, exclusion cut-off and dynamic asteroids, made again at the
-/// new detail from the client's shared `rand`.
+/// new detail from the client's shared `rand`. `textures` is
+/// `high_detail_textures`' applied value, which the next planet ring reads
+/// as it loads (PT240).
 pub fn apply_field_details<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -1543,9 +1545,11 @@ pub fn apply_field_details<T>(
     fields: &mut crate::environment::entry::EntryFields,
     asteroids: Option<f32>,
     nebula: Option<f32>,
+    textures: Option<f32>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
+    fields.set_texture_detail(textures);
     let moved =
         |new: Option<f32>, old: f32| new.filter(|v| *v >= 0.0 && v.to_bits() != old.to_bits());
     let nebula = moved(nebula, fields.nebula_detail);
