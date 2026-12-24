@@ -508,6 +508,18 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
     let (mut world, mut fields, file) = enter(0.0);
     let (_, full, _) = enter(1.0);
     let low = (fields.rock_count(), fields.puff_count());
+    // Each field's own common field, which says whether the camera is near,
+    // has the fill the shared world's has (PT241).
+    let own = |fields: &EntryFields| {
+        let common = |f: &game_app::environment::billboards::ClientAsteroidField| {
+            let c = &f.common.field;
+            (f.zone, c.fill_dist, c.empty_freq)
+        };
+        fields.fields.iter().map(common).collect::<Vec<_>>()
+    };
+    assert!(!fields.common_fills().is_empty());
+    assert_eq!(own(&fields), fields.common_fills());
+    assert_eq!(own(&full), full.common_fills());
 
     let (client, _server) = neuron_core::net::transport::loopback();
     let mut link = ClientLink::new(client, ClientReceiver::new(true));
@@ -556,6 +568,7 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         entry_exteriors(&fields),
         "the space state takes the rebuilt ones"
     );
+    assert_eq!(own(&fields), own(&full), "the fill moves with the detail");
     for (a, b) in fields.fields.iter().zip(&full.fields) {
         assert_eq!(a.detail_scale.to_bits(), b.detail_scale.to_bits());
         assert_eq!(a.exclusion, b.exclusion);
