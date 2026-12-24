@@ -562,6 +562,33 @@ impl Game<'_, '_> {
         assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
     }
 
+    /// The server gives the player another faction and the first one back:
+    /// each time the chat tells of the lost one and the new one (PT252).
+    /// Without the text catalogs the factions have no names here.
+    fn change_sides(&mut self) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let link = self.cx.core.link.as_ref().unwrap();
+        let connection = link.receiver.login.connection_id;
+        for faction in [b"he_p_grp", b"he_n_grp"] {
+            let before = chat.borrow().store.len();
+            {
+                let mut remote = self.remote.borrow_mut();
+                let server = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let vibe = server.logic.players.get(connection).unwrap().rep_vibe;
+                let group = game_sim::data::reputation::group_id(faction);
+                let (vibes, reputation) = server.world.vibes();
+                assert_ne!(vibes.affiliation(vibe, false).1, group);
+                assert_eq!(vibes.set_affiliation(vibe, group, true, reputation), 0);
+            }
+            self.until("faction's notice", |_| chat.borrow().store.len() > before);
+            let chat = chat.borrow();
+            assert_eq!(chat.store.len(), before + 2);
+            let shown = plain(&chat.store.all.display);
+            let told = "DEBUG - Lost affiliation:DEBUG - New affiliation:";
+            assert!(shown.ends_with(told), "{shown}");
+        }
+    }
+
     /// A line in the chat, which comes back from the server with the
     /// player's name.
     fn say(&mut self, text: &str) {
@@ -1271,6 +1298,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.change_sides();
                 game.ask_for_the_best_path();
                 game.trade();
                 game.lose_the_trade_partner();
