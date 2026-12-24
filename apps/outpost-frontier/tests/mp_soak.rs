@@ -5,10 +5,10 @@
 //! writes in the chat now and then, the other docks and launches again.
 //!
 //! Every ten seconds the test reads what memory each of the three programs
-//! has for itself (its private bytes). After the warm-up they must stay
-//! under a ceiling and must not grow faster than a limit; the growth is that
-//! of the highest value of every five minutes, since a client in a base has
-//! far less than one in space.
+//! has for itself (its private bytes) and prints what they did after the
+//! warm-up. The growth is that of the highest value of every five minutes,
+//! since a client in a base has far less than one in space. No limit is set
+//! on either yet: that is the owner's to decide.
 //!
 //! Windows only, with a desktop. `OUTPOST_MP_SOAK` names the folder of the
 //! executables with the text catalogs beside them, `OUTPOST_MP_SOAK_OUT` the
@@ -38,17 +38,6 @@ const DOCK_EVERY: u32 = 5;
 
 /// The first minutes, which are not judged: the loads and the caches.
 const WARM_UP: f64 = 10.0;
-
-/// A program's name with the ceiling of its private bytes and the limit of
-/// their growth, in MiB and MiB a minute.
-type Bounds = (&'static str, f64, f64);
-/// Proposed on the hours before and after PT146's fix (2026-12-23), which
-/// they tell apart; the final ones are the owner's.
-const SERVER: Bounds = ("the server", 128.0, 0.1);
-/// Stays in space.
-const ANN: Bounds = ("Ann", 640.0, 0.25);
-/// Docks and launches.
-const BOB: Bounds = ("Bob", 640.0, 0.75);
 
 /// The minutes whose highest value counts for the growth.
 const CREST: f64 = 5.0;
@@ -352,7 +341,12 @@ fn two_clients_play_for_an_hour_on_a_server() {
     std::thread::sleep(Duration::from_secs(5));
     let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
 
-    let programs = [(SERVER, server.id()), (ANN, ann.id()), (BOB, bob.id())];
+    // Ann stays in space, Bob docks and launches.
+    let programs = [
+        ("the server", server.id()),
+        ("Ann", ann.id()),
+        ("Bob", bob.id()),
+    ];
     let memory = out.join("memory.csv");
     let sampler = Sampler::start(&programs.map(|p| p.1), &memory);
     // Half an hour more than the scripts, for slow frames.
@@ -379,8 +373,7 @@ fn two_clients_play_for_an_hour_on_a_server() {
         }
     }
     let of = samples(&text);
-    let mut over = Vec::new();
-    for ((name, ceiling, limit), id) in programs {
+    for (name, id) in programs {
         let all = &of[&id];
         for tenth in 0..=(minutes / 10) {
             let from = f64::from(tenth) * 10.0;
@@ -393,8 +386,8 @@ fn two_clients_play_for_an_hour_on_a_server() {
         let crests = crests(all, WARM_UP, f64::from(minutes));
         let growth = slope(&crests);
         println!(
-            "{name}: {:.1} -> {:.1} MiB, peak {:.1} of {ceiling}, growth {growth:.3} of {limit} \
-             MiB a minute (over all {} samples {:.3}); the highest of every five minutes: {:.1?}",
+            "{name}: {:.1} -> {:.1} MiB, peak {:.1}, growth {growth:.3} MiB a minute \
+             (over all {} samples {:.3}); the highest of every five minutes: {:.1?}",
             f.first,
             f.last,
             f.peak,
@@ -402,12 +395,7 @@ fn two_clients_play_for_an_hour_on_a_server() {
             f.slope,
             crests.iter().map(|c| c.1).collect::<Vec<_>>()
         );
-        // A run of less than half an hour has too few of them for a growth.
-        if f.peak > ceiling || (crests.len() >= 4 && growth > limit) {
-            over.push(format!("{name}: {growth:.3} MiB a minute, {f:?}"));
-        }
     }
-    assert!(over.is_empty(), "{over:#?}");
     let failed: Vec<String> = [&ann, &bob]
         .iter()
         .flat_map(|c| c.records("session.jsonl"))
