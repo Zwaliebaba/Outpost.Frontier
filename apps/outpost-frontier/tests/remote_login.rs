@@ -4127,7 +4127,10 @@ fn a_player_meets_the_dangers_of_space() {
         game.frames(60);
         assert_eq!(hull(game, id), harmed, "no more outside");
 
-        // The edge of the mine field, by the passage to he05.
+        // The edge of the mine field, by the passage to he05. A mine goes off
+        // for a ship 150 m away, and its blast's radius and hull damage
+        // destroy this ship in the outer third too, as in the original
+        // (`MedMine::update`, `EqObj::explosion_hit_hull`).
         let mines = Vector::new(81640.0, 0.0, 1300.0);
         // Before the planet, whose own zone is 4100 m, over its docking ring.
         let manhattan = Vector::new(-33270.0, 1500.0, -33039.0 + 4100.0);
