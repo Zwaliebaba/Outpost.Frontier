@@ -1110,11 +1110,15 @@ impl SpatialQueries for PhysicsSystems {
         };
         // The body whose user key is the object; the hits of every such
         // body (an object with attached parts has one).
-        world
-            .find_ray_collisions(from, to, usize::MAX)
+        let mut bodies = Vec::new();
+        for h in world.find_ray_collisions(from, to, usize::MAX) {
+            if key_to_id(h.user_key) == object && !bodies.contains(&h.body) {
+                bodies.push(h.body);
+            }
+        }
+        bodies
             .into_iter()
-            .filter(|h| key_to_id(h.user_key) == object)
-            .flat_map(|h| world.find_ray_intersect(h.body, from, to, max_hits))
+            .flat_map(|b| world.find_ray_intersect(b, from, to, max_hits))
             .take(max_hits)
             .map(|h| RayContact {
                 object: key_to_id(h.user_key),

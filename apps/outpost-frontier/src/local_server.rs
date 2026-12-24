@@ -28,7 +28,8 @@ pub type ClientEnd = LoopbackTransport<ToServer, ToClient>;
 /// Where the server's frame takes its wall-clock delta from
 /// (`IServerImpl::ElapseTime`'s `g_TimingDelta.read_dt()`).
 pub enum RealClock {
-    /// The real clock, as the C++ reads it.
+    /// The real clock, as the C++ reads it: since the last frame, or since
+    /// the server's start or a game's load when that is later.
     Wall(Option<Instant>),
     /// The oracle's fixed clock (decision O53 (3)): the C++ adds the fixed
     /// frame, `GOracleSimHooks.FrameSeconds` (`kOracleFrameSeconds`, the
@@ -38,6 +39,13 @@ pub enum RealClock {
 }
 
 impl RealClock {
+    /// `g_TimingDelta.start()` at `at`.
+    fn restart(&mut self, at: Instant) {
+        if let Self::Wall(last) = self {
+            *last = Some(at);
+        }
+    }
+
     fn delta(&mut self, _dt: f32) -> f64 {
         match self {
             Self::Fixed => game_app::oracle::script::FRAME_SECONDS,
@@ -95,8 +103,9 @@ impl LocalSession {
 /// [`StartupError`] when the INI or its data path is missing.
 pub fn start_local_server(
     info: &LocalStartupInfo,
-    clock: RealClock,
+    mut clock: RealClock,
 ) -> Result<(LocalSession, ClientEnd), StartupError> {
+    clock.restart(Instant::now());
     let started = startup_single_player(info)?;
     let (client, server) = loopback::<ToServer, ToClient>();
     let transport = Rc::new(RefCell::new(server));
@@ -130,6 +139,9 @@ impl Session for LocalSession {
     }
 
     fn elapse_time(&mut self, dt: f32) {
+        if let Some(at) = self.host.logic.clock.restarted.take() {
+            self.clock.restart(at);
+        }
         let mut real_dt = self.clock.delta(dt);
         if self.single_precision {
             // The sum as the x87 FADD rounds it at 24 bits; the step is the

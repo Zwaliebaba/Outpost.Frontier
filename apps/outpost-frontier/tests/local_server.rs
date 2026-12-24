@@ -219,3 +219,33 @@ fn the_games_server_has_a_new_seed_at_each_start() {
     assert!(first != 0x4f52_4143 || second != 0x4f52_4143);
     assert_ne!(first, second);
 }
+
+/// `IServerImpl::Startup` and a loaded game start the server's clock
+/// (`g_TimingDelta.start()`): the first frame counts from there, so the
+/// time a load itself takes is no game time.
+#[test]
+fn a_load_starts_the_game_clock() {
+    use std::time::Duration;
+    let user = std::env::temp_dir().join(format!("outpost-clock-{}", std::process::id()));
+    let info = LocalStartupInfo {
+        install_dir: outdir(),
+        user_data: user.clone(),
+        seed: 1,
+    };
+    let (mut session, _client) =
+        start_local_server(&info, RealClock::Wall(None)).expect("the server starts on outdir");
+    let wait = Duration::from_millis(400);
+    std::thread::sleep(wait);
+    session.elapse_time(1.0 / 30.0);
+    let first = session.host().logic.clock.elapsed;
+    assert!(first >= wait.as_secs_f64(), "since the start: {first}");
+
+    std::thread::sleep(wait);
+    session.host().logic.clock.load(100.0);
+    session.elapse_time(1.0 / 30.0);
+    let clock = session.host().logic.clock;
+    let second = clock.elapsed - first;
+    assert!(second < wait.as_secs_f64(), "since the load: {second}");
+    assert_eq!(clock.now(), 100.0 + clock.elapsed);
+    let _ = std::fs::remove_dir_all(user);
+}

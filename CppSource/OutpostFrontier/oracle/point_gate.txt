@@ -42,9 +42,10 @@ srand 1
 waitframe 1587
 shot tunnel
 # The arrival's draws, as in jump_gate.txt: the angle at which the server puts the ship on the circle
-# about the gate, and the ships there. IT HIDES NOTHING BEFORE THE SWITCH: up to here every record is
-# compared with the numbers the run itself has drawn. shipview: the player's place and attitude from
-# the switch to the picture, in the log.
+# about the gate, and the ships there if as many of the old system's are left in both clients. IT
+# HIDES NOTHING BEFORE THE SWITCH: up to here every record is compared with the numbers the run
+# itself has drawn. shipview: the player's place and attitude from the switch to the picture, in the
+# log.
 waitframe 1742
 srand 1
 shipview player 185

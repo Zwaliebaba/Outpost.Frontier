@@ -113,14 +113,21 @@ fn the_field_rules_read_the_frames_fields() {
         options,
         camera: center,
     };
+    // A new ship looks for its nebula once its clock passes a second.
+    let fields_of = |objects: &ClientObjects| {
+        let f = FrameFields {
+            frame: &frame,
+            objects,
+        };
+        (f.object_field(inside_key), f.object_field(outside_key))
+    };
+    assert_eq!(fields_of(&objects), (None, None));
+    objects.update_nebulae(&world, &frame.nebulae, options, None, &|_| false, 1.5);
+    assert_eq!(fields_of(&objects), (Some(0), None));
     let frame_fields = FrameFields {
         frame: &frame,
-        view: &world,
+        objects: &objects,
     };
-    let inside_object = objects.get(inside_key).expect("registered");
-    let outside_object = objects.get(outside_key).expect("registered");
-    assert_eq!(frame_fields.object_field(inside_object), Some(0));
-    assert_eq!(frame_fields.object_field(outside_object), None);
 
     let host = ObjectEffects {
         objects: &objects,

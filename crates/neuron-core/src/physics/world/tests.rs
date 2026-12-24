@@ -1276,9 +1276,18 @@ fn rays_walk_a_compact_surfaces_ledges() {
     let from = to_world([60.0, -6.0, -3.0]);
     let at = |s: f32| vadd(from, along(s));
 
+    // A hit for each ledge the ray enters, nearest first (PT296): the ray
+    // solver tests every ledge of the tree it reaches
+    // (`ivp_ray_solver.cpp:552`) and adds a hit of its own for each one it
+    // enters (`add_hit_object`, `:434`, `:510`, `:571-589`: a new entry of
+    // the min hash, whatever object it is of); `FindRayCollisions` then
+    // takes them in the order of their distance
+    // (`common_physicalsystem.cpp:724-767`).
     let long = world.find_ray_collisions(from, at(200.0), 8);
-    assert_eq!(long.len(), 1, "{long:?}");
-    assert_eq!(long[0].part_id, 1);
+    let parts: Vec<_> = long.iter().map(|h| h.part_id).collect();
+    assert_eq!(parts, [1, 2], "{long:?}");
+    assert!((long[1].distance - 80.0 * (1.0f32 + 0.01 + 0.0025).sqrt()).abs() < 0.01);
+    assert_eq!(world.find_ray_collisions(from, at(200.0), 1), long[..1]);
     let d = long[0].distance;
     assert!(
         (d - 50.0 * (1.0f32 + 0.01 + 0.0025).sqrt()).abs() < 0.01,

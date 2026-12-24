@@ -83,6 +83,15 @@ pub fn rock_line(frame: u32, zone: u32, slot: i32, at: Vector) -> String {
     j.finish()
 }
 
+/// An `aleload` record (PT286): an effect file loaded for its first
+/// reference, by its name in the archetype (`OracleOnAleLoad`).
+#[must_use]
+pub fn ale_load_line(frame: u32, file: &[u8]) -> String {
+    let mut j = head(frame, "aleload");
+    j.str("file", &String::from_utf8_lossy(file).to_ascii_lowercase());
+    j.finish()
+}
+
 /// A `gun` record.
 #[must_use]
 pub fn gun_line(frame: u32, gun: &FireGun) -> String {
@@ -119,6 +128,14 @@ mod tests {
         assert_eq!(
             rock_line(7, 9, -1, Vector::new(1.0, 0.0, -2.0)),
             r#"{"frame":7,"rec":"rock","zone":9,"slot":-1,"at":["3f800000","00000000","c0000000"]}"#
+        );
+    }
+
+    #[test]
+    fn an_ale_load_line_reads_as_the_cpp_writes_it() {
+        assert_eq!(
+            ale_load_line(7, b"fx\\shields\\gf_TLR_shield01.ale"),
+            r#"{"frame":7,"rec":"aleload","file":"fx\\shields\\gf_tlr_shield01.ale"}"#
         );
     }
 

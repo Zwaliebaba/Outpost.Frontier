@@ -17,9 +17,19 @@ pub struct ServerClock {
     pub base: f64,
     /// `g_ElapsedTimeAccum`: never reset.
     pub elapsed: f64,
+    /// `g_TimingDelta.start()` of a load, for the host that measures the
+    /// frames' wall-clock deltas: the next one counts from here.
+    pub restarted: Option<std::time::Instant>,
 }
 
 impl ServerClock {
+    /// A loaded state's game time: `GServerTimeBase = Time`, then
+    /// `g_TimingDelta.start()`.
+    pub fn load(&mut self, base: f64) {
+        self.base = base;
+        self.restarted = Some(std::time::Instant::now());
+    }
+
     /// The game time (`base + elapsed`).
     #[must_use]
     pub fn now(&self) -> f64 {

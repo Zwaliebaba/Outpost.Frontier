@@ -131,12 +131,11 @@ impl OracleRun {
         })
     }
 
-    /// `OracleForceDisplayMode`: windowed 1024 by 768 at 32 bits, and the
-    /// `display` record.
+    /// `OracleForceDisplayMode`: windowed 1024 by 768 at 32 bits, or the
+    /// size of the script's `display` line, and the `display` record.
     pub fn force_display(&mut self, mode: &mut DisplayMode) {
         mode.fullscreen = false;
-        mode.width = DISPLAY.0;
-        mode.height = DISPLAY.1;
+        (mode.width, mode.height) = self.script.display().unwrap_or((DISPLAY.0, DISPLAY.1));
         mode.color_bpp = DISPLAY.2;
         self.script.note_display(
             mode.width.cast_signed(),

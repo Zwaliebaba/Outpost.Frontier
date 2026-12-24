@@ -461,7 +461,7 @@ pub fn space_object_line(frame: u32, note: &crate::space_scene::SceneNote) -> St
 
 /// The `objlight` record of a drawn object's lighting
 /// (`OracleOnLighting`, PT15): its id, the radius its lights were
-/// collected with, the caller flag (the port collects without it), the
+/// collected with, whether the effects' lights were among them, the
 /// packed ambient and each light linked for it: type, diffuse colour,
 /// position, direction, range and attenuation, as the device gets them:
 /// taken into the camera's `view` (`SoftCameraRewriteLight`, which the
@@ -471,6 +471,7 @@ pub fn object_light_line(
     frame: u32,
     id: u32,
     radius: f32,
+    flag: bool,
     lighting: &neuron_client::engine::light::ModelLighting,
     view: &neuron_core::math::Transform,
 ) -> String {
@@ -479,7 +480,7 @@ pub fn object_light_line(
         .str("rec", "objlight")
         .uint("id", id)
         .float("radius", radius)
-        .bool("flag", false)
+        .bool("flag", flag)
         .uint("ambient", lighting.ambient);
     device_lights(&mut j, lighting, view);
     j.finish()
@@ -1165,6 +1166,7 @@ mod tests {
                 12,
                 25,
                 50.0,
+                false,
                 &lighting,
                 &neuron_core::math::Transform::IDENTITY
             ),

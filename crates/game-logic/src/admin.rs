@@ -275,6 +275,8 @@ pub fn execute(cx: &mut Cx<'_>, host: &mut dyn HostControl, command: &Command) -
                     root.account_dir(&stored).display()
                 ),
             );
+            // A save on its way would bring its file back.
+            cx.logic.saves.files.finish();
             cx.logic.accounts.delete_account(&root, &stored);
             out.push(format!("Account {} deleted.", narrow(&stored)));
         }
@@ -295,6 +297,7 @@ pub fn execute(cx: &mut Cx<'_>, host: &mut dyn HostControl, command: &Command) -
             };
             lock(cx, host, &account);
             let id = neuron_server::registry::character_id(&name);
+            cx.logic.saves.files.finish();
             cx.logic.accounts.delete_character_from_id(&root, &id);
             cx.logic.accounts.unlock(&account);
             out.push(format!("Character {} deleted.", narrow(&name)));

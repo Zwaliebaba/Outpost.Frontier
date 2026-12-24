@@ -170,6 +170,11 @@ port-o1    mission_offer.txt      o1   space-1200 base,bar-entry,bar-scene,juni,
 # C++'s rebuilds). The trees to scan-1092 are judged; scan-1392 is dumped and reported, not
 # judged, while the police ships' positions after their engagement differ (D2044, PT83).
 port-sn1   scan_notice.txt        sn1  space  space,scan-552,scan-792,scan-1092  fade
+# port-sn2 is sn1 with the player's countermeasure dropper switched on by the save's weapon group 0
+# (PT238): when the patrol turns on the player and fires its missiles (sn1's f1128 and f1156), the
+# dropper answers by itself, SendServerCreateCounter in iclient.jsonl. Judged where sn1 is; the
+# count of the countermeasures is read from the C++ run.
+port-sn2   scan_notice.txt        sn2  space  space,scan-552,scan-792,scan-1092  fade
 #
 # port-ng1 is NEW GAME's opening scene to the first base (new_game_opening.txt, PT9), a shot every
 # 120 frames: judged to the main menu, as port-bp1 is; its opening dumps are printed by
@@ -206,6 +211,10 @@ port-lb1   launch_complete.txt    lb1  space-900  loaded,cityscape,briefing,spac
 # key 9's mission and key 10's Know (INFO), whose info box and the navigation map's focus on the
 # place it names are judged, with the client's calls to the server, to the map's dump.
 port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-offer,know-1-accepted,know-1-navmap,know-2-offer,know-2-accepted,know-2-navmap,know-3-offer,know-3-accepted,know-3-navmap,know-4-offer,know-4-accepted,know-4-navmap,know-5-offer,know-5-accepted,know-5-navmap,know-6-offer,know-6-accepted,know-6-navmap,know-7-offer,know-7-accepted,know-7-navmap,know-8-offer,know-8-accepted,know-8-navmap,know-9-offer,know-9-accepted,know-9-navmap,know-10-offer,know-10-info-3,know-10-info-30,know-10-info-120,know-10-closed,know-10-navmap,know-10-after,know-10-navmap-a,know-10-navmap-b,know-10-navmap-c  iclient,fade
+# port-ds1 opens the dealers and the own inventory in the states a player meets them in, then every
+# page of the options (dealer_states.txt, PT294); its line is in port_run_reports.txt until its
+# first run is read.
+port-ds1   dealer_states.txt      ds1  base  base  fade
 # port-h1, port-n1 and port-c1 (stream D, 2026-12-18) put the HUD scripts that cargo test judges
 # through the client's context (hud_data.rs, outpost-frontier's hud_flight.rs) through the
 # executable: the target and status panels' commands in flight (hud_panels.txt), the cargo
@@ -248,3 +257,7 @@ port-ast1  asteroid_shot.txt      ast1  main-menu  main-menu  fade
 # field's billboards in its fog (D1724), judged as port-ast1 is, and its `bblight` records by
 # tests/port_runs_data.rs (a_fields_billboards_have_the_cpp_clients_light_and_fog).
 port-neb4  environment_visit.txt  neb4  main-menu  main-menu  fade
+# port-ws1 is a 1600x900 surface (wide_screen.txt, PT221), from a space save. The session is judged
+# to the menu; the rest, with the clicks' pixels in it, is printed until its first run is read
+# (port_run_reports.txt). Branches leave it out (client-oracle.yml's OUTPOST_PORT_RUNS).
+port-ws1   wide_screen.txt        ws1   wide-menu  wide-menu  fade

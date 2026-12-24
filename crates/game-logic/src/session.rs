@@ -396,9 +396,10 @@ pub fn base_enter(cx: &mut Cx<'_>, base: u32, session: u32) {
 
 /// `IServerImpl::BaseExit`: for the base the session entered. A room it is
 /// in is left first; `BaseExit` goes to the bus, the base unloads, the
-/// slot is autosaved, and the base becomes the one left. A refusal sends
-/// the client a null packet (`PlayerData_SendClientNullPacket`), which
-/// the transport has no form for and drops.
+/// slot is autosaved, and the base becomes the one left. The C++ answers a
+/// refusal with a null packet (`PlayerData_SendClientNullPacket`), on
+/// which its multiplayer transport disconnects the client; here nothing is
+/// sent (D920).
 pub fn base_exit(cx: &mut Cx<'_>, base: u32, session: u32) {
     let Some(slot) = cx
         .logic
@@ -472,7 +473,7 @@ pub fn location_enter(cx: &mut Cx<'_>, location: u32, session: u32) {
 
 /// `IServerImpl::LocationExit`: for the room the session is in, inside a
 /// base. `LocationExit` goes to the bus, the player's character leaves
-/// the room and the slot has no room. A refusal is the null packet.
+/// the room and the slot has no room. A refusal is [`base_exit`]'s (D920).
 pub fn location_exit(cx: &mut Cx<'_>, location: u32, session: u32) {
     let Some(slot) = cx
         .logic

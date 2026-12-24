@@ -12,8 +12,8 @@ use std::time::Duration;
 #[path = "support/real_clients.rs"]
 mod real_clients;
 use real_clients::{
-    Client, DOCK, LAUNCH, LEAVE, Server, chat, double, field, floats, install_dir, opening,
-    own_ship, report, save_of, states, typed, wall,
+    Client, DOCK, FROM_THE_DOCK, LAUNCH, LEAVE, Server, chat, double, field, floats, install_dir,
+    opening, own_ship, report, save_of, states, typed, wall,
 };
 
 /// How long Ann fires at Bob, in thirtieths of a second, both guns as fast
@@ -86,11 +86,7 @@ wait 60
 dump docked
 meet docked 3600
 wait 200
-clickat ButtonControl1
-wait 150
-clickat RoomControl2
-wait 200
-{LAUNCH}players again 400
+{FROM_THE_DOCK}{LAUNCH}players again 400
 wait 410
 contactview again
 dump again

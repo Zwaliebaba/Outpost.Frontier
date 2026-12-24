@@ -28,6 +28,7 @@ pub mod debris_arch;
 pub mod destruction;
 pub mod doors;
 pub mod effect_arch;
+pub mod effect_refs;
 pub mod effect_spawn;
 pub mod engine_instance;
 pub mod engine_sound;
@@ -772,10 +773,14 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
             oracle::memory::MemoryProbe::new(
                 oracle::memory::EVERY,
                 Box::new(|| {
+                    let heap = neuron_client::platform::process::heap_counters();
+                    let (heap_used, heap_committed) = heap.unwrap_or_default();
                     neuron_client::platform::process::memory_counters().map(
                         |(working_set, private_bytes)| oracle::memory::MemSample {
                             working_set,
                             private_bytes,
+                            heap_used,
+                            heap_committed,
                         },
                     )
                 }),
@@ -798,12 +803,12 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     held: &dyn Fn() -> (u64, (usize, usize)),
+                     held: &dyn Fn() -> (u64, [(usize, usize); 2]),
                      rasterized: bool,
                      loading_frames: u32| {
         if let Some(m) = memory.as_mut() {
             m.end_frame(frame, || {
-                let (held, (model_textures, model_texture_bytes)) = held();
+                let (held, [(model_textures, model_texture_bytes), pages]) = held();
                 oracle::memory::MemExtra {
                     held,
                     pipelines: counters.pipelines,
@@ -814,6 +819,8 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     live_buffer_bytes: counters.live_buffer_bytes,
                     model_textures: model_textures as u64,
                     model_texture_bytes: model_texture_bytes as u64,
+                    font_pages: pages.0 as u64,
+                    font_pages_used: pages.1 as u64,
                 }
             });
         }
@@ -1119,7 +1126,13 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     &|| {
                         (
                             oracle_held_bytes(&cx.core),
-                            cx.interface.device().textures.live(),
+                            [
+                                cx.interface.device().textures.live(),
+                                cx.interface
+                                    .ui()
+                                    .and_then(|ui| ui.fonts.as_ref())
+                                    .map_or((0, 0), |f| f.atlas.page_counts()),
+                            ],
                         )
                     },
                     false,
@@ -1345,7 +1358,13 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                 &|| {
                     (
                         oracle_held_bytes(&cx.core),
-                        cx.interface.device().textures.live(),
+                        [
+                            cx.interface.device().textures.live(),
+                            cx.interface
+                                .ui()
+                                .and_then(|ui| ui.fonts.as_ref())
+                                .map_or((0, 0), |f| f.atlas.page_counts()),
+                        ],
                     )
                 },
                 rasterize,

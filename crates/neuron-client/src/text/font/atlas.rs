@@ -140,6 +140,13 @@ impl Atlas {
         &mut self.pages[id.0]
     }
 
+    /// The pages with a texture, and those of them a string has now.
+    #[must_use]
+    pub fn page_counts(&self) -> (usize, usize) {
+        let live = self.pages.iter().filter(|p| !p.texels.is_empty()).count();
+        (live, live.saturating_sub(self.free.len()))
+    }
+
     /// The free list, in order.
     #[must_use]
     pub fn free_pages(&self) -> &[PageId] {

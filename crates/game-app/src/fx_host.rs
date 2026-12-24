@@ -49,6 +49,15 @@ macro_rules! particle_host_via {
         fn cleanup(&mut self, fx: FxHandle) {
             self.$($field)+.cleanup(fx);
         }
+        fn reference_vis(&mut self, vis: &ParticleVis) {
+            self.$($field)+.reference_vis(vis);
+        }
+        fn reference_material_file(&mut self, path: &[u8]) -> bool {
+            self.$($field)+.reference_material_file(path)
+        }
+        fn release_material_file(&mut self, path: &[u8]) {
+            self.$($field)+.release_material_file(path);
+        }
         fn release_vis(&mut self, vis: &ParticleVis) {
             self.$($field)+.release_vis(vis);
         }

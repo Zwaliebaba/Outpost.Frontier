@@ -1375,7 +1375,7 @@ impl PhysicsWorld {
             let Some((q, pos)) = self.object_pose_at(h, self.clock.current_time) else {
                 continue;
             };
-            let mut best: Option<RayHit> = None;
+            let first = hits.len();
             if let Some(surface) = body.geometry.surface.as_deref() {
                 let mut m = IvpMatrix::IDENTITY;
                 q.set_matrix(&mut m);
@@ -1385,11 +1385,8 @@ impl PhysicsWorld {
                 let attached =
                     |l: &CompactLedge| !body.detached_parts.contains(&(l.client_data as u32));
                 for hit in os.hits(surface, &attached, &mut starts_inside) {
-                    if best.is_some_and(|b| b.distance <= hit.distance) {
-                        continue;
-                    }
                     let step = dir.map(|c| r(e(hit.distance) * e(c)));
-                    best = Some(RayHit {
+                    hits.push(RayHit {
                         body: h,
                         user_key: body.user_key,
                         point: Vector::new(
@@ -1405,15 +1402,13 @@ impl PhysicsWorld {
                 if starts_inside && passes_ov && inside.last() != Some(&h) {
                     inside.push(h);
                 }
-                if !passes_ov {
-                    if best.is_some()
-                        && let Some(culled) = culled.as_deref_mut()
-                    {
-                        culled.push(h);
-                    }
-                    continue;
+                if !passes_ov
+                    && hits.len() > first
+                    && let Some(culled) = culled.as_deref_mut()
+                {
+                    hits.truncate(first);
+                    culled.push(h);
                 }
-                hits.extend(best);
                 continue;
             }
             let iso = shape::isometry(q, pos);
@@ -1433,11 +1428,8 @@ impl PhysicsWorld {
                 else {
                     continue;
                 };
-                if best.is_some_and(|b| b.distance <= hit.time_of_impact) {
-                    continue;
-                }
                 let point = ray.point_at(hit.time_of_impact);
-                best = Some(RayHit {
+                hits.push(RayHit {
                     body: h,
                     user_key: body.user_key,
                     point: Vector::from_words(shape::from_point(&point)),
@@ -1446,15 +1438,13 @@ impl PhysicsWorld {
                     distance: hit.time_of_impact,
                 });
             }
-            if !passes_ov {
-                if best.is_some()
-                    && let Some(culled) = culled.as_deref_mut()
-                {
-                    culled.push(h);
-                }
-                continue;
+            if !passes_ov
+                && hits.len() > first
+                && let Some(culled) = culled.as_deref_mut()
+            {
+                hits.truncate(first);
+                culled.push(h);
             }
-            hits.extend(best);
         }
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
@@ -1473,8 +1463,9 @@ impl PhysicsWorld {
         std::mem::take(&mut self.beam_ov_culled)
     }
 
-    /// `PhySys::FindRayCollisions`: the nearest hit per body, nearest
-    /// first, at most `max_hits`.
+    /// `PhySys::FindRayCollisions`: a hit for each ledge the ray enters,
+    /// nearest first, at most `max_hits`; a ship in its shield gives the
+    /// shield's and its hull's.
     #[must_use]
     pub fn find_ray_collisions(&self, from: Vector, to: Vector, max_hits: usize) -> Vec<RayHit> {
         let Some(ray) = Self::query_ray(from, to, false) else {

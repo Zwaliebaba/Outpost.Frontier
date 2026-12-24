@@ -683,6 +683,8 @@ pub struct Engine<B: Backend + 'static> {
     /// `G_AleLib`: the `.ale` files loaded, by lower-cased name, with their
     /// use counts (a release unloads nothing).
     ale_lib: std::collections::HashMap<Vec<u8>, i32>,
+    /// The files it loaded since [`Engine::take_ale_loads`] was last asked.
+    ale_loads: Vec<Vec<u8>>,
     /// The frames run, numbering the effects' per-frame calls.
     frame_index: u64,
     /// Second compose, update or draw calls on one effect in one frame.
@@ -1201,6 +1203,7 @@ impl<B: Backend + 'static> Engine<B> {
             particles,
             vis_refs: std::collections::HashMap::new(),
             ale_lib: std::collections::HashMap::new(),
+            ale_loads: Vec::new(),
             particle_batcher: false,
             fx_meshes: FxMeshes::default(),
             #[cfg(feature = "volumetric-nebula")]
@@ -1545,19 +1548,33 @@ impl<B: Backend + 'static> Engine<B> {
         )
     }
 
-    /// A model through the scene engine: the archive's libraries
-    /// ([`Engine::load_archive`]), its archetype (a compound's parts each
-    /// offered to the render manager and the `VMeshWire` component) and an
-    /// instance tree at the origin.
+    /// A model through the scene engine: the archive's libraries (its entry
+    /// of the material cache, `ResolveMaterialEntry`, which the model holds:
+    /// a name another loaded file has too keeps that one's material until
+    /// both have gone), its archetype (a compound's parts each offered to
+    /// the render manager and the `VMeshWire` component) and an instance
+    /// tree at the origin.
     ///
     /// # Errors
     ///
     /// The archive does not open, or the scene engine makes no archetype
     /// or instance from it.
     pub fn create_model(&mut self, path: &[u8]) -> Result<ModelId, EngineError> {
-        self.load_archive(path)?;
         let fs = self.open_archive(path)?;
-        self.create_model_in(path, fs)
+        let entry = self.instances().resolve_material_entry(path, true);
+        let made = self.create_model_in(path, fs);
+        match (&made, entry) {
+            (Ok(id), Some(entry)) => {
+                if let Some(m) = self.models.get_mut(id.0) {
+                    m.materials.push(entry);
+                }
+            }
+            (Err(_), Some(entry)) => {
+                self.instances().release_material_entry(entry);
+            }
+            (_, None) => {}
+        }
+        made
     }
 
     /// [`Engine::create_model`] from an archive's bytes instead of a file
@@ -1643,7 +1660,7 @@ impl<B: Backend + 'static> Engine<B> {
         match self.create_model(path) {
             Ok(id) => {
                 if let Some(m) = self.models.get_mut(id.0) {
-                    m.materials = entries;
+                    m.materials.extend(entries);
                 }
                 Ok(id)
             }
@@ -3140,6 +3157,12 @@ impl<B: Backend + 'static> Engine<B> {
         }
     }
 
+    /// The `.ale` files loaded since the last call, in order, as the visual
+    /// effects name them (the oracle's `aleload` records).
+    pub fn take_ale_loads(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.ale_loads)
+    }
+
     /// `AleLibLoad`: a loaded `.ale` gains a use; otherwise its node and
     /// effect libraries go into the particle system and it is registered
     /// with one. The report of a file that does not load.
@@ -3151,6 +3174,7 @@ impl<B: Backend + 'static> Engine<B> {
         }
         match self.load_effects(path) {
             Ok(_) => {
+                self.ale_loads.push(path.to_vec());
                 self.ale_lib.insert(key, 1);
                 None
             }

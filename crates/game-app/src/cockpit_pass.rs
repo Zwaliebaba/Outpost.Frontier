@@ -18,7 +18,7 @@ use neuron_core::math::{Transform, Vector, transform_xform};
 
 use crate::scene_lights::{ObjectNebula, SceneLights};
 use crate::space_camera_first::COCKPIT_OPTION_THRESHOLD;
-use crate::space_scene::{SceneFrame, SceneModels, object_nebula};
+use crate::space_scene::{SceneFrame, SceneModels, object_nebula, own_nebula};
 
 /// What the first-person view adds to a frame's scene.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,8 +37,6 @@ pub struct CockpitInputs {
     pub option: f32,
     /// `SpaceEffectPerfOneMinus()`: 1 less `G_GenericEffectPerf`.
     pub effect_perf_one_minus: f64,
-    /// The player's ship's position (`Slot18c` answers the nebula there).
-    pub ship: Option<Vector>,
     /// The jump effect's ambient while the player's jump is in the tunnel
     /// (jump states 2 and 3): `Some(None)` for an effect without one.
     pub tunnel: Option<Option<[u8; 3]>>,
@@ -108,9 +106,10 @@ impl CockpitMesh {
                     .model
                     .map_or((0.0, Vector::ZERO), |m| models.model_extent(m));
                 let centre = transform_xform(&inputs.pose, centre).to_words();
-                let nebula: Option<ObjectNebula> = inputs
-                    .ship
-                    .and_then(|p| object_nebula(frame, p.to_words(), centre));
+                // `Slot18c` of the player's ship.
+                let nebula: Option<ObjectNebula> = frame
+                    .player
+                    .and_then(|ship| object_nebula(frame, own_nebula(frame, ship), centre));
                 CockpitLighting::Object(lights.object_lighting_in(
                     centre,
                     radius,
@@ -192,7 +191,6 @@ mod tests {
             pose: Transform::new(Matrix::IDENTITY, Vector::new(100.0, 0.0, 0.0)),
             option: 1.0,
             effect_perf_one_minus: 0.0,
-            ship: None,
             tunnel: None,
             base_ambient: [10, 20, 30],
         }
@@ -220,6 +218,7 @@ mod tests {
             lighting: LightingOptions {
                 lighting: true,
                 ambient: 5,
+                effects: false,
             },
             now: 0.0,
             draw_range: 20_000.0,

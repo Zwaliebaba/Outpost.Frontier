@@ -17,6 +17,7 @@
 #            numbers may differ)
 #   verdict  judged: the scene fails the test outside the metric; a divergence row ID: the
 #            scene is compared and reported, not judged, while that temporary row is open;
+#            new: compared and reported until its first run is read;
 #            pending: the scene has no shot yet (port, cpp and label are -)
 #
 # Every scene was reported at first (run 47171408104's numbers, 2026-12-03): each row names its
@@ -137,6 +138,7 @@ raised-desk-later port-nb2 nb2 commodity-room-later D1731
 # 51369150819); the tiles that differ most hold nothing but that text.
 rock-hit      port-ast1  ast1  rock-hit           D1731
 rock-hit-later port-ast1 ast1  rock-hit-later     D1731
+turret-in-field port-ast1 ast1 turret-in-field    new
 # An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
 # run 51245552841 (0.334 %). The later two stay reported: three ships fight about the player, and from
 # frame 201 on their shots part in an accepted order of two draws (D852), so the player is turned
@@ -196,3 +198,70 @@ inventory-1   port-k1    k1    cargo-inventory      D1731
 inventory-2   port-k1    k1    cargo-commodities    D1731
 inventory-3   port-k1    k1    cargo-selected       D1731
 trade-routes  port-k1    k1    commodity-by-base    D1731
+# The dealers and the own inventory beside a ship with mounted guns (PT294): the ship view and its
+# mounts are in no tree, so the pictures are what shows them. Reported like the inventory above, as
+# the letters differ too (D1731), until their first run is read.
+ds-own-weapons              port-ds1 ds1 own-weapons              D1731
+ds-own-equipment            port-ds1 ds1 own-equipment            D1731
+ds-own-selected             port-ds1 ds1 own-selected             D1731
+ds-equip-dealer             port-ds1 ds1 equip-dealer             D1731
+ds-equip-gun-off            port-ds1 ds1 equip-gun-off            D1731
+ds-equip-gun-sold           port-ds1 ds1 equip-gun-sold           D1731
+ds-equip-gun-chosen         port-ds1 ds1 equip-gun-chosen         D1731
+ds-equip-gun-bought         port-ds1 ds1 equip-gun-bought         D1731
+ds-equip-dealer-again       port-ds1 ds1 equip-dealer-again       D1731
+ds-commodity-dealer         port-ds1 ds1 commodity-dealer         D1731
+ds-commodity-chosen         port-ds1 ds1 commodity-chosen         D1731
+ds-commodity-bought         port-ds1 ds1 commodity-bought         D1731
+ds-commodity-dealer-again   port-ds1 ds1 commodity-dealer-again   D1731
+ds-commodity-own-chosen     port-ds1 ds1 commodity-own-chosen     D1731
+ds-commodity-sold           port-ds1 ds1 commodity-sold           D1731
+ds-commodity-15             port-ds1 ds1 commodity-15             D1731
+ds-hold-nearly-full         port-ds1 ds1 hold-nearly-full         D1731
+ds-hold-rest                port-ds1 ds1 hold-rest                D1731
+ds-hold-full                port-ds1 ds1 hold-full                D1731
+ds-hold-sold                port-ds1 ds1 hold-sold                D1731
+ds-ship-dealer              port-ds1 ds1 ship-dealer              D1731
+ds-ship-too-expensive       port-ds1 ds1 ship-too-expensive       D1731
+ds-ship-chosen              port-ds1 ds1 ship-chosen              D1731
+ds-ship-package             port-ds1 ds1 ship-package             D1731
+ds-package-own-chosen       port-ds1 ds1 package-own-chosen       D1731
+ds-package-transferred      port-ds1 ds1 package-transferred      D1731
+ds-package-back             port-ds1 ds1 package-back             D1731
+ds-own-after-back           port-ds1 ds1 own-after-back           D1731
+ds-ship-package-again       port-ds1 ds1 ship-package-again       D1731
+ds-ship-bought              port-ds1 ds1 ship-bought              D1731
+ds-ship-dealer-again        port-ds1 ds1 ship-dealer-again        D1731
+ds-own-new-ship             port-ds1 ds1 own-new-ship             D1731
+ds-equip-new-ship           port-ds1 ds1 equip-new-ship           D1731
+ds-load-chosen              port-ds1 ds1 load-chosen              D1731
+ds-own-loaded               port-ds1 ds1 own-loaded               D1731
+ds-equip-loaded             port-ds1 ds1 equip-loaded             D1731
+ds-options                  port-ds1 ds1 options                  D1731
+ds-options-toggled          port-ds1 ds1 options-toggled          D1731
+ds-options-cancelled        port-ds1 ds1 options-cancelled        D1731
+ds-options-controls         port-ds1 ds1 options-controls         D1731
+ds-options-controls-2       port-ds1 ds1 options-controls-2       D1731
+ds-options-video            port-ds1 ds1 options-video            D1731
+ds-options-audio            port-ds1 ds1 options-audio            D1731
+ds-options-again            port-ds1 ds1 options-again            D1731
+ds-jobs                     port-ds1 ds1 jobs                     D1731
+ds-jobs-second              port-ds1 ds1 jobs-second              D1731
+ds-jobs-last                port-ds1 ds1 jobs-last                D1731
+# A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
+# bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
+wide-menu           port-ws1  ws1  wide-menu            new
+wide-load-page      port-ws1  ws1  wide-load-page       new
+wide-space          port-ws1  ws1  wide-space           new
+wide-contacts       port-ws1  ws1  wide-contacts        new
+wide-panel-opening  port-ws1  ws1  wide-panel-opening   new
+wide-panel          port-ws1  ws1  wide-panel           new
+wide-panel-closing  port-ws1  ws1  wide-panel-closing   new
+wide-panel-closed   port-ws1  ws1  wide-panel-closed    new
+# The navigation map there (PT249): the names during and after a zoom, the change to the universe
+# view and the player's marker in it.
+wide-map            port-ws1  ws1  wide-map             new
+wide-map-zooming    port-ws1  ws1  wide-map-zooming     new
+wide-map-zoomed     port-ws1  ws1  wide-map-zoomed      new
+wide-map-switching  port-ws1  ws1  wide-map-switching   new
+wide-map-universe   port-ws1  ws1  wide-map-universe    new

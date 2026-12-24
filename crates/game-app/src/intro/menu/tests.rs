@@ -459,3 +459,29 @@ fn multiplayer_runs_the_notice_and_goes_to_the_server_page() {
     assert_eq!(prompt::find(&ui), None);
     assert!(ui.widget::<TypeSelect>(column).unwrap().animating);
 }
+
+/// The column's slide-out after a click on Load Game, 25 steps of 0.05 from
+/// 0.35 to -0.9: one that starts in the client's second frame, which the
+/// Direct3D 8 device leaves at 24 bits, ends just short of it and takes a
+/// frame more (the sky tour's run 51575902498: the page at frame 29).
+#[test]
+fn a_slide_out_begun_at_24_bits_takes_a_frame_more() {
+    let steps = |single: bool| {
+        let (mut ui, mut nav, mut host) = start();
+        nav.driver_update(&mut ui, &mut host, &mut |_, _| false);
+        let column = nav.column.expect("the column");
+        ui.send_broadcast(column, crate::intro::type_select::MSG_CLICK, 3, 0);
+        let mut steps = 0;
+        loop {
+            let c = ui.widget_mut::<TypeSelect>(column).expect("it");
+            c.single_precision = single && steps == 0;
+            if c.phase > 0 {
+                return steps;
+            }
+            assert!(c.animating && steps < 100);
+            ui.update_all(1.0 / 30.0);
+            steps += 1;
+        }
+    };
+    assert_eq!((steps(false), steps(true)), (25, 26));
+}

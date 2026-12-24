@@ -33,6 +33,9 @@ dump space
 select he01_to_he03
 wait 5
 command USER_MANEUVER_DOCK
+# The gate selected, 1036 m away: its distance at the reticle, to the gate's surface (PT290). The
+# number is only in the picture, the tree has the caption alone.
+dump gate-target
 waitframe 755
 srand 1
 waitframe 777
@@ -42,12 +45,14 @@ dump jump-tunnel
 wait 60
 dump jump-tunnel-later
 # The arrival's draws. The server puts the ship on a circle of 500 about the gate it arrives at, at
-# one random angle, and then makes the ships there. The frame after the switch draws the same count
-# before that angle whatever went on in the old system, so with the same number at its beginning
-# both clients arrive at the same place among the same ships. IT HIDES NOTHING BEFORE THE SWITCH:
-# up to here every record is compared with the numbers the run itself has drawn, and the clients'
-# different order (D852) shows there. A difference after it has a cause to look for: the numbers that
-# went apart before no longer make one.
+# one random angle, and then makes the ships there. With the same number at the beginning of the
+# frame after the switch both clients draw the same angle. The ships are the same only when the old
+# system's went the same way: the pilots of its ships that are left give their names back in this
+# frame, after the number is set, and each name given back is one the new ships can draw. In run
+# 51535063532 the C++ gave back 11 and the port 12, as one more ship had died in the C++, and 12 and
+# 19 ships came. IT HIDES NOTHING BEFORE THE SWITCH: up to here every record is compared with the
+# numbers the run itself has drawn, and the clients' different order (D852) shows there. Before a
+# difference after it is taken for a fault, compare the ships alive in the old system at frame 1012.
 # shipview: the player's place and attitude from the switch to the last picture, in the log.
 waitframe 1012
 srand 1

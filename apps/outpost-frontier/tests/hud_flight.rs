@@ -50,6 +50,9 @@ use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
 use outpost_frontier::local_server::{RealClock, start_local_server};
 
+#[path = "hud_flight/mission_play.rs"]
+mod mission_play;
+
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
@@ -1080,6 +1083,22 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
     .expect("the options");
     let run = run_client("asteroid_shot.txt", "rock", &made);
     let _ = fs::remove_dir_all(&dir);
+    let failed: Vec<_> = run
+        .session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"script\"") && !l.contains("\"ok\":true"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    // The script's end looks at the field through the turret view.
+    let turret = game_app::space_camera::SpaceCameraMode::Turret;
+    assert!(
+        matches!(
+            run.views.last(),
+            Some((_, (Some(mode), true))) if *mode == turret
+        ),
+        "{:?}",
+        run.views
+    );
     println!("{:?} {:?}", run.field_rocks, run.rock_effects);
     // The first space frame has the rocks of the cubes the server filled.
     let entered = run
@@ -1108,6 +1127,22 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
         (fired + 5..fired + 20).contains(hit),
         "300 m of flight: fired {fired}, hit {hit}"
     );
+    // PT286: the field's mines and its drifting rocks load their
+    // explosions as the client makes them, long before one explodes, in
+    // the C++ client's order (run 51535063532).
+    let loaded = |file: &str| {
+        run.effects
+            .iter()
+            .filter(|l| l.contains(r#""rec":"aleload""#))
+            .enumerate()
+            .find(|(_, l)| l.contains(file))
+            .and_then(|(at, l)| Some((at, frame_of(l)?)))
+            .unwrap_or_else(|| panic!("{file} is not loaded"))
+    };
+    let (mine, met) = loaded("gf_explosion_mine01.ale");
+    let (rock, drifting) = loaded("gf_blsmallasteroidexplode.ale");
+    assert!(met <= entered + 2, "{entered}: {met}");
+    assert_eq!((rock, drifting), (mine + 1, met));
     // PT102: each drifting rock about the ship trails its dust, on it in
     // every frame (the C++ client's 18 at f220, run 51124733715).
     println!("{:?}", run.rock_dust);
@@ -1158,9 +1193,9 @@ thread_local! {
     /// whether at the docking ring or without a dock.
     static LAND_SHIP_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     /// The gate that ship docks with instead, to jump (PT257).
-    static JUMP_GATE: std::cell::Cell<Option<&str>> = const { std::cell::Cell::new(None) };
+    static JUMP_GATE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The mission's name of that ship; empty for the one nearest to it.
-    static JUMPER: std::cell::Cell<&str> = const { std::cell::Cell::new("") };
+    static JUMPER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     /// The server frames that ship was in the server's world after that.
     static JUMPED_STAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The server frames after that landing until the player's ship lands
@@ -2306,8 +2341,9 @@ fn run_client_script(
     };
     // `OracleSeedRandom`, as `run` notes it.
     oracle.script.note_seed(RAND_SEED, 1000.0);
+    let size = oracle.script.display();
     let mut cx = ClientContext::new(
-        engine(),
+        size.map_or_else(engine, |(width, height)| engine_of(width, height)),
         ClientTiming::new(ManualClock::new(Some(1000))),
         Some(oracle),
         &mut start,
@@ -5246,6 +5282,75 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The wide comparison run's script (`wide_screen.txt`, 1600x900) through the
+/// whole client from a save in space: each line runs, the clicks find the
+/// contact list's button left of the 4:3 middle and the bar's right of it,
+/// the panel opens and closes by them, and the navigation map zooms in and
+/// changes to the universe.
+#[test]
+fn the_wide_comparison_script_runs_through_the_whole_client() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-wide-run-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -26300],
+        rotate: [0, 90, 0],
+    };
+    let made = mission_user(&dir, (7, 2), &start, &[]);
+    let run = run_client("wide_screen.txt", "ws1", &made);
+    let _ = fs::remove_dir_all(&dir);
+    let records = |rec: &str| {
+        let rec = format!("\"rec\":\"{rec}\"");
+        run.session.iter().filter(move |l| l.contains(&rec))
+    };
+    let failed: Vec<_> = records("script")
+        .filter(|l| !l.contains("\"ok\":true"))
+        // The interface's cursor is put there; the machine's has no window
+        // here.
+        .filter(|l| !l.contains("\"text\":\"cursor 700 330\""))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(!run.session.iter().any(|l| l.contains("\"timeout\"")));
+    // 200 pixels are free on each side of the 4:3 picture.
+    let cursor = |target: &str| -> i32 {
+        records("script")
+            .find(|l| l.contains(&format!("clickat {target}\"")))
+            .and_then(|l| l.split("cursor=").nth(1))
+            .and_then(|at| at.split(',').next())
+            .and_then(|x| x.parse().ok())
+            .expect(target)
+    };
+    let (contacts, button) = (cursor("AllFilterButton"), cursor("NNInventoryButtonRoot"));
+    assert!(contacts < 250 && button > 1400, "{contacts}, {button}");
+    let shows = |label: &str, name: &str| {
+        let label = format!("\"label\":\"{label}\"");
+        records("dump")
+            .find(|l| l.contains(&label))
+            .and_then(|l| l.split("\"dump\":").nth(1))
+            .and_then(|l| l.split([',', '}']).next())
+            .map(|n| {
+                let dump = format!("\"dump\":{n},");
+                let name = format!("\"name\":\"{name}\"");
+                run.tree
+                    .iter()
+                    .any(|l| l.contains(&dump) && l.contains(&name) && l.contains("\"vis\":true"))
+            })
+            .expect("the dump")
+    };
+    let panel = |label| shows(label, "Inventory_Close");
+    assert!(!panel("wide-contacts") && panel("wide-panel") && !panel("wide-panel-closed"));
+    // The map: the tool at the click zooms in, which leaves the grid's
+    // column E outside; then the universe with the houses' names (PT249).
+    assert!(shows("wide-map", "NavMapInZoom") && shows("wide-map", "NavMapGridLetterE"));
+    let zoomed = "wide-map-zoomed";
+    assert!(shows(zoomed, "NavMapGridLetterC") && !shows(zoomed, "NavMapGridLetterE"));
+    let houses = |label| shows(label, "NavMapHelionLabel");
+    assert!(!houses(zoomed) && houses("wide-map-universe"));
+}
+
 /// PT294 in the whole client: the inventory opened by its key and the one
 /// beside the equipment dealer list the ship's mounts. The mouse takes a
 /// gun off its mount in both and puts it back; the dealer buys it.
@@ -7846,4 +7951,92 @@ fn the_pause_key_does_nothing_in_the_main_menu() {
     let _ = fs::remove_dir_all(&user);
     assert!(!run.tree.is_empty(), "the menu");
     assert!(!run.tree.iter().any(|l| l.contains("NN_Pause")));
+}
+
+/// PT287: a save that starts in space loaded over a running game, from the
+/// pause menu: the new server's game data has the room detail option's value
+/// before any room has run, and a comm window's face its finest level.
+#[test]
+fn a_load_in_space_over_a_game_keeps_the_faces_detail() {
+    use game_app::client_state::EnvironmentKind;
+    use game_app::hud::comm::{CommCostume, make_portrait_body};
+    use game_sim::data::costume::nickname_id;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-faces-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut text = Vec::new();
+    for line in fs::read(&save)
+        .expect("the launch save")
+        .split_inclusive(|&b| b == b'\n')
+    {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        text.extend_from_slice(match key.trim_ascii() {
+            b"system" => b"system = he02\n",
+            b"base" => b"pos = 3575, 0, 37267\nrotate = 0, 0, 0\n",
+            _ => line,
+        });
+    }
+    fs::write(&save, text).expect("the save in space");
+    let servers = std::cell::Cell::new(0);
+    play_game(&made, &servers, &|game| {
+        let mut perf = game_app::perf_options::PerfOptions::default();
+        let options = fs::read(
+            outdir()
+                .join("../crates/game-app/tests/fixtures")
+                .join("owner_perf_options.ini"),
+        );
+        perf.load(options.ok(), None);
+        assert_eq!(perf.applied(b"rtc_performance"), Some(1.0));
+        game.cx.set_perf_options(perf);
+        let slider = |game: &mut Played<'_, '_>| {
+            let session = game.cx.core.session.as_deref().expect("the server");
+            session.world_ref().data_arc().rtc_slider.slider.get()
+        };
+        let levels = |game: &mut Played<'_, '_>| {
+            let session = game.cx.core.session.as_deref().expect("the server");
+            let data = session.world_ref().data_arc();
+            let costume = CommCostume {
+                parts: [
+                    nickname_id(b"sh_female2_head_gen"),
+                    nickname_id(b"pl_female2_journeyman_body"),
+                    nickname_id(b"benchmark_female_hand_left"),
+                    nickname_id(b"benchmark_female_hand_right"),
+                ],
+                accessories: Vec::new(),
+            };
+            let engine = &mut game.cx.interface;
+            let made = make_portrait_body(engine, &data, &costume).expect("the face");
+            let face = engine.deformable_mut(made.body).expect("the body");
+            face.parts
+                .iter()
+                .map(|p| p.meshes.len())
+                .collect::<Vec<_>>()
+        };
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| g.kind() == Some(EnvironmentKind::Space));
+        game.frames(60);
+        assert_eq!(slider(game), 1.0);
+        let first = levels(game);
+
+        let before = servers.get();
+        game.pause();
+        // Resume, load, options and quit in space.
+        game.click("PauseButtonBox1");
+        game.pick(0);
+        game.click("LoadSave_LoadGame");
+        game.until("another server", |_| servers.get() != before);
+        game.until("space again", |g| g.kind() == Some(EnvironmentKind::Space));
+        game.frames(60);
+        let (again, second) = (slider(game), levels(game));
+        println!("the slider {again}, the faces' levels {first:?} and {second:?}");
+        assert_eq!(second, first, "the same face after the load");
+        assert_eq!(again, 1.0);
+    });
+    let _ = fs::remove_dir_all(&dir);
 }

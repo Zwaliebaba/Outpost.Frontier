@@ -24,6 +24,8 @@
 # name     script                 cpp  until      trees  streams
 port-o1    mission_offer.txt      o1   space-end  briefing,launched,space-300,space-600,space-900,space-1200,space-1500,banner-21830,save-32005,space-1800,banner-21830+123,banner-21830+126,banner-21830+129,banner-21830+132,banner-21830+135,banner-21830+138,comm-0262,banner-21830+141,banner-21830+144,banner-21830+147,banner-21830+150,space-2100,popup-21894,popup-21894-close+3,popup-21894-close+6,popup-21894-close+9,space-2400,space-2700,space-3000,space-3300,space-3600,space-3900,space-4200,space-4500,space-4800,space-5100,space-5400,space-5700,space-6000,space-end  iclient,audio,fade,hudgate
 port-sn1   scan_notice.txt        sn1  scan-1392  space,scan-552,scan-792,scan-1092,scan-1392  iclient,audio,fade
+# PT238 (stream D, 2026-12-24): port-sn2 to the script's end, for its countermeasures.
+port-sn2   scan_notice.txt        sn2  scan-1392  space,scan-552,scan-792,scan-1092,scan-1392  iclient,audio,fade
 #
 # PT9 (stream A, 2026-12-08): port-ng1 to the end of new_game_opening.txt: NEW GAME's opening scene,
 # a dump every 120 frames from the space entry (client 2) to 3000 frames after it, the first
@@ -65,8 +67,9 @@ port-wp1   waypoint_marker.txt    wp1   waypoint-near  space,map-tools,waypoint-
 # PT226 (stream C, 2026-12-24): port-nb2 to the end of navbar_rooms.txt, at he01_08's trader.
 port-nb2   navbar_rooms.txt       nb2   commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
 # PT97 (stream C, 2026-12-22): port-ast1 to the end of asteroid_shot.txt: the shot, the rock's
-# splash (each dump's fxobj and pfxdraw), and what the client sends.
-port-ast1  asteroid_shot.txt      ast1  rock-hit-later  space,rock-hit,rock-hit-later  iclient,fade
+# splash (each dump's fxobj and pfxdraw), and what the client sends; then the field in the turret
+# view (stream D, 2026-12-24).
+port-ast1  asteroid_shot.txt      ast1  turret-in-field  space,rock-hit,rock-hit-later,turret-in-field  iclient,fade
 # D1724 (stream C, 2026-12-22): port-neb4 to the end of environment_visit.txt, in fc06's Reppu field, where
 # three ships fight about the player (PT117); the order of two draws in frame 201 differs (D852).
 port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
@@ -77,7 +80,7 @@ port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
 # shots are reported and not judged until their first run is read.
 port-dr1   mine_rock.txt          dr1   beam-in  space,mined,beam-1,beam-2,beam-in  iclient,fade
 # D1425 (stream B, 2026-12-22): port-jg1 to the end of jump_gate.txt, the jump from he01 to he03.
-port-jg1   jump_gate.txt          jg1   jump-arrival  space,jump-gate,jump-tunnel,jump-tunnel-later,jump-tunnel-in,jump-arrival  iclient,fade
+port-jg1   jump_gate.txt          jg1   jump-arrival  space,gate-target,jump-gate,jump-tunnel,jump-tunnel-later,jump-tunnel-in,jump-arrival  iclient,fade
 # PT219 (stream B, 2026-12-24): port-dk1 to the end of planet_docking.txt, in Manhattan's base.
 port-dk1   planet_docking.txt     dk1   landed      space,landed  iclient,fade
 # The story's save points (stream D, 2026-12-23), each to its script's end, with the mission's
@@ -86,3 +89,13 @@ port-sp3   point_landing.txt      sp3   landed      space,landed  iclient,fade,m
 port-sp5   point_gate.txt         sp5   arrival     space,arrival  iclient,fade,mission
 port-sp7   point_battle.txt       sp7   battle-end  space,battle-end  iclient,fade,mission
 port-sp13  point_hole.txt         sp13  arrival     space,arrival  iclient,fade,mission
+# port-ds1 opens the dealers and the own inventory in the states a player meets them in
+# (dealer_states.txt, PT294) from ds1's user-start (BaseFreeSave with 5000 credits and rank 5):
+# beside mounted guns, before and after a gun is taken off, sold and bought, goods bought and sold
+# up to a full hold, a ship too expensive, a ship's package backed out of and bought, the save
+# loaded again, then every page of the options and the job board. Every dump's tree is compared,
+# with the client's calls to the server.
+port-ds1   dealer_states.txt      ds1  jobs-last  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,commodity-15,hold-nearly-full,hold-rest,hold-full,hold-sold,ship-dealer,ship-too-expensive,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded,options,options-toggled,options-cancelled,options-controls,options-controls-2,options-video,options-audio,options-again,options-closed,jobs,jobs-second,jobs-last  iclient,fade
+#
+# PT221 (stream D, 2026-12-24): port-ws1 to the end of wide_screen.txt, a 1600x900 surface.
+port-ws1   wide_screen.txt        ws1   wide-map-universe  wide-load-page,wide-space,wide-contacts,wide-panel-opening,wide-panel,wide-panel-closing,wide-panel-closed,wide-map,wide-map-zooming,wide-map-zoomed,wide-map-switching,wide-map-universe  iclient,fade

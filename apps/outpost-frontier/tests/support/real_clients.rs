@@ -108,6 +108,10 @@ impl Server {
         }
     }
 
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
     pub fn wait_for(&mut self, prefix: &str) -> String {
         let end = Instant::now() + SERVER_WAIT;
         loop {
@@ -192,6 +196,14 @@ clickat RoomControl2
 waitscreen client 2 1800
 ";
 
+/// From the room a landing ends in to the one the login ends in, where
+/// [`LAUNCH`] begins.
+pub const FROM_THE_DOCK: &str = "clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
+";
+
 /// The dock of the first base, whose ring takes the player in.
 pub const DOCK: &str = "select Dock_Ring_he01_01
 wait 5
@@ -210,6 +222,29 @@ wait 300
 dump left
 quit
 ";
+
+/// Both ships stop after the launch, near the ring.
+pub const STOP: &str = "players launch 400
+wait 210
+command USER_DEC_THROTTLE down
+wait 60
+command USER_DEC_THROTTLE up
+wait 100
+meet space 1800
+";
+
+/// The group window, and its button `button` pressed.
+pub fn group_window(label: &str, button: &str) -> String {
+    format!(
+        "command USER_GROUP_WINDOW
+waitfor {button} 150
+wait 20
+dump {label}
+clickat {button}
+wait 60
+"
+    )
+}
 
 pub struct Client {
     pub name: &'static str,
@@ -260,6 +295,16 @@ impl Client {
             program: Program(child),
             out: dir,
         }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
+    /// A file of the client's user folder, empty when it is not there.
+    pub fn user_file(&self, name: &str) -> String {
+        let bytes = std::fs::read(self.out.join("user").join(name)).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// The client's end, within a quarter of an hour.
@@ -454,5 +499,38 @@ pub fn end_both(clients: [&mut Client; 2], wait: Duration) -> [bool; 2] {
             end = end.min(Instant::now() + Duration::from_secs(30));
         }
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The shown texts of each dump of a client: its label, then each control
+/// with one, its name and the text. (Lists and running texts are not in the
+/// dump; they are in the picture.)
+pub fn dumped_texts(client: &Client) -> Vec<(String, Vec<(String, String)>)> {
+    let mut dumps: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for line in client.records("tree.jsonl") {
+        if field(&line, "rec") == Some("dump") {
+            let label = field(&line, "label").unwrap_or_default();
+            dumps.push((label.to_owned(), Vec::new()));
+        } else if let Some((_, texts)) = dumps.last_mut()
+            && field(&line, "vis") == Some("true")
+            && let Some(text) = field(&line, "text")
+            && !text.is_empty()
+            && text != "null"
+        {
+            let name = field(&line, "name").unwrap_or_default();
+            texts.push((name.to_owned(), text.to_owned()));
+        }
+    }
+    dumps
+}
+
+/// The texts on the screen at each dump, which show the way of the session.
+pub fn texts(client: &Client) {
+    for (label, texts) in dumped_texts(client) {
+        println!("  {} at {label}:", client.name);
+        if !texts.is_empty() {
+            let texts: Vec<String> = texts.iter().map(|(n, t)| format!("{n}={t}")).collect();
+            println!("      {}", texts.join(" | "));
+        }
     }
 }

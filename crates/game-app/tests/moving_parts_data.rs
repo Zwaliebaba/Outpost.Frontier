@@ -158,6 +158,7 @@ impl Shown {
             lighting: LightingOptions {
                 lighting: false,
                 ambient: 0,
+                effects: false,
             },
             now: 0.0,
             draw_range: 20_000.0,

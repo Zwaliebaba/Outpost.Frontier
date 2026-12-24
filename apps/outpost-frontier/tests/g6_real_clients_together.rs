@@ -13,8 +13,8 @@ use std::time::Duration;
 mod real_clients;
 use neuron_core::id::create_id;
 use real_clients::{
-    Client, LAUNCH, LEAVE, Server, chat, end_both, field, floats, install_dir, opening, own_ship,
-    report, save_of, states, typed, wall,
+    Client, LAUNCH, LEAVE, STOP, Server, chat, end_both, field, floats, group_window, install_dir,
+    opening, own_ship, report, save_of, states, texts, typed, wall,
 };
 
 /// How long a client may take: the way to the other system is long.
@@ -31,16 +31,6 @@ const TRADE_ACCEPT: &str = "AcceptTradeFrame-000025";
 /// the one after it and the gate at its end.
 const LANES: [&str; 2] = ["he01_Trade_Lane_Ring_146", "he01_Trade_Lane_Ring_16"];
 const GATE: &str = "he01_to_he03";
-
-/// Both ships stop after the launch, near the ring.
-const STOP: &str = "players launch 400
-wait 210
-command USER_DEC_THROTTLE down
-wait 60
-command USER_DEC_THROTTLE up
-wait 100
-meet space 1800
-";
 
 /// An offer in the open trade: the row's whole quantity.
 fn offer(row: &str) -> String {
@@ -95,19 +85,6 @@ players there 60
 wait 70
 contactview there
 dump there
-"
-    )
-}
-
-/// The group window, and its button `button` pressed.
-fn group_window(label: &str, button: &str) -> String {
-    format!(
-        "command USER_GROUP_WINDOW
-waitfor {button} 150
-wait 20
-dump {label}
-clickat {button}
-wait 60
 "
     )
 }
@@ -236,36 +213,6 @@ dump spaceagain
         trade = offer(MY_FIRST_ITEM),
     );
     [opening("Ann") + &ann, opening("Bob") + &bob]
-}
-
-/// The texts on the screen at each dump, which show the way of the session.
-fn texts(client: &Client) {
-    let mut on = false;
-    let mut shown: Vec<String> = Vec::new();
-    let print = |label: Option<&str>, shown: &mut Vec<String>| {
-        if !shown.is_empty() {
-            println!("      {}", shown.join(" | "));
-        }
-        shown.clear();
-        if let Some(label) = label {
-            println!("  {} at {label}:", client.name);
-        }
-    };
-    for line in client.records("tree.jsonl") {
-        if field(&line, "rec") == Some("dump") {
-            print(field(&line, "label"), &mut shown);
-            on = true;
-        } else if on
-            && field(&line, "vis") == Some("true")
-            && let Some(text) = field(&line, "text")
-            && !text.is_empty()
-            && text != "null"
-        {
-            let name = field(&line, "name").unwrap_or_default();
-            shown.push(format!("{name}={text}"));
-        }
-    }
-    print(None, &mut shown);
 }
 
 /// The places of the trade window's shown controls in the tree dump

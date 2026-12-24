@@ -236,3 +236,53 @@ fn the_talking_heads_leave_nothing_behind_when_the_hud_goes() {
         );
     }
 }
+
+/// PT287: a portrait's parts keep their finest level at the lowest
+/// `rtc_performance` too (`FEngineCharacterBodyDesc::SetPart`), where a
+/// room's character starts at the second (`low_character_lod`).
+#[test]
+fn a_portrait_has_its_finest_level_at_every_setting() {
+    use game_app::base::character_object::CharacterLod;
+    let Some((data, mut engine)) = setup() else {
+        return;
+    };
+    let id = nickname_id;
+    let costume = CommCostume {
+        parts: [
+            id(b"sh_female2_head_gen"),
+            id(b"pl_female2_journeyman_body"),
+            id(b"benchmark_female_hand_left"),
+            id(b"benchmark_female_hand_right"),
+        ],
+        accessories: Vec::new(),
+    };
+    let ids = costume.parts;
+    let mut levels = |slider: f32| {
+        data.rtc_slider.slider.set(slider);
+        let portrait = make_portrait_body(&mut engine, &data, &costume).expect("the portrait");
+        let parts = [
+            data.costumes.find_bodypart(0, ids[1]),
+            data.costumes.find_bodypart(1, ids[0]),
+            data.costumes.find_bodypart(2, ids[2]),
+            data.costumes.find_bodypart(3, ids[3]),
+        ];
+        let mut reports = game_sim::data::Reports(Vec::new());
+        let room = CharacterLod::build(&parts, &data, Some(&mut engine), &mut reports)
+            .body
+            .expect("the room's body");
+        [portrait.body, room].map(|body| {
+            let instance = engine.deformable_mut(body).expect("the body");
+            instance
+                .parts
+                .iter()
+                .map(|p| p.meshes.len())
+                .collect::<Vec<_>>()
+        })
+    };
+    let [portrait, room] = levels(1.0);
+    println!("the levels at the full setting: {portrait:?}");
+    assert_eq!(portrait, room);
+    let [low, low_room] = levels(0.0);
+    assert_eq!(low, portrait);
+    assert!(low_room.iter().zip(&room).all(|(low, full)| low < full));
+}

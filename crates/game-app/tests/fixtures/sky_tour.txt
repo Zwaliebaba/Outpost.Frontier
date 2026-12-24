@@ -1,0 +1,68 @@
+# The sky tour: one place in every system of outdir/data/UNIVERSE/universe.ini, seen by both clients
+# (.github/workflows/client-oracle.yml, job sky-tour, by hand with the input `sky`). A line is one run:
+#   <run> <system> <pos> <rotate> <script> <verdict> <what lies ahead>[: <what may disturb the shot>]
+# The job writes the system, the position and the turn into the newest save of run sun1's user folder
+# (the owner's options, so the suns have their effects) and runs the script (sky_tour/) in the C++
+# client and in the port. tests/sky_tour.rs compares the pictures without the HUD's windows, which the
+# other space runs judge: its small text alone (D1731) can pass the metric's half a percent. A verdict
+# is `judged`, or `reported` until a run is read, or for good because of what follows the colon.
+# The places were computed from the systems' files: the largest sun 7 to 13 degrees above or below the
+# middle of the picture, or without a sun the largest planet, or a station; outside the zones of the
+# encounters, the asteroid fields, the nebulae and those that damage a ship where there is such a
+# place. Each was entered in the port on 2026-12-24, and the player's hull was whole after 245 frames.
+he01          he01               53180,-8640,9377       0,80,0   sky.txt       reported Sun_he01
+he02          he02               12503,-8640,70906      0,10,0   sky.txt       reported he02_Sun
+he03          he03               37671,-6240,10094      0,75,0   sky.txt       reported he03_Sun
+he04          he04               27713,-5120,-16000     0,120,0  sky.txt       reported he04_Sun
+he05          he05               0,-1920,16000          0,0,0    sky.txt       reported he05_Sun: inside a nebula
+ve01          ve01               62354,-11520,-36000    0,120,0  sky.txt       reported ve01_Sun
+ve02          ve02               -29886,-3600,2615      0,275,0  sky.txt       reported ve02_Sun
+ve03          ve03               -30429,-16560,65254    0,335,0  sky.txt       reported ve03_Sun
+ve04          ve04               69547,-11520,18635     0,75,0   sky.txt       reported ve04_Sun
+ve05          ve05               2615,-4800,29886       0,5,0    sky.txt       reported ve05_Sun
+ve06          ve06               0,-2880,24000          0,0,0    sky.txt       reported ve06_Sun1
+or01          or01               -21131,-6000,-45315    0,205,0  sky.txt       reported or01_Sun
+or02          or02               69547,-8640,18635      0,75,0   sky.txt       reported or02_Sun
+or03          or03               19166,2120,42945       0,0,0    sky.txt       reported or03_Sun1
+or04          or04               -12941,-6000,48296     0,345,0  sky.txt       reported or04_Sun
+or05          or05               -34773,-5760,9317      0,285,0  sky.txt       reported or05_Sun
+or06          or06               9930,-1260,-3131       0,110,0  sky.txt       reported or06_01: inside a nebula
+or07          or07               0,-1920,16000          0,0,0    sky.txt       reported or07_Sun
+dm01          dm01               65000,-7800,0          0,90,0   sky.txt       reported dm01_Sun
+dm02          dm02               -23182,-2880,-6212     0,255,0  sky.txt       reported dm02_Sun
+dm03          dm03               -9377,-6480,-53180     0,190,0  sky.txt       reported dm03_Sun
+dm04          dm04               0,-2880,24000          0,0,0    sky.txt       reported dm04_Sun
+dm05          dm05               5209,-3600,29544       0,10,0   sky.txt       reported dm05_Sun
+fc01          fc01               38408,-4680,6772       0,80,0   sky.txt       reported fc01_Sun
+fc02          fc02               38408,-4680,6772       0,80,0   sky.txt       reported fc02_Sun
+fc03          fc03               6366,-1200,9462        0,0,0    sky_early.txt reported fc03_01: ships near
+fc04          fc04               -2510,-5760,-28690     0,185,0  sky.txt       reported fc04_Sun
+fc05          fc05               -38276,-720,22957      0,290,0  sky_early.txt reported fc05_wplatform_planet_frag_1: ships near
+fc06          fc06               -41058,-4320,39521     0,310,0  sky.txt       reported fc06_02
+fr01          fr01               5209,-3600,-29544      0,170,0  sky.txt       reported fr01_Sun
+fr02          fr02               17716,-3600,11935      0,20,0   sky.txt       reported fr02_02_Base
+fr03          fr03               -16796,-2160,-12229    0,220,0  sky.txt       reported fr03_01: inside a nebula
+fr04          fr04               -1,-5760,48000         0,0,0    sky.txt       reported fr04_Sun
+fr05          fr05               25456,-4320,-25456     0,135,0  sky.txt       reported fr05_Sun1: inside a nebula
+fr06          fr06               174,-1920,16636        0,0,0    sky.txt       reported fr06_Sun
+fr07          fr07               33359,-1920,3651       0,50,0   sky.txt       reported fr07_sun2
+fr08          fr08               12313,-4320,-33829     0,160,0  sky.txt       reported fr08_Sun: damage 0.03
+fr09          fr09               0,-7680,48000          0,0,0    sky.txt       reported fr09_Sun
+fr10          fr10               25456,-4320,25456      0,45,0   sky.txt       reported fr10_Sun
+oe01          oe01               1723,27120,22622       0,0,0    sky.txt       reported oe01_Sun2
+oe02          oe02               -10599,-1280,12760     0,0,0    sky_early.txt reported oe02_planet_Elysium: ships near, damage 5, inside a nebula
+oe03          oe03               7259,-1408,-4785       0,125,0  sky_early.txt reported oe03_neutron_star: ships near, damage 50
+oe04          oe04               3138,-4320,-35863      0,175,0  sky.txt       reported oe04_Sun
+pe01          pe01               0,-5760,48000          0,0,0    sky.txt       reported pe01_Sun
+pe02          pe02               0,-12800,64000         0,0,0    sky.txt       reported pe02_Sun
+ep01          ep01               70523,24240,-14152     0,0,0    sky.txt       reported ep01_sun
+ep02          ep02               -151,-557,3394         0,0,0    sky.txt       reported ep02_lair_platform03: inside a nebula
+ep03          ep03               -47935,14560,-10771    0,255,0  sky.txt       reported ep03_Sun
+ep03b         ep03b              0,-10800,90000         0,0,0    sky.txt       reported ep03b_Sun
+ep02c         ep02c              2949,-432,946          0,55,0   sky_early.txt reported ep02c_lair_core: damage 300, inside a nebula
+oe05          oe05               0,-960,8000            0,0,0    sky_early.txt reported oe05_Sun: damage 100
+oe06          oe06               145000,-5760,-82000    0,0,0    sky.txt       reported oe06_sun_1000_1
+relayseven    RELAYSEVEN_system  174,-1920,16636        0,0,0    sky.txt       reported FP7_Sun
+he04-debris   he04               18635,-8640,69547      0,15,0   sun_fade.txt  reported he04_Sun behind Zone_he04_south_dallas_debris_field (PT216)
+or03-dust     or03               78145,-6520,60243      0,55,0   sun_fade.txt  reported or03_Sun1 behind Zone_or03_hayate_dust_field (PT216)
+fc02-rocks    fc02               38408,-4680,6772       0,80,0   sun_fade.txt  reported fc02_Sun behind Zone_fc02_wrangell_field (PT216)

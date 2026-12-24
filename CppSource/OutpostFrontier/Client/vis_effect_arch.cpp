@@ -8,6 +8,7 @@
 #include "common_ini.h"
 #include "neuroncomponents.h"
 #include "NeuronRuntime.h"
+#include "oracle_mode.h" // Oracle instrumentation (PT286)
 #include "effect_type_info.h"
 #include "menu_sound_arch.h"
 #include "readfile.h"
@@ -1071,6 +1072,8 @@ int AleLibLoad(char const* AleName)
         // (LoadAle); neither result is read.
         NeuronRuntime::ParticleFx->LoadNodeLibrary(Filesys);
         NeuronRuntime::FxEffectLibrary->LoadAle(Filesys);
+
+        OracleOnAleLoad(AleName); // Oracle instrumentation (PT286)
 
         // a fresh handle, registered with one use.
         Handle = G_AleLibNextHandle;

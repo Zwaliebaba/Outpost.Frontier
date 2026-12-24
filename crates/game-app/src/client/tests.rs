@@ -616,6 +616,24 @@ fn the_scripts_end_quits_through_state_one() {
     });
 }
 
+/// PT298: the number of the weapon group in use outlives the connection,
+/// as `G_WeaponGroups` does, so it is the same after a load.
+#[test]
+fn the_weapon_group_in_use_is_kept_over_a_load() {
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    run_with(plain_ui(), "quit\n", &calls, &mut start, |_, cx| {
+        assert!(cx.core.connect_to_server());
+        let groups = &mut cx.core.link.as_mut().unwrap().receiver.player.weapon_groups;
+        assert_eq!(groups.current, 0);
+        groups.current = 3;
+        assert!(cx.core.connect_to_server());
+        let groups = &cx.core.link.as_ref().unwrap().receiver.player.weapon_groups;
+        assert_eq!(groups.current, 3);
+        assert!(groups.groups.is_empty(), "the server fills them anew");
+    });
+}
+
 #[test]
 fn a_launched_controller_has_the_player_camera_and_the_system() {
     let launched = |preference, flags| {
