@@ -4866,3 +4866,136 @@ fn an_account_is_in_use_until_its_player_leaves() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// Ann shoots a ring half way down a trade lane while Bob rides towards
+/// it: its shield fails and Bob leaves the lane before it, his client where
+/// the server has him. Left alone the ring works again, and takes Bob to
+/// the lane's end.
+#[test]
+fn a_shot_ring_ends_a_ride_through_a_lane() {
+    /// `BEHAVIOR_DOCK`.
+    const DOCKING: Option<i32> = Some(7);
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-ring-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    // No pirates who shoot another ring.
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 300);
+            // The lane beside the base from this end.
+            let entrance = create_id(b"he01_Trade_Lane_Ring_146");
+            let mut rings: Vec<(u32, Vector)> = Vec::new();
+            {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let mut at = entrance;
+                while let Some(o) = world.find(at).and_then(|h| world.get(h)) {
+                    rings.push((at, o.engine.position));
+                    let KindData::Solar(ring) = &o.data else {
+                        panic!("a ring");
+                    };
+                    at = ring.prev_ring;
+                }
+            }
+            assert_eq!(rings.len(), 6);
+            let ((ring, there), (end, _)) = (rings[3], rings[5]);
+            let start = rings[0].1;
+            // The ring works, on the server and for both clients.
+            let works = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let look = |w: &World| w.ring_health(w.find(ring).unwrap()) >= 1.0;
+                let remote = ann.remote.borrow();
+                let served = look(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+                let sessions = [&ann.cx.core.session, &bob.cx.core.session];
+                let own = sessions.map(|s| look(s.as_ref().unwrap().world_ref()));
+                (own == [served; 2]).then_some(served)
+            };
+            put(
+                ann,
+                Vector::new(there.x, there.y + 400.0, there.z),
+                Vector::ZERO,
+            );
+            put(
+                bob,
+                Vector::new(start.x - 500.0, start.y, start.z),
+                Vector::ZERO,
+            );
+            wait(ann, bob, 60);
+            assert_eq!(works(ann, bob), Some(true));
+            dock(bob, entrance);
+            wait(ann, bob, 30);
+            // Ann goes on until Bob is out.
+            let mut frames = 0;
+            while bob.behavior() == DOCKING {
+                let hit = {
+                    let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                    MunCollision {
+                        field_00: create_id(b"li_gun01_mark01_ammo"),
+                        field_04: ann.ship(),
+                        object_id: ring,
+                        field_0c: shield_of(world, ring).0.into(),
+                        hit_position: [there.x, there.y, there.z],
+                    }
+                };
+                let link = ann.cx.core.link.as_mut().unwrap();
+                for _ in 0..3 {
+                    let hit = ClientMessage::MunCollision(hit.clone());
+                    link.send(ToServer::Client(hit));
+                }
+                wait(ann, bob, 4);
+                frames += 4;
+                assert!(frames < 2000, "Bob rides on");
+            }
+            wait(ann, bob, 30);
+            assert_eq!(works(ann, bob), Some(false));
+            let away = bob.distance(ring).unwrap();
+            assert!((1000.0..4500.0).contains(&away), "{away}");
+            assert!(lag(bob) < 20.0, "{}", lag(bob));
+
+            both(ann, bob, "ring's recovery", 3000, |a, b| {
+                works(a, b) == Some(true)
+            });
+            let direction = Vector::new(there.x - start.x, 0.0, there.z - start.z);
+            let length = (direction.x * direction.x + direction.z * direction.z).sqrt();
+            let back = 500.0 / length;
+            let before = Vector::new(
+                there.x - direction.x * back,
+                there.y,
+                there.z - direction.z * back,
+            );
+            put(bob, before, Vector::ZERO);
+            wait(ann, bob, 60);
+            dock(bob, ring);
+            both(ann, bob, "lane's end", 1500, |_, bob| {
+                bob.distance(end).is_some_and(|d| d < 1500.0)
+            });
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
