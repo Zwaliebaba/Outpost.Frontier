@@ -263,16 +263,7 @@ fn hold_over_capacity(cx: &Cx<'_>, slot: &PlayerData) -> bool {
     let Some(hull) = data.archetypes.ships.get(&slot.ship_archetype) else {
         return false;
     };
-    let strings = cx.world.strings();
-    let occupied: f64 = slot
-        .equipment
-        .iter()
-        .map(|e| {
-            let volume = data.archetypes.equipment.get(&e.arch_id).map(|a| a.volume);
-            e.cargo_space_occupied(strings, volume)
-        })
-        .sum();
-    occupied > f64::from(hull.hold_size)
+    crate::api::player::cargo_space_occupied(cx, &slot.equipment) > hull.hold_size
 }
 
 /// `PlayerData_CheckForCheats`: never in single player; always once a
