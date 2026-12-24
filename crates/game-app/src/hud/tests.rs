@@ -520,6 +520,76 @@ fn the_comms_speakers_reach_the_contact_list() {
     assert_eq!(watched, Some([0, 11]));
 }
 
+/// PT323: the information window's line of a best path's waypoint, the
+/// player's target, is its record's marker (`nn_help.cpp:750`).
+#[test]
+fn a_targeted_route_waypoint_hands_the_window_its_marker() {
+    use crate::best_path::{BestPath, BestPathWaypoint, BestPaths, NavView, PlayerWaypoints};
+    use crate::neuronet::help::WaypointLine;
+    use game_sim::protocol::fmtstr::FmtStr;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../outdir/data/INTERFACE/hud.ini"
+    );
+    let text = std::fs::read_to_string(path).expect("the master copy's hud.ini");
+    let (mut ui, hud, _) = load(&text);
+    let mut world = crate::player_behavior::formation_tests::world();
+    let me = crate::player_behavior::formation_tests::ship(&mut world, 1);
+    let place = crate::player_behavior::formation_tests::ship(&mut world, 13);
+    world.get_mut(place).unwrap().simple.type_bits |= 0x200;
+    world
+        .get_mut(me)
+        .and_then(|o| o.as_ship_mut())
+        .unwrap()
+        .target = Some(place);
+    let live = ui
+        .registered()
+        .find(|&id| ui.widget::<waypoint::HudWaypoint>(id).is_some())
+        .expect("the waypoint element");
+    let w = ui.widget_mut::<waypoint::HudWaypoint>(live).unwrap();
+    (w.active, w.object, w.user, w.index) = (true, Some(13), false, 0);
+
+    let marker = FmtStr::new(waypoint::NAME_IDS);
+    let mut best_paths = BestPaths::default();
+    let mut path = BestPath::default();
+    path.waypoints.push(BestPathWaypoint { marker, state: 0 });
+    best_paths.paths.insert(1, path);
+    update_flight(
+        &mut ui,
+        &hud,
+        PlayerView {
+            nav: Some(NavView {
+                waypoints: &PlayerWaypoints::default(),
+                best_paths: &best_paths,
+                resolver: &mut crate::best_path::BaseResolver::default(),
+            }),
+            world: Some(&mut world),
+            ship: Some(me),
+            ..PlayerView::default()
+        },
+    );
+    let panel = hud
+        .items
+        .iter()
+        .find(|i| i.name() == target::SECTION)
+        .and_then(|i| i.window())
+        .and_then(|id| ui.widget::<target::HudTarget>(id))
+        .expect("the target panel");
+    let line = panel
+        .player_target
+        .as_ref()
+        .and_then(Option::as_ref)
+        .expect("the target's view")
+        .info
+        .waypoint
+        .clone();
+    assert!(
+        matches!(line, Some(WaypointLine::Route(Some(_)))),
+        "{line:?}"
+    );
+}
+
 /// PT38: a contact-list row clicked and the formation command in the same
 /// frame (o1c at f822) form on that row's ship. The reference's click
 /// sends `SendSelectTarget` at once, so the formation that follows reads

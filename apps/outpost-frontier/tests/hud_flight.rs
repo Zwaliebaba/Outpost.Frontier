@@ -1107,6 +1107,15 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
         .find(|l| l.ends_with(r#""rec":"screen","kind":"client","id":2}"#))
         .and_then(|l| frame_of(l))
         .expect("space");
+    // The HUD has the ship from the entry on, so the first interface
+    // update lays the maneuver bar out (four buttons), and its frame's
+    // moving gloss starts there.
+    assert_eq!(
+        run.maneuver_bar.first(),
+        Some(&(entered + 1, (true, 4))),
+        "{:?}",
+        run.maneuver_bar
+    );
     let rocks: Vec<_> = run.field_rocks.iter().filter(|(_, n)| *n > 0).collect();
     assert!(
         rocks.first().is_some_and(|(f, _)| *f <= entered + 2),
@@ -2259,6 +2268,9 @@ struct ClientRun {
     /// The dynamic asteroids with their own effect, and how many of those
     /// effects are on their rock, each with the frame it begins (PT102).
     rock_dust: Vec<(u32, (usize, usize))>,
+    /// The maneuver bar of the space HUD: shown or not, and the buttons
+    /// its frame was laid out for, each with the frame it begins.
+    maneuver_bar: Vec<(u32, (bool, i32))>,
 }
 
 /// [`ClientRun::views`]' state.
@@ -2419,6 +2431,7 @@ fn run_client_script(
     let mut field_rocks: Vec<(u32, usize)> = Vec::new();
     let mut rock_effects: Vec<(u32, usize)> = Vec::new();
     let mut rock_dust: Vec<(u32, (usize, usize))> = Vec::new();
+    let mut maneuver_bar: Vec<(u32, (bool, i32))> = Vec::new();
     let mut story_log = Vec::new();
     let mut story_generation = cx.core.story_star.history_generation;
     while !cx.core.quit_posted && cx.core.frame < max_frames {
@@ -2437,6 +2450,15 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
+        if let Some(bar) = cx.interface.ui().and_then(|ui| {
+            let id = ui.find_by_name(b"HUD_Maneuvers")?;
+            let bar = ui.widget::<game_app::hud::maneuvers::HudManeuvers>(id)?;
+            let shown = ui.node(id)?.flags & neuron_client::ui::tree::VISIBLE != 0;
+            Some((shown, bar.frame_button_count))
+        }) && maneuver_bar.last().map(|(_, b)| *b) != Some(bar)
+        {
+            maneuver_bar.push((cx.core.frame, bar));
+        }
         if let Some(app) = states.space_app() {
             let ship = cx.core.link.as_ref().is_some_and(|l| {
                 l.receiver
@@ -2602,6 +2624,7 @@ fn run_client_script(
         field_rocks,
         rock_effects,
         rock_dust,
+        maneuver_bar,
     }
 }
 
