@@ -3988,3 +3988,156 @@ fn a_player_bribes_and_listens_in_a_bar() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// The drifting rocks of a debris field, mined on a server: Ann shoots them
+/// with her guns, the ore of some floats out for both, and she takes it in.
+#[test]
+fn two_players_mine_a_debris_field() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-mine-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let he01 = create_id(b"he01");
+    run("ann", Remote::real(server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count + 1;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left -= 1;
+                    left == 0
+                });
+            };
+            wait(ann, bob, 200);
+            // `Zone_he01_Detroit_debris_001`: a crate of scrap in three rocks.
+            let field = Vector::new(-53865.0, 0.0, 4297.0);
+            put(ann, field, Vector::ZERO);
+            put(
+                bob,
+                Vector::new(field.x, field.y + 300.0, field.z),
+                Vector::ZERO,
+            );
+            ann.ui().cursor = (512, 384);
+            wait(ann, bob, 100);
+            // The containers in the system, the same everywhere.
+            let crates = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let all = |w: &World| -> Vec<u32> {
+                    let objects = w.objects_in(he01).into_iter();
+                    let objects = objects.filter_map(|h| w.get(h));
+                    let loot = objects.filter(|o| o.kind == ObjectKind::Loot);
+                    loot.map(|o| o.simple.id).collect()
+                };
+                let own = |g: &Game<'_, '_>| all(g.cx.core.session.as_ref().unwrap().world_ref());
+                let remote = ann.remote.borrow();
+                let served = all(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+                (served == own(ann) && served == own(bob)).then_some(served.len())
+            };
+            assert_eq!(crates(ann, bob), Some(0));
+            for _ in 0..20 {
+                // The first rock in play, held before one of the ship's two
+                // guns: the rocks drift past too fast for a test's aim.
+                let core = &mut ann.cx.core;
+                let rocks = core.entry_fields.fields.iter().flat_map(|f| &f.dynamic);
+                let rocks = rocks.filter_map(|m| m.slots.as_ref()).flatten().flatten();
+                let rock = rocks.copied().find(|r| r.active).expect("a rock");
+                let id = core.link.as_ref().unwrap().receiver.player.character_id;
+                let world = core.session.as_mut().unwrap().world();
+                let ship = world.get(world.find(id).unwrap()).unwrap();
+                let (p, m) = (ship.engine.position, ship.engine.orientation.m);
+                let to = |row: usize| 2.36 * m[row][0] - 80.0 * m[row][2];
+                let before = Vector::new(p.x + to(0), p.y + to(1), p.z + to(2));
+                world.beam_object(rock.handle, before, Matrix::IDENTITY);
+                ann.press("USER_FIRE_FORWARD");
+                wait(ann, bob, 10);
+            }
+            wait(ann, bob, 30);
+            let mined = crates(ann, bob).expect("the same crates for all");
+            assert!((1..20).contains(&mined), "{mined}");
+            let scrap = |g: &Game<'_, '_>| hold(g).iter().map(|i| i.1).sum::<i32>();
+            let before = scrap(ann);
+            ann.press("USER_COLLECT_LOOT");
+            both(ann, bob, "ore", 300, |a, b| {
+                crates(a, b).is_some_and(|c| c < mined)
+            });
+            wait(ann, bob, 60);
+            let left = crates(ann, bob).expect("the same crates for all");
+            assert_eq!(scrap(ann) - before, i32::try_from(mined - left).unwrap());
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Three places of he01 that hurt a ship: the Badlands' radiation, which
+/// takes 40 points of the hull a second and stops outside; the mines of
+/// zone 21, and Manhattan's atmosphere, which destroy it. The client and
+/// the server agree on the way, and each loss ends in the base.
+#[test]
+fn a_player_meets_the_dangers_of_space() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-danger-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("danger", Remote::real(server.clone()), |game, _| {
+        let launch = |game: &mut Game<'_, '_>| {
+            game.states.set_pending(ClientStateId::Space.raw());
+            game.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            game.frames(200);
+            game.ship()
+        };
+        // The hull on the server and in the client.
+        let hull = |g: &Game<'_, '_>, id: u32| {
+            let look = |w: &World| Some(w.get(w.find(id)?)?.simple.relative_health());
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let own = g.cx.core.session.as_ref().unwrap().world_ref();
+            (look(&logic.world), look(own))
+        };
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        let id = launch(game);
+        assert_eq!(hull(game, id), (Some(1.0), Some(1.0)));
+
+        let radiation = Vector::new(16310.0, 3500.0, 55141.0);
+        put(game, radiation, Vector::ZERO);
+        game.until("harm", |g| hull(g, id).0 < Some(0.95));
+        let above = Vector::new(radiation.x, radiation.y + 10000.0, radiation.z);
+        put(game, above, Vector::ZERO);
+        game.frames(60);
+        let harmed = hull(game, id);
+        assert_eq!(harmed.0, harmed.1);
+        game.frames(60);
+        assert_eq!(hull(game, id), harmed, "no more outside");
+
+        // The edge of the mine field, by the passage to he05.
+        let mines = Vector::new(81640.0, 0.0, 1300.0);
+        // Before the planet, whose own zone is 4100 m, over its docking ring.
+        let manhattan = Vector::new(-33270.0, 1500.0, -33039.0 + 4100.0);
+        let mut id = id;
+        for (place, at) in [("mines", mines), ("planet", manhattan)] {
+            put(game, at, Vector::new(0.0, 0.0, -100.0));
+            game.until(place, |g| hull(g, id).0.is_none());
+            game.respawn();
+            id = launch(game);
+            assert_eq!(hull(game, id), (Some(1.0), Some(1.0)), "after {place}");
+        }
+    });
+    let _ = fs::remove_dir_all(server);
+}
