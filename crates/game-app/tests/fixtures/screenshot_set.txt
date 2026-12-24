@@ -124,6 +124,7 @@ ring-dust-later port-rg2 rg2   nebula-edge-later  judged
 # 51369150819); the tiles that differ most hold nothing but that text.
 rock-hit      port-ast1  ast1  rock-hit           D1731
 rock-hit-later port-ast1 ast1  rock-hit-later     D1731
+turret-in-field port-ast1 ast1 turret-in-field    new
 # An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
 # run 51245552841 (0.334 %). The later two stay reported: three ships fight about the player, and from
 # frame 201 on their shots part in an accepted order of two draws (D852), so the player is turned

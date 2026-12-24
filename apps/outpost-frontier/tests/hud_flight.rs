@@ -1080,6 +1080,22 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
     .expect("the options");
     let run = run_client("asteroid_shot.txt", "rock", &made);
     let _ = fs::remove_dir_all(&dir);
+    let failed: Vec<_> = run
+        .session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"script\"") && !l.contains("\"ok\":true"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    // The script's end looks at the field through the turret view.
+    let turret = game_app::space_camera::SpaceCameraMode::Turret;
+    assert!(
+        matches!(
+            run.views.last(),
+            Some((_, (Some(mode), true))) if *mode == turret
+        ),
+        "{:?}",
+        run.views
+    );
     println!("{:?} {:?}", run.field_rocks, run.rock_effects);
     // The first space frame has the rocks of the cubes the server filled.
     let entered = run
