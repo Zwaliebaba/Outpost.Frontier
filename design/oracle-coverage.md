@@ -164,6 +164,40 @@ and no test fails (PT245). Searched by script on 2026-12-24 (stream D):
   a slider of the options that is locked during a game kept its colour and
   its use; the original list locks only one, and it is not on the page.
 
+## Compared by reading: single player and multiplayer
+
+The comparison runs of the client play single player, and those of the server
+its own scenarios, so a branch on `SinglePlayer()` or `IsMPServer()` is often
+taken by no run. On 2026-12-24 those of Content and of the server were read
+body against body: Content's by stream D, the server's by stream C, with
+`IServerImpl.cpp`, `server_gameobject.cpp` and `server_savegame.cpp` read by
+both.
+
+- In Content 62 of 62 are equal, in the server all but one: the original
+  moves the doors and gun joints once per frame, and the port did it once per
+  system with players (PT255). The condition was there, at the wrong level.
+- This is a reading, not a run. Gate G3's test client, the soaks and the
+  sessions of Gate G6.2 play multiplayer against the port's own server; none
+  of them has the original beside it.
+
+## Compared by reading: sound
+
+- **By vectors**: the arithmetic of levels, pitch, range, voices, listener
+  and reverb (`audio_*.jsonl`).
+- **By runs**: the calls the game makes, in every run with audio records
+  (`audio.jsonl`): which sound, when, where, how loud it is asked for, music
+  and voices. Not what is heard: the runners have no sound device.
+- **By reading only** (stream C): `menu_sound_arch.cpp`,
+  `voice_profiles.cpp`, `gf_scenescript_sound.cpp`; the rest of
+  `SoundManager.cpp` (start offset, `WavLib`) and `SoundStreamer.cpp`
+  (states, filling, trim, loop). The port's device code (`platform/audio`)
+  has no counterpart to compare with and was read for faults of its own.
+- **Only listening can judge**: X3DAudio against DirectSound 3D (D220, D275),
+  the MP3 decoder against the Fraunhofer codec (D273), DirectSound's volume
+  and pan curves (D229), and how wide the stereo background of a field or a
+  room is (PT246). Reverb (D224) is heard on neither side: none of the 1506
+  scene scripts asks for it.
+
 ## What P7.4 has to settle
 
 - The live job needs two C++ builds from the tag: `Oracle.exe` with its
