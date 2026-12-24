@@ -2967,7 +2967,9 @@ fn spawn_ship_group(host: &mut Host<'_, '_>, key: u32, target: bool, index: usiz
             system,
             group.position,
             (2625.0, 1000.0, 250.0, 150.0),
-            1,
+            // `POS_SEL_YZ_PLANE` is 2, which `GetEmptyPos` takes for the
+            // level ring, x and z.
+            2,
         )
     };
     let controller = host.mission.0;

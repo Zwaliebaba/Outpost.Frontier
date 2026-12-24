@@ -801,6 +801,36 @@ fn second_wave_ships(cx: &Cx<'_>, mission: ControllerId) -> Vec<u32> {
         .collect()
 }
 
+/// `SpawnShipGroup`'s place for a later wave: `GetEmptyPos` with selection
+/// 2 (`POS_SEL_YZ_PLANE`), the ring level with the battle, 2625 m out.
+#[test]
+fn a_later_wave_comes_from_the_side() {
+    // A second after the first (mode 2).
+    with_prepared_battle(
+        false,
+        |o| second_wave(o, 2, 1),
+        |cx, mission, _| {
+            for _ in 0..5 {
+                if !second_wave_ships(cx, mission).is_empty() {
+                    break;
+                }
+                tick(cx, mission);
+            }
+            let ships = second_wave_ships(cx, mission);
+            let center = offer(cx, mission).target_ships.groups[1].position;
+            let first = *ships.first().expect("the second wave has come");
+            let (at, _) = api::space_obj::location(cx, first).expect("its place");
+            let d = [at.x - center.x, at.y - center.y, at.z - center.z];
+            println!("{d:?}");
+            assert!(d[1].abs() < 1.0, "level with the battle: {d:?}");
+            let out = f64::from(d[0]).hypot(f64::from(d[2]));
+            // The ring doubles until a place is free.
+            let ring = (0..4).any(|n| (out - 2625.0 * f64::from(1 << n)).abs() < 1.0);
+            assert!(ring, "{out}");
+        },
+    );
+}
+
 /// `SpawnGroupWithTriggers`: a wave due at "N ships left" (mode 3) comes at
 /// once when no more than N are there as its trigger is made: the trigger
 /// has its wave before the add that ticks it.
