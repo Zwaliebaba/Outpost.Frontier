@@ -15,7 +15,7 @@ use game_logic::server::{ClientSink, CreateParams, Cx, Logic};
 use game_logic::world;
 use game_sim::data::config::{DataConfig, GameData};
 use game_sim::object::world::{Assets, ShipSpawn, WorldConfig};
-use game_sim::object::{ObjHandle, World};
+use game_sim::object::{KindData, ObjHandle, World};
 use game_sim::protocol::ToClient;
 use game_sim::protocol::to_client::ServerMessage;
 use neuron_core::id::create_id;
@@ -209,6 +209,69 @@ fn multiplayer_systems_load_step_and_transfer() {
     assert!(!cx.world.system_loaded(he02));
     assert!(cx.world.get(traveller).is_none());
     assert!(heard().contains(&format!("SystemUnloaded {he02}")));
+}
+
+/// `Server_StepSystems` (`IServerImpl.cpp:4244`) runs `AnimDB::Update` once
+/// before it steps any system, also with no player at all, and
+/// `IServerImpl::Dock`'s own `StarSystem_Update` (`:2785`) does not run it:
+/// a gate's leaves take the same time however many systems have players.
+#[test]
+fn doors_move_once_a_frame_however_many_systems_are_stepped() {
+    let Some(data) = data() else {
+        println!("outdir/ is missing: no doors");
+        return;
+    };
+    let ids = [create_id(b"he01"), create_id(b"he02")];
+    let run = |players: &[(u32, u32)]| {
+        let mut world = new_world(data.clone(), WorldConfig::default());
+        let sink = Shared::default();
+        let mut logic = logic(&sink, players, true);
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        world::initialize(&mut cx);
+        for &(player, system) in players {
+            world::add_player(&mut cx, system, player);
+        }
+        let (gate, duration) = cx
+            .world
+            .objects_in(ids[0])
+            .into_iter()
+            .find_map(|h| Some((h, gate_time(cx.world, h)?.1)))
+            .expect("he01 has a gate");
+        cx.world.add_always_update(gate);
+        assert_eq!(cx.world.activate_gate(gate, true), Some(true));
+        // The gate's second update starts the leaves; the next frames
+        // move them.
+        for _ in 0..6 {
+            world::step_systems(&mut cx, 0.05);
+        }
+        let after = gate_time(cx.world, gate).expect("the gate").0;
+        // A dock's own step of the system leaves them where they are.
+        world::step_system(&mut cx, ids[0], 0.05);
+        assert_eq!(gate_time(cx.world, gate).map(|t| t.0), Some(after));
+        // The players leave: the leaves still move.
+        while let Some(player) = cx.logic.players.next_active(None) {
+            cx.logic.players.get_mut(player).unwrap().client_id = 0;
+        }
+        world::step_systems(&mut cx, 0.05);
+        let alone = gate_time(cx.world, gate).expect("the gate").0;
+        (after, alone, duration)
+    };
+    let (one, alone, duration) = run(&[(1, ids[0])]);
+    assert!(duration > 0.5, "the gate opens in {duration} s");
+    assert!((one - 0.2).abs() < 1e-4, "four frames of 0.05 s: {one}");
+    assert!((alone - 0.25).abs() < 1e-4, "one more: {alone}");
+    assert_eq!(run(&[(1, ids[0]), (2, ids[1])]).0, one);
+}
+
+/// A gate's opening animation: the time it has reached and its length.
+fn gate_time(world: &World, h: ObjHandle) -> Option<(f32, f32)> {
+    match &world.get(h)?.data {
+        KindData::Solar(s) => s.gate_anim.map(|p| (p.time, p.duration)),
+        _ => None,
+    }
 }
 
 #[test]

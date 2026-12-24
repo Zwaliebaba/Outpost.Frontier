@@ -377,6 +377,7 @@ name = "game-logic"
 version = "0.1.0"
 dependencies = [
  "game-sim",
+ "jiff",
  "neuron-core",
  "neuron-server",
 ]
@@ -1035,7 +1036,6 @@ dependencies = [
  "dirs",
  "game-logic",
  "game-sim",
- "jiff",
  "neuron-client",
  "neuron-core",
  "neuron-server",

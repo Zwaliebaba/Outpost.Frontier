@@ -756,6 +756,10 @@ impl Equip {
         if let Some(mount) = &mut self.mount {
             mount.connected = false;
         }
+        // `CECargo::Destroy`: the stack's pod is empty.
+        if let EquipKind::Cargo(cargo) = &mut self.kind {
+            cargo.pod = None;
+        }
     }
 
     /// `CEquip::IsTemporary`.
@@ -939,6 +943,48 @@ impl EquipManager {
             })
     }
 
+    /// `CECargo::Init`'s link and `AddNewEquipment`: a stack described at a
+    /// hardpoint (`None` and an empty name are the cargo bay) goes into the
+    /// first connected pod mounted there (`CECargoPod::FillPod`). Without
+    /// one it is unlinked, as in the C++, which logs an error.
+    pub fn add_cargo(&mut self, mut cargo: Equip, hardpoint: Option<&[u8]>) {
+        if let Some(hardpoint) = hardpoint.filter(|h| !h.is_empty()) {
+            let pod = self
+                .traverse(types::CARGO_POD, false)
+                .into_iter()
+                .find(|&slot| {
+                    self.get(slot).is_some_and(|e| {
+                        e.is_connected()
+                            && e.mount.as_ref().is_some_and(|m| {
+                                neuron_core::hash::eq_ignore_case(&m.hardpoint, hardpoint)
+                            })
+                    })
+                })
+                .and_then(|slot| self.get_mut(slot));
+            if let Some(pod) = pod
+                && let (EquipKind::CargoPod(p), EquipKind::Cargo(c)) =
+                    (&mut pod.kind, &mut cargo.kind)
+            {
+                p.contents = Some(cargo.id);
+                c.pod = Some(pod.id);
+            }
+        }
+        self.add(cargo);
+    }
+
+    /// `CECargoPod::Cargo` of the pod `id`: the stack it holds. The pod
+    /// keeps the id of a stack that is destroyed or gone, which has let go
+    /// of the pod (`CECargo::Destroy`'s `EmptyPod`).
+    #[must_use]
+    pub fn pod_contents(&self, id: SubObjId) -> Option<SubObjId> {
+        let EquipKind::CargoPod(pod) = &self.by_id(id)?.kind else {
+            return None;
+        };
+        let contents = pod.contents?;
+        matches!(&self.by_id(contents)?.kind, EquipKind::Cargo(c) if c.pod == Some(id))
+            .then_some(contents)
+    }
+
     /// `InstToSubObjID`: the first attached item whose root instance is
     /// `instance` or an ancestor of it (`IsInstOnEquip`: `is_descendant`
     /// of the root and the instance), 0 for none.
@@ -984,6 +1030,20 @@ impl EquipManager {
             });
             self.decaying_cargo -= decaying;
             removed += before - list.len();
+        }
+        // `~CECargoPod`: the stack of a pod that went is in the cargo bay.
+        if removed > 0 {
+            let pods: Vec<SubObjId> = self
+                .external
+                .iter()
+                .filter(|e| matches!(e.kind, EquipKind::CargoPod(_)))
+                .map(|e| e.id)
+                .collect();
+            for e in &mut self.internal {
+                if let EquipKind::Cargo(c) = &mut e.kind {
+                    c.pod = c.pod.filter(|p| pods.contains(p));
+                }
+            }
         }
         removed
     }

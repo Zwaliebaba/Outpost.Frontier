@@ -256,6 +256,16 @@ fn with_battle(run: impl FnOnce(&mut Cx<'_>, ControllerId, u32)) {
 
 /// [`with_battle`], in single player when `single_player` (P3.7d).
 fn with_battle_in(single_player: bool, run: impl FnOnce(&mut Cx<'_>, ControllerId, u32)) {
+    with_prepared_battle(single_player, |_| {}, run);
+}
+
+/// [`with_battle_in`] with the offer changed by `prepare` before the
+/// player is near its ships.
+fn with_prepared_battle(
+    single_player: bool,
+    prepare: impl FnOnce(&mut Offer),
+    run: impl FnOnce(&mut Cx<'_>, ControllerId, u32),
+) {
     let Some((mut world, mut logic)) = started_with(single_player) else {
         return;
     };
@@ -267,7 +277,11 @@ fn with_battle_in(single_player: bool, run: impl FnOnce(&mut Cx<'_>, ControllerI
     for _ in 0..3 {
         tick(&mut cx, mission);
     }
-    let (_, state, _) = vignette(&cx, mission);
+    let (_, state, index) = vignette(&cx, mission);
+    let data = instance(&cx, mission).data.expect("the mission data");
+    if let Some(d) = cx.logic.content.state.rm.missions.get_mut(data) {
+        prepare(&mut d.offers[index]);
+    }
     let o = offer(&cx, mission);
     // In single player the same seeds give another offer, whose machine
     // waits for its main battle (state 10).
@@ -763,4 +777,72 @@ fn a_ships_last_comm_line_with_word_zero_ends_the_mission() {
         );
         assert_eq!(cx.logic.content.state.players[&PLAYER].live_mission, 0);
     });
+}
+
+/// A second wave of the target ships, like the first, which comes by
+/// `mode` and `value` (`+0x04`, `+0x08`); its serial.
+const SECOND_WAVE: u32 = 0x7001;
+
+fn second_wave(o: &mut Offer, mode: i32, value: i32) {
+    let mut wave = o.target_ships.groups[0].clone();
+    wave.serial = SECOND_WAVE;
+    wave.field_0x04 = mode;
+    wave.field_0x08 = value;
+    o.target_ships.groups.truncate(1);
+    o.target_ships.groups.push(wave);
+}
+
+/// The ships of the second wave.
+fn second_wave_ships(cx: &Cx<'_>, mission: ControllerId) -> Vec<u32> {
+    let records = ship_records(cx, mission).into_iter();
+    records
+        .filter(|r| r.group == SECOND_WAVE)
+        .map(|r| r.object)
+        .collect()
+}
+
+/// `SpawnShipGroup`'s place for a later wave: `GetEmptyPos` with selection
+/// 2 (`POS_SEL_YZ_PLANE`), the ring level with the battle, 2625 m out.
+#[test]
+fn a_later_wave_comes_from_the_side() {
+    // A second after the first (mode 2).
+    with_prepared_battle(
+        false,
+        |o| second_wave(o, 2, 1),
+        |cx, mission, _| {
+            for _ in 0..5 {
+                if !second_wave_ships(cx, mission).is_empty() {
+                    break;
+                }
+                tick(cx, mission);
+            }
+            let ships = second_wave_ships(cx, mission);
+            let center = offer(cx, mission).target_ships.groups[1].position;
+            let first = *ships.first().expect("the second wave has come");
+            let (at, _) = api::space_obj::location(cx, first).expect("its place");
+            let d = [at.x - center.x, at.y - center.y, at.z - center.z];
+            println!("{d:?}");
+            assert!(d[1].abs() < 1.0, "level with the battle: {d:?}");
+            let out = f64::from(d[0]).hypot(f64::from(d[2]));
+            // The ring doubles until a place is free.
+            let ring = (0..4).any(|n| (out - 2625.0 * f64::from(1 << n)).abs() < 1.0);
+            assert!(ring, "{out}");
+        },
+    );
+}
+
+/// `SpawnGroupWithTriggers`: a wave due at "N ships left" (mode 3) comes at
+/// once when no more than N are there as its trigger is made: the trigger
+/// has its wave before the add that ticks it.
+#[test]
+fn a_wave_already_due_comes_at_once() {
+    with_prepared_battle(
+        false,
+        |o| second_wave(o, 3, 100),
+        |cx, mission, _| {
+            tick(cx, mission);
+            tick(cx, mission);
+            assert!(!second_wave_ships(cx, mission).is_empty());
+        },
+    );
 }

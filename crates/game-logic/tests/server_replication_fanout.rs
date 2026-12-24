@@ -502,10 +502,11 @@ fn the_trade_lane_group_and_cargo_notices() {
         CommonMessage::StopTradeLane(x) => Some(x.clone()),
         _ => None,
     });
+    // Without the rings (PT274).
     let stop = StopTradeLane {
         ship_id: a_id,
-        tradelane_ring1: ring1,
-        tradelane_ring2: ring2,
+        tradelane_ring1: 0,
+        tradelane_ring2: 0,
     };
     assert_eq!(got, [(1, stop.clone()), (3, stop)]);
 

@@ -369,6 +369,14 @@ pub enum AiChange {
         /// `bActivate`.
         on: bool,
     },
+    /// `send_tractor_objects(0, Info)` of `EqObj::slot_40`: the tractor
+    /// took the object.
+    Tractor {
+        /// The tractor.
+        equip: crate::equip::SubObjId,
+        /// The object's id.
+        target: u32,
+    },
 }
 
 /// The server's parts of a system frame (decision record 0007, point 2,
@@ -689,8 +697,19 @@ impl World {
     /// loop and, with `server_physics`, the physics, then the global time
     /// (a harness that steps one system per frame).
     pub fn step(&mut self, system: u32, dt: f32) {
+        self.frame_anim(dt);
         self.step_with(system, dt, &mut NoServerHooks);
         self.update_global_time(f64::from(dt));
+    }
+
+    /// `Server_StepSystems`' `AnimDB::Update`: outside single player, once
+    /// per frame before any system is stepped, whatever number of systems
+    /// the frame steps (none too). It moves the doors and turns the joints
+    /// the last frame registered. Single player's client does it.
+    pub fn frame_anim(&mut self, dt: f32) {
+        if !self.config.single_player {
+            self.update_anim(dt);
+        }
     }
 
     /// `Timing::UpdateGlobalTime`: once per frame, whatever number of
@@ -702,15 +721,11 @@ impl World {
     }
 
     /// [`World::step`] with the server's hooks (decision record 0007,
-    /// point 2), without the global time, which a server advances once per
-    /// frame ([`World::update_global_time`]). Returns the number of
+    /// point 2), without the doors and joints and without the global time,
+    /// which a server advances once per frame ([`World::frame_anim`],
+    /// [`World::update_global_time`]). Returns the number of
     /// sub-steps (`StarSystem_Update`'s result).
     pub fn step_with(&mut self, system: u32, dt: f32, hooks: &mut dyn ServerHooks) -> u32 {
-        // `Server_StepSystems`: outside single player `AnimDB::Update`
-        // first, which turns the joints the last frame registered.
-        if !self.config.single_player {
-            self.update_anim(dt);
-        }
         let mut step = dt;
         if !self.config.single_player && f64::from(step) > 0.2 {
             step = 0.2;
@@ -910,11 +925,9 @@ impl World {
     }
 
     /// `CSimple::update_zones`: the smallest zone with a physical effect at
-    /// the object's position, its drag modifier and interference, and the
-    /// immersion. A multiplayer server takes a player's object under remote
-    /// correction at the latest position its client reported, not where the
-    /// server's body has got to; without a report yet the object is in no
-    /// zone, its immersion as it was (PT254).
+    /// the object's position (on a multiplayer server a player's object at
+    /// its client's latest report), its drag modifier and interference, and the
+    /// immersion.
     pub(crate) fn update_zones(&mut self, h: ObjHandle) {
         let Some(obj) = self.objects.get(h) else {
             return;
@@ -929,12 +942,16 @@ impl World {
             return;
         };
         let mut pos = obj.engine.position;
-        let mp_server = !self.config.single_player && self.config.server_physics;
-        if mp_server
+        // `IsMPServer() && OwnerPlayer != 0`: a multiplayer server takes the
+        // place a player's object has by its client's latest report, not
+        // where the dead reckoning puts it (PT254, PT270).
+        let served = !self.config.single_player && self.config.server_physics;
+        if served
             && obj.simple.owner_player != 0
-            && let Some(remote) = self.rc_simulation(h)
+            && let Some(reports) = self.rc_simulation(h)
         {
-            if remote.sample_count() == 0 {
+            if reports.sample_count() == 0 {
+                // No report yet: no zone; the immersion stays.
                 if let Some(o) = self.objects.get_mut(h) {
                     o.simple.zone = None;
                     o.simple.zone_drag = None;
@@ -942,7 +959,7 @@ impl World {
                 }
                 return;
             }
-            pos = remote.latest_update();
+            pos = reports.latest_update();
         }
         let found = self
             .physical_zone_at(system, pos)

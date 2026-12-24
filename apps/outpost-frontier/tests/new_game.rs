@@ -143,6 +143,19 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         ..Default::default()
     };
     let mut fields = game_app::environment::entry::EntryFields::default();
+    // PT266: music that a mission ordered in the base, and a hit noted
+    // before, are forgotten as the system is entered (`StarSysEnter`,
+    // `star_sys.cpp:846`).
+    let ordered = game_app::receiver::MusicCommand::Set(game_sim::protocol::to_client::SetMusic {
+        field_20: 0,
+        field_24: 0,
+        field_28: 0,
+        field_2c: 0x1234,
+        field_30: 1,
+        field_34: 5.0,
+    });
+    link.receiver.player.music.push(ordered.clone());
+    link.receiver.player.battle_noted = true;
     assert_eq!(
         enter_space(
             &mut link,
@@ -155,6 +168,8 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         ),
         SpaceEntry::Entered
     );
+    assert!(!link.receiver.player.music.contains(&ordered));
+    assert!(!link.receiver.player.battle_noted);
     assert!(link.receiver.objects.find(11, 1).is_some());
     // StarSysEnter made the system's solars (the server's load_solars wraps
     // them) and the spatial set.

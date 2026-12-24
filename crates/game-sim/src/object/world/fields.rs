@@ -3,7 +3,9 @@
 //! sub-step (`StarSystem_Update`, `Server/IServerImpl.cpp:3851`), the
 //! server's change pass (`SrvAsteroid_UpdateSystem`,
 //! `FSrvAsteroidField::update`, `FSrvAsteroidCube::apply_marker`) and the
-//! field mines (`MedMine`: `arm`, `update`, `added`, `deleted`).
+//! field mines (`MedMine`: `arm`, `update`, `added`, `deleted`). A remote
+//! client's world has the same fields and walks them once a frame, without
+//! the server's change pass ([`World::update_client_asteroid_fields`]).
 //!
 //! The observers are every ship of the system that is not on a trade lane:
 //! the server walks its whole ship list (`IObjDB::GetNext` with the mask
@@ -199,6 +201,32 @@ impl World {
         observers: &[(Vector, Vector)],
         dt: f32,
     ) {
+        self.walk_asteroid_fields(system, observers, dt);
+        // `SrvAsteroid_UpdateSystem`: the markers of every field.
+        let Some(mut fields) = self.asteroid_fields.remove(&system) else {
+            return;
+        };
+        for field in &mut fields {
+            self.apply_field_changes(system, field);
+        }
+        self.asteroid_fields.insert(system, fields);
+    }
+
+    /// `CmnAsteroid::Update(GetClientObjDb(), dt)`: a remote client's walk
+    /// of its own fields around the ships it knows, once a frame
+    /// (`StarSysUpdate`). The server's change pass is not run: the mines
+    /// are the server's, so none is armed here.
+    pub fn update_client_asteroid_fields(&mut self, system: u32, dt: f32) {
+        if self.asteroid_fields(system).is_empty() {
+            return;
+        }
+        let observers = self.field_observers(system);
+        self.walk_asteroid_fields(system, &observers, dt);
+    }
+
+    /// `CAsteroidSystem::update`: the far cubes go, the cubes about the
+    /// observers fill, and those nobody is near age.
+    fn walk_asteroid_fields(&mut self, system: u32, observers: &[(Vector, Vector)], dt: f32) {
         let Some(mut fields) = self.asteroid_fields.remove(&system) else {
             return;
         };
@@ -235,10 +263,6 @@ impl World {
         }
         for field in &mut fields {
             field.update(dt);
-        }
-        // `SrvAsteroid_UpdateSystem`: the markers of every field.
-        for field in &mut fields {
-            self.apply_field_changes(system, field);
         }
         self.asteroid_fields.insert(system, fields);
     }

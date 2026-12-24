@@ -353,6 +353,15 @@ impl RemotePhysicsController {
     /// simulation seeded with one sample at time 0 that does not count,
     /// and `velocity` as its published velocity. The angular velocity
     /// argument of `RCBegin` is not used by the reference.
+    ///
+    /// The seed leaves the projected position at `Reset`'s zero: its window
+    /// is empty (`CDeadReckonedVector::AddSample`), and only a `Doit` moves
+    /// it to the seed. The server sends an object's create and its first
+    /// update in one pass (`SystemPlayerView_Update`,
+    /// `Server/server_observer.cpp`), so the second sample comes before
+    /// that `Doit` and blends from (0, 0, 0): on a client, an object that
+    /// comes into view runs from the system's centre to its place within
+    /// 0.25 s. The reference does so too; it is not to be repaired here.
     #[must_use]
     pub fn new(
         parms: &GolemParms,

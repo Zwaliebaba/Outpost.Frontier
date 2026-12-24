@@ -615,6 +615,39 @@ fn a_phantom_or_body_made_overlapping_enters_in_the_first_step() {
     assert!(world.take_phantom_events().is_empty());
 }
 
+/// PT283: a body that is a phantom for good (`phantom_physics`) gives no
+/// contact, but another phantom, a missile's fuse, reports it.
+#[test]
+fn a_phantom_body_has_no_contact_and_is_an_intruder() {
+    for solid in [true, false] {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        let hole = ball(&mut world, 1, 2.0, Vector::new(10.0, 0.0, 0.0));
+        if !solid {
+            world.make_body_phantom(hole);
+        }
+        let fuse = world.create_phantom(PhantomDesc {
+            geometry: Geometry::ball(3.0),
+            position: Vector::new(10.0, 4.0, 0.0),
+            orientation: Matrix::IDENTITY,
+            name: Vec::new(),
+            listener: true,
+        });
+        let ship = ball(&mut world, 2, 1.0, Vector::ZERO);
+        world.add_to_velocity(ship, Vector::new(40.0, 0.0, 0.0));
+        let mut contacts = 0;
+        for tick in 0..20 {
+            step(&mut world, &mut NoControllers, &mut random, 0.05);
+            contacts += world.collisions().len();
+            if tick == 0 {
+                assert_eq!(world.phantom_intruders(fuse), [1], "solid {solid}");
+            }
+        }
+        assert_eq!(contacts > 0, solid);
+        assert!(world.collision_state(hole));
+    }
+}
+
 #[test]
 fn phantoms_report_the_overlap_of_the_step_before() {
     // IVP evaluates a phantom's mindists in the PSI after the pose: a body

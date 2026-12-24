@@ -77,7 +77,7 @@ env:
   # the exclusion zone's shell, D1724); port-rg1 and port-rg2, as short, a planet's ring from above and its dust (D1730);
   # port-dr1, as short, the drifting asteroids shot for ore (PT94); port-neb4, as short, an asteroid
   # field's billboards in a nebula's fog (D1724); port-jg1, a short run too, the jump tunnel
-  # (Gate G5.4); port-sp3, as short, another ship's landing (PT127); port-wr1, as short, walk
+  # (Gate G5.4); port-dk1, as short, a docking at a planet (PT219); port-sp3, as short, another ship's landing (PT127); port-wr1, as short, walk
   # mode's held keys (P6.3). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
@@ -86,7 +86,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-dk1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -309,6 +309,8 @@ jobs:
         #          field's billboards in that nebula's fog, bblight's fog among them (D1724)
         #   jg1    jump_gate.txt after FreeSave in front of he01's jump gate to he03, every gate
         #          open: the jump and its tunnel (Gate G5.4, D1425)
+        #   dk1    planet_docking.txt after FreeSave 1500 m before the docking ring of Manhattan in
+        #          he01: the player docks with the planet itself as the target (PT219)
         #   sp3, sp5, sp7, sp13   point_landing.txt, point_gate.txt, point_battle.txt and
         #          point_hole.txt after FreeSave at a save point of Missions 3, 5, 7 and 13, at the
         #          owner's options: a ship landing at a ring (PT127), a jump with a fight behind
@@ -424,7 +426,7 @@ jobs:
           $owned = @{
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 wp1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
-            '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
+            '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1 dk1'
             '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
           }
           $before = @{
@@ -866,6 +868,12 @@ jobs:
           if (Want 'jg1') {
             FreeSave '-13278,0,-80576' 'commodity_water, 1' -Open
             $result += RunOracle 'jg1' 'jump_gate.txt' 'none'
+          }
+          # A docking at a planet (planet_docking.txt, PT219): FreeSave 1500 m before the docking
+          # ring of Manhattan's base.
+          if (Want 'dk1') {
+            FreeSave '-33267,0,-27310' 'commodity_water, 1'
+            $result += RunOracle 'dk1' 'planet_docking.txt' 'none'
           }
           # The story's save points in space (sp3 to sp13), at the owner's options but for the
           # difficulty, 0.00 (the server damages nothing of the player's, whom these fights kill
@@ -1569,7 +1577,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

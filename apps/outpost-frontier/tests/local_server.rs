@@ -65,6 +65,48 @@ fn the_local_server_starts_on_outdir_and_answers_the_connection() {
     let _ = std::fs::remove_dir_all(user);
 }
 
+/// PT267: the client's own server writes its saves with the machine's local
+/// time (`GetLocalTime`), as the dedicated one does. The test runs itself
+/// again in a zone nine hours east of UTC, the runners being in UTC.
+#[test]
+fn the_local_servers_saves_carry_the_local_time() {
+    use game_logic::saves::SystemTime;
+    const CHILD: &str = "OUTPOST_LOCAL_TIME_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let own = std::env::current_exe().expect("the test's program");
+        let run = std::process::Command::new(own)
+            .args(["the_local_servers_saves_carry_the_local_time", "--exact"])
+            .env(CHILD, "1")
+            .env("TZ", "Asia/Tokyo")
+            .output()
+            .expect("the second run");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        return;
+    }
+    let user = std::env::temp_dir().join(format!("outpost-zone-{}", std::process::id()));
+    let info = LocalStartupInfo {
+        install_dir: outdir(),
+        user_data: user.clone(),
+        seed: 1,
+    };
+    let (mut session, _client) =
+        start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
+    let since = std::time::UNIX_EPOCH.elapsed().expect("a time after 1970");
+    let utc = SystemTime::from_unix_millis(i64::try_from(since.as_millis()).unwrap());
+    let local = session.host().logic.saves.clock.local_time();
+    let seconds = |t: SystemTime| {
+        let (high, low) = t.file_time();
+        (u64::from(high) << 32 | u64::from(low)) / 10_000_000
+    };
+    let ahead = seconds(local) - seconds(utc);
+    assert!((32_400..32_410).contains(&ahead), "{ahead} s ahead of UTC");
+    let _ = std::fs::remove_dir_all(user);
+}
+
 /// The single-player login on a fresh user folder and then on the folder it
 /// made, against the C++ client's IClient log of `menu_walk.txt` in CI
 /// (run 45826847849, runs w and a; reference-build.md section 8, "Hosted

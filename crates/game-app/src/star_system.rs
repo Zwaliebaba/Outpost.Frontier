@@ -371,12 +371,12 @@ pub fn enter_system(
         // (`SrvAsteroid_MapSystem` maps the `CmnAsteroid` registry's, which
         // `CliAsteroidCreateAndLoad` filled), so the first cubes about the
         // ships are made with the client's fill distance and empty-cube
-        // frequency (PT122). The server's own load finds them loaded.
-        if world.config().single_player {
-            world.load_asteroid_fields(system);
-            for (zone, fill, empty) in fields.common_fills() {
-                world.set_asteroid_field_fill(system, zone, fill, empty);
-            }
+        // frequency (PT122). The server's own load finds them loaded. A
+        // remote server's client fills them itself
+        // (`CmnAsteroid::Load`, `StarSysUpdate`; PT242).
+        world.load_asteroid_fields(system);
+        for (zone, fill, empty) in fields.common_fills() {
+            world.set_asteroid_field_fill(system, zone, fill, empty);
         }
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
@@ -423,12 +423,16 @@ pub fn enter_system(
 /// (PT130): the system's objects, which `ClientObjDb_ClearExcept` deletes
 /// there, and its physics (`PhySys::Shutdown`) go, so that a return to the
 /// system makes them once. In single player the world is the server's,
-/// which unloads the system itself. The player's ship is out of the system
-/// by then, or gone with the rest.
-pub fn leave_own_system(world: &mut World, system: u32) {
+/// which unloads the system itself, but for a jump to another place of the
+/// system (`to`), which is entered before that: its solars and rocks go
+/// first there too (PT293). The player's ship is out of the system by then,
+/// or gone with the rest.
+pub fn leave_own_system(world: &mut World, system: u32, to: Option<u32>) {
     if !world.config().single_player {
         world.free_solar_partition(system);
         world.unload_system(system);
+    } else if to == Some(system) {
+        world.leave_to_enter_anew(system);
     }
 }
 

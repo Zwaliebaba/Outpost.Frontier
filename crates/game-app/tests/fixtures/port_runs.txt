@@ -104,6 +104,9 @@ port-dr1   mine_rock.txt          dr1   main-menu  main-menu  fade
 # gate to he03 (jump_gate.txt, D1425), judged to the main menu until its first run is read; its
 # space dumps are reported.
 port-jg1   jump_gate.txt          jg1   main-menu  main-menu  fade
+# port-dk1 docks at a planet with the planet itself as the target (planet_docking.txt, PT219),
+# judged to the main menu until its first run is read; its later dumps are reported.
+port-dk1   planet_docking.txt     dk1   main-menu  main-menu  fade
 # port-sp3 to port-sp13 fly the story from save points in space, at the owner's options: another
 # ship lands at a docking ring in Mission 3 (point_landing.txt, PT127), the player jumps through a
 # gate in Mission 5 (point_gate.txt, PT126) and through a hole near the story's end

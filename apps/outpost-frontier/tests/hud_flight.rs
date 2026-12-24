@@ -1173,6 +1173,12 @@ thread_local! {
     /// [`KillingSession`] lands an NPC's ship ([`land_a_ship`]), and
     /// whether at the docking ring or without a dock.
     static LAND_SHIP_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
+    /// The gate that ship docks with instead, to jump (PT257).
+    static JUMP_GATE: std::cell::Cell<Option<&str>> = const { std::cell::Cell::new(None) };
+    /// The mission's name of that ship; empty for the one nearest to it.
+    static JUMPER: std::cell::Cell<&str> = const { std::cell::Cell::new("") };
+    /// The server frames that ship was in the server's world after that.
+    static JUMPED_STAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The server frames after that landing until the player's ship lands
     /// too, and whether at the ring; `None` leaves it in space.
     static LAND_PLAYER_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
@@ -1347,15 +1353,20 @@ fn send_a_missile(session: &mut outpost_frontier::local_server::LocalSession) {
 /// system's dock queue as one that lands there.
 fn land_a_ship(session: &mut outpost_frontier::local_server::LocalSession) {
     let (landed, player) = (LANDED_SHIP.get() != 0, LAND_PLAYER_AFTER.get());
+    if landed && JUMP_GATE.get().is_some() {
+        let world = session.host().cx().world;
+        let stays = u32::from(world.find(LANDED_SHIP.get()).is_some());
+        JUMPED_STAYS.set(JUMPED_STAYS.get() + stays);
+    }
     let own_turn = player.filter(|_| landed);
     let Some((left, at_ring)) = own_turn.or(LAND_SHIP_AFTER.get()) else {
         return;
     };
     let mut cx = session.host().cx();
     let own = cx.logic.players.get(1).map_or(0, |p| p.ship_object_id);
-    let ring = cx
-        .world
-        .find(neuron_core::id::create_id(b"Dock_Ring_he01_01"));
+    let gate = JUMP_GATE.get();
+    let ring = gate.unwrap_or("Dock_Ring_he01_01");
+    let ring = cx.world.find(neuron_core::id::create_id(ring.as_bytes()));
     let (Some(own_ship), Some(ring)) = ((own != 0).then(|| cx.world.find(own)).flatten(), ring)
     else {
         return;
@@ -1389,7 +1400,13 @@ fn land_a_ship(session: &mut outpost_frontier::local_server::LocalSession) {
             npc.then_some((h, far(o.engine.position), o.simple.id))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    let (ship, _, id) = ship.expect("an NPC's ship in he01");
+    let (mut ship, _, mut id) = ship.expect("an NPC's ship in he01");
+    if let who @ [_, ..] = JUMPER.get().as_bytes() {
+        let ships = &cx.logic.content.state.npc_ships;
+        let named = ships.values().find(|n| n.nickname.starts_with(who));
+        id = named.expect("the mission's ship").base.ship;
+        ship = cx.world.find(id).expect("the mission's ship");
+    }
     let (_, port, facing) = cx.world.launch_pos(ring, 0);
     let m = facing.m;
     let before = neuron_core::math::Vector::new(
@@ -1404,7 +1421,11 @@ fn land_a_ship(session: &mut outpost_frontier::local_server::LocalSession) {
         let sub = game_app::player_target::SUBOBJ_ID_NONE;
         let _ = game_app::player_target::set_target(cx.world, own, Some(ship), sub);
     }
-    game_logic::world::queue_dock(&mut cx, he01, Some(ship), dock, base, true);
+    if gate.is_some() {
+        game_logic::dock::complete_dock(&mut cx, he01, ship, ring);
+    } else {
+        game_logic::world::queue_dock(&mut cx, he01, Some(ship), dock, base, true);
+    }
     LANDED_SHIP.set(id);
 }
 
@@ -2772,6 +2793,9 @@ struct ProbeOut {
     /// target, one of its contacts, a row's object of the contact list's
     /// reading, and those in which something could hit it.
     landing_seen: [usize; 4],
+    /// The frames without the client's record of that ship in which it was
+    /// still the player's target or among the contacts.
+    left_seen: u32,
     /// The landing's own speed, which its run adds to.
     landing_speed: f32,
     /// The player's ship's speed after each frame it was in a jump's
@@ -2970,6 +2994,7 @@ fn fly_probe_with(
             holds: Vec::new(),
             landing: Vec::new(),
             landing_seen: [0; 4],
+            left_seen: 0,
             landing_speed: 0.0,
             tunnel: Vec::new(),
             stars: Default::default(),
@@ -2999,6 +3024,7 @@ fn fly_probe_with(
     let mut holds = Vec::new();
     let mut landing = Vec::new();
     let mut landing_seen = [0; 4];
+    let mut left_seen = 0;
     let mut landing_speed = 0.0;
     let mut tunnel = Vec::new();
     let mut stars = game_app::star_system::Background::default();
@@ -3409,10 +3435,9 @@ fn fly_probe_with(
                 .receiver
                 .objects
                 .find(link.receiver.player.character_id, 1);
-            let target = me
-                .and_then(|(_, o)| world.inspect(o.handle?)?.ship?.target)
-                .and_then(|t| world.get(t))
-                .is_some_and(|o| o.simple.id == id);
+            let target = me.and_then(|(_, o)| world.inspect(o.handle?)?.ship?.target);
+            let own_target = target.and_then(|t| Some(world.get(t)?.simple.id));
+            let target = own_target == Some(id);
             let listed = world.find_for_client(id).is_some();
             let solid = record
                 .and_then(|(_, o)| world.body(o.handle?))
@@ -3430,6 +3455,9 @@ fn fly_probe_with(
                 for (count, seen) in landing_seen.iter_mut().zip(seen) {
                     *count += usize::from(seen);
                 }
+            }
+            if record.is_none() && (own_target == Some(id) || scanned) {
+                left_seen += 1;
             }
             let land = record.and_then(|(_, o)| world.land_state(o.handle?));
             landing_speed = land.map_or(landing_speed, |l| l.speed);
@@ -3710,6 +3738,7 @@ fn fly_probe_with(
         holds,
         landing,
         landing_seen,
+        left_seen,
         landing_speed,
         tunnel,
         stars: [stars, kept_stars],
@@ -5075,6 +5104,81 @@ fn the_comm_knows_a_scenes_camera_while_it_has_the_view() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A ship that burns in a planet's atmosphere and that the server frees
+/// before it has told the client (PT259, Mission 5's flight past Leeds): the burn
+/// ends, and the client goes on.
+#[test]
+fn a_ship_that_vanishes_in_an_atmosphere_takes_its_burn_along() {
+    use game_app::objects::ClientObjectKind;
+    use neuron_core::math::{Matrix, Vector};
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-burn-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut out = Vec::new();
+    for line in fs::read(&save).expect("the save").split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        if key.trim_ascii() == b"base" {
+            out.extend_from_slice(b"pos = -33267, 0, -26300\nrotate = 0, 0, 0\n");
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    fs::write(&save, out).expect("the save");
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| {
+            g.kind() == Some(game_app::client_state::EnvironmentKind::Space)
+        });
+        game.frames(60);
+        let link = game.cx.core.link.as_ref().expect("the link");
+        let me = link.receiver.player.character_id;
+        let ships: Vec<_> = link
+            .receiver
+            .objects
+            .bucket(ClientObjectKind::Ship)
+            .filter(|(_, o)| o.id != me)
+            .filter_map(|(_, o)| Some((o.id, o.handle?)))
+            .collect();
+        let (id, ship) = *ships.first().expect("another ship");
+        let world = game.cx.core.session.as_mut().expect("the server").world();
+        // Into Manhattan's atmosphere, over its middle.
+        let planet = world
+            .find(neuron_core::id::create_id(b"he01_01"))
+            .expect("Manhattan");
+        let at = world.get(planet).expect("the planet").engine.position;
+        let game_sim::object::KindData::Solar(solar) = &world.get(planet).expect("it").data else {
+            panic!("no planet");
+        };
+        let range = solar.atmosphere_range;
+        let radius = world.centered_radius(planet).expect("its size").0;
+        let up = Vector::new(at.x, at.y + f32::midpoint(radius, range), at.z);
+        world.beam_object(ship, up, Matrix::IDENTITY);
+        game.frames(3);
+        let mut burning = || {
+            game.states
+                .space_app()
+                .expect("in space")
+                .atmosphere
+                .burning()
+        };
+        assert_eq!(burning(), 1, "ship {id:#x} burns ({radius}, {range})");
+        let world = game.cx.core.session.as_mut().expect("the server").world();
+        world.retire_client_object(ship);
+        world.reap();
+        game.frames(3);
+        let app = game.states.space_app().expect("in space");
+        assert_eq!(app.atmosphere.burning(), 0);
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT228 in the whole client: the ship dealer opens with the player's level
 /// unknown and nothing locked by it; the server's answer locks the ships
 /// above the level, and only those.
@@ -5155,6 +5259,64 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
             }
         });
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PT294 in the whole client: the inventory opened by its key and the one
+/// beside the equipment dealer list the ship's mounts. The mouse takes a
+/// gun off its mount in both and puts it back; the dealer buys it.
+#[test]
+fn a_mounted_gun_comes_off_and_is_sold() {
+    use game_app::neuronet::inventory;
+    use neuron_core::id::create_id;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-mounts-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.load_the_first();
+        // The guns of the new game's ship, those mounted, and the money.
+        let gun = create_id(b"li_gun01_mark01");
+        let guns = |g: &Played<'_, '_>| {
+            let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+            let guns = player.equipment.iter().filter(|e| e.arch_id == gun);
+            let mounted = guns.clone().filter(|e| e.equipped != 0);
+            (guns.count(), mounted.count(), player.credits)
+        };
+        let (count, mounted, money) = guns(game);
+        assert_eq!((count, mounted), (2, 2));
+
+        for dealer in [false, true] {
+            if dealer {
+                let input = game.cx.core.panel_inputs.borrow().inventory.clone();
+                let ui = game.ui();
+                let button = ui.find_by_name(b"NNInventoryButton").unwrap();
+                inventory::open_dealer(ui, button, 3, 0, &input).expect("the windows");
+            } else {
+                game.key(0x66);
+            }
+            game.until("the inventory", |g| g.shows("NN_Inventory"));
+            game.frames(60);
+            // The gun of the first mount, whose row then has no item.
+            game.click("EquipToggle1");
+            assert_eq!(guns(game), (2, 1, money), "off its mount");
+            if dealer {
+                game.click("BuySellTradeButton");
+                let (count, mounted, credits) = guns(game);
+                assert_eq!((count, mounted), (1, 1));
+                assert!(credits > money, "sold");
+            } else {
+                game.click("EquipToggle5");
+                assert_eq!(guns(game), (2, 2, money), "on a mount again");
+                game.click("Inventory_Close");
+                game.frames(60);
+            }
+        }
+    });
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -5559,6 +5721,33 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
 }
 
+/// PT293: a hole that leads to another place of its own system, as Mission
+/// 11 sends the player through. The ship comes out at the other hole, and
+/// goes back the same way.
+#[test]
+fn a_jump_hole_leads_to_another_place_of_its_system() {
+    let there = ("he01a_to_he01b_hole", 1500);
+    let back = ("he01b_to_he01a_hole", 1500);
+    let far = |out: &ProbeOut, hole: [f64; 3]| {
+        let (p, _) = out.last.expect("the player's ship");
+        let d = |a: usize| f64::from(p[a]) - hole[a];
+        (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+    };
+    for (docks, hole) in [
+        (&[there][..], [68033.0, -5000.0, 36720.0]),
+        (&[there, back][..], [36040.0, 0.0, 76380.0]),
+    ] {
+        let name = format!("m01-rt-same-system-{}", docks.len());
+        let out = jump_through(&name, [35329, 0, 75783], docks, &[]);
+        if !outdir().join("data").is_dir() {
+            return;
+        }
+        assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+        let far = far(&out, hole);
+        assert!((far - 610.3).abs() < 2.0, "{far} m from the hole");
+    }
+}
+
 /// PT204: space left in the middle of a jump takes the NeuroNet's screen
 /// flag down (`space_state.cpp:1248`), so the next menu or base has it
 /// down; and in the jump no key opens a page or the pause menu.
@@ -5842,6 +6031,88 @@ quit
     // out of it.
     let ([x, y, z], _) = out.last.expect("the player's ship");
     assert!((85650.0 - z).abs() > 100.0, "the ship at {x}, {y}, {z}");
+}
+
+/// PT257: the same with King through the gate before the player. His jump is
+/// announced (`Msg0x25`), the mission takes him out of space (`OnShipJump`)
+/// and puts him beside the player at the arrival (`PlaceJumpersAtLaunch`).
+#[test]
+fn king_goes_through_the_gate_before_the_player_in_mission_2() {
+    let dir = std::env::temp_dir().join(format!("outpost-m02-ahead-{}", std::process::id()));
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-13278, 0, -80576],
+        rotate: [0, 0, 0],
+    };
+    let made = mission_user(&dir, (7, 2), &start, &["spe_he01_01"]);
+    LANDED_SHIP.set(0);
+    JUMPED_STAYS.set(0);
+    JUMP_GATE.set(Some("he01_to_he03"));
+    JUMPER.set("King");
+    LAND_SHIP_AFTER.set(Some((900, true)));
+    let script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 1000
+select he01_to_he03
+wait 5
+command USER_MANEUVER_DOCK
+wait 2200
+quit
+";
+    let out = fly_probe_with(
+        "m01-rt-ahead",
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|f, _| match f {
+            3000 => vec![ProbeInput::Key(0x43, true)],
+            3300 => vec![ProbeInput::Key(0x43, false)],
+            _ => Vec::new(),
+        },
+        None,
+        RAND_SEED,
+        9000,
+    );
+    LANDED_SHIP.set(0);
+    JUMP_GATE.set(None);
+    JUMPER.set("");
+    LAND_SHIP_AFTER.set(None);
+    let _ = fs::remove_dir_all(&dir);
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    // On the client until he enters the tunnel, then out of space, and in
+    // he03 again.
+    let there: Vec<bool> = out.landing.iter().map(Option::is_some).collect();
+    let mut runs = there.chunk_by(|a, b| a == b).map(|r| (r[0], r.len()));
+    let (leaves, away, back) = (runs.next(), runs.next(), runs.next());
+    println!("King: {leaves:?}, {away:?}, {back:?}");
+    assert!(leaves.is_some_and(|(there, n)| there && (40..=50).contains(&n)));
+    assert!(away.is_some_and(|(there, n)| !there && n > 500));
+    assert!(back.is_some_and(|(there, n)| there && n > 900));
+    let order: Vec<Option<usize>> = [
+        "comm_0451_rellan",
+        "inside_jumpgate",
+        "clear_waypoint",
+        // The player and King in he03, King within 3 km of the player.
+        "jumpcolorado_end",
+        "begin_scene",
+    ]
+    .iter()
+    .map(|name| fired(&out.mission, name))
+    .collect();
+    assert!(
+        order.iter().all(Option::is_some) && order.is_sorted(),
+        "{order:?} in {:#?}",
+        out.mission
+    );
 }
 
 /// Loads [`mission_user`]'s save into `base` and runs `clicks` there; `None`
@@ -6417,6 +6688,62 @@ fn a_landing_ship_flies_into_the_ring() {
         first * 30.0
     );
     assert!(landing[seen.len()..].iter().all(Option::is_none));
+}
+
+/// PT257: an NPC's ship that jumps through a gate or a hole leaves the client
+/// as it enters the tunnel (`SetJumpState(2)`), and the server, which waits
+/// for that (`bJumpedOut`), destroys it then. Nothing of it is left to the
+/// player, who had it as the target.
+#[test]
+fn a_jumping_ship_leaves_the_world() {
+    // A gate has a jump-out time, a hole none.
+    for (name, gate, pos, frames) in [
+        (
+            "m01-jump-gate",
+            "he01_to_he03",
+            [-13278, 0, -80576],
+            40..=50,
+        ),
+        (
+            "m01-jump-hole",
+            "he01_to_he03_hole",
+            [-55281, 0, -60828],
+            1..=5,
+        ),
+    ] {
+        let start = MissionStart::Space {
+            system: "he01",
+            pos,
+            rotate: [0, 0, 0],
+        };
+        LANDED_SHIP.set(0);
+        JUMPED_STAYS.set(0);
+        JUMP_GATE.set(Some(gate));
+        LAND_SHIP_AFTER.set(Some((300, true)));
+        let run = fly_scene(
+            name,
+            (7, 2),
+            &start,
+            &["key_save_first_save_game"],
+            &|s| s.to_owned(),
+            "wait 500\n",
+            u32::MAX,
+        );
+        let stays = JUMPED_STAYS.get();
+        LANDED_SHIP.set(0);
+        JUMP_GATE.set(None);
+        LAND_SHIP_AFTER.set(None);
+        let Some(out) = run else { return };
+        let all = out.landing.len();
+        let seen = out.landing.iter().take_while(|p| p.is_some()).count();
+        println!("{gate}: {seen} of {all} frames on the client, {stays} on the server");
+        assert!(all > 150, "{all} frames");
+        assert!(frames.contains(&seen), "{gate}: {seen} frames");
+        assert!(out.landing[seen..].iter().all(Option::is_none));
+        assert!(stays as usize <= seen + 3, "{stays} frames on the server");
+        // The frame it goes in still scanned it.
+        assert!(out.left_seen <= 1, "a target or a contact after that");
+    }
 }
 
 /// The player's ship lands a second after the NPC's, at the ring and
