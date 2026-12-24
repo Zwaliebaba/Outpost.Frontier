@@ -4978,7 +4978,7 @@ fn a_shot_ring_ends_a_ride_through_a_lane() {
                         field_00: create_id(b"li_gun01_mark01_ammo"),
                         field_04: ann.ship(),
                         object_id: ring,
-                        field_0c: shield_of(world, ring).0.into(),
+                        field_0c: shield_of(world, ring).0,
                         hit_position: [there.x, there.y, there.z],
                     }
                 };

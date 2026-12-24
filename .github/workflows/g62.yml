@@ -1,7 +1,8 @@
 name: Real clients
 
 # Gate G6.2: two OutpostFrontier.exe on one OutpostServer.exe, driven by oracle scripts
-# (apps/outpost-frontier/tests/g6_real_clients.rs and g6_real_clients_together.rs).
+# (apps/outpost-frontier/tests/g6_real_clients.rs, g6_real_clients_together.rs and, for the
+# pictures of the windows, g6_real_clients_windows.rs).
 on:
   # Every night on main, when it changed; a pull request runs it only when it changes the
   # session itself. By hand on any branch that has this file: "Run workflow" on the Actions
@@ -13,6 +14,7 @@ on:
       - ".github/workflows/g62.yml"
       - "apps/outpost-frontier/tests/g6_real_clients.rs"
       - "apps/outpost-frontier/tests/g6_real_clients_together.rs"
+      - "apps/outpost-frontier/tests/g6_real_clients_windows.rs"
       - "apps/outpost-frontier/tests/support/real_clients.rs"
   workflow_dispatch:
 
@@ -69,7 +71,7 @@ jobs:
         run: |
           cargo build --locked --release -p outpost-frontier -p outpost-server --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --release -p outpost-frontier --test g6_real_clients --test g6_real_clients_together --no-run
+          cargo test --locked --release -p outpost-frontier --test g6_real_clients --test g6_real_clients_together --test g6_real_clients_windows --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface's texts, beside the client (decision T21).
           cargo xtask catalog --out target\x86_64-pc-windows-msvc\release
@@ -87,7 +89,7 @@ jobs:
           OUTPOST_G62_OUT: ${{ runner.temp }}\g62
           # Each client prints where its frames' time went.
           OUTPOST_ORACLE_TIMING: "1"
-        run: cargo test --locked --release -p outpost-frontier --no-fail-fast --test g6_real_clients --test g6_real_clients_together -- --nocapture
+        run: cargo test --locked --release -p outpost-frontier --no-fail-fast --test g6_real_clients --test g6_real_clients_together --test g6_real_clients_windows -- --nocapture
       - name: Upload the records and pictures
         # The clients' and the server's records, their scripts and the screenshots; the copied
         # INI files are left out.
