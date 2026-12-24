@@ -335,6 +335,10 @@ wait 60
     [opening("Ann") + &ann, opening("Bob") + &bob]
 }
 
+fn must_show(name: &str, label: &str, must: &str) -> String {
+    format!("{name} {label}: must show {must}")
+}
+
 /// Each picture was taken and its texts are in it; the log says what else
 /// must be seen. The pictures that miss something.
 fn check(client: &Client, pictures: &[Picture]) -> Vec<String> {
@@ -342,7 +346,7 @@ fn check(client: &Client, pictures: &[Picture]) -> Vec<String> {
     let mut missing = Vec::new();
     println!("--- {}: the pictures", client.name);
     for (label, must, needed) in pictures {
-        println!("  {} {label}: must show {must}", client.name);
+        println!("  {}", must_show(client.name, label, must));
         let Some((_, texts)) = dumps.iter().find(|d| d.0 == *label) else {
             missing.push(format!("{} {label}: not taken", client.name));
             continue;
@@ -368,6 +372,13 @@ fn two_real_clients_open_every_window() {
     );
     let out = out.join("windows");
     std::fs::create_dir_all(out.join("meet")).unwrap();
+    let line =
+        |name: &'static str| move |(label, must, _): &Picture| must_show(name, label, must) + "\n";
+    let list = ANN
+        .iter()
+        .map(line("Ann"))
+        .chain(BOB.iter().map(line("Bob")));
+    std::fs::write(out.join("pictures.txt"), list.collect::<String>()).unwrap();
     let install = install_dir(&out, false);
     let mut server = Server::start(&bin.join("OutpostServer.exe"), &install, &out);
     let address = server.wait_for("Listening on ");

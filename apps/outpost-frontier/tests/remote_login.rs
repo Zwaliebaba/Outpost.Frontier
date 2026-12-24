@@ -5480,3 +5480,131 @@ fn every_window_says_what_it_should() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// The loot of a computer's ship that two players destroyed: each container
+/// is there for both, both reach for it at once, and what was in it is in
+/// one hold afterwards.
+#[test]
+fn two_players_reach_for_a_destroyed_ships_loot() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-npc-loot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    run("ann", Remote::real(server.clone()), |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            bob.frames(30);
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 200);
+            // The richer the players near by, the more a ship drops
+            // (`FSpaceSupport::PrepareLoot`).
+            {
+                let mut remote = ann.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let ids: Vec<u32> = logic.logic.players.active_ids().collect();
+                for id in ids {
+                    let cx = &mut logic.cx();
+                    game_logic::api::player::adjust_cash(cx, id, 2_000_000).unwrap();
+                }
+            }
+            // The containers with their contents, the same everywhere.
+            let floating = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let look = |w: &World| {
+                    let objects = w.objects_in(create_id(b"he01")).into_iter();
+                    let objects = objects.filter_map(|h| w.get(h));
+                    let loot = objects.filter_map(|o| match &o.data {
+                        KindData::Loot(l) => Some((o.simple.id, l.contents_arch, l.units)),
+                        _ => None,
+                    });
+                    loot.collect::<Vec<_>>()
+                };
+                let remote = ann.remote.borrow();
+                let served = look(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+                let sessions = [&ann.cx.core.session, &bob.cx.core.session];
+                let own = sessions.map(|s| look(s.as_ref().unwrap().world_ref()));
+                (own[0] == served && own[1] == served).then_some(served)
+            };
+            let mut loot = Vec::new();
+            for _ in 0..6 {
+                let players = [ann.ship(), bob.ship()];
+                let objects = &ann.cx.core.link.as_ref().unwrap().receiver.objects;
+                let ids = objects.bucket(ClientObjectKind::Ship).map(|(_, o)| o.id);
+                let far = |id: &u32| ann.distance(*id).unwrap_or(f32::MAX);
+                let nearest = ids
+                    .filter(|id| !players.contains(id))
+                    .min_by(|a, b| far(a).total_cmp(&far(b)));
+                let target = nearest.expect("traffic at the base");
+                for shots in 0..200 {
+                    let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                    let Some(ship) = world.find(target).and_then(|h| world.get(h)) else {
+                        break;
+                    };
+                    let at = ship.engine.position;
+                    if shots % 20 == 0 {
+                        put(ann, Vector::new(at.x, at.y + 150.0, at.z), Vector::ZERO);
+                        put(
+                            bob,
+                            Vector::new(at.x, at.y + 150.0, at.z + 60.0),
+                            Vector::ZERO,
+                        );
+                    }
+                    shoot(ann, target);
+                    shoot(bob, target);
+                    wait(ann, bob, 4);
+                }
+                wait(ann, bob, 40);
+                loot = floating(ann, bob).expect("the same for all");
+                if !loot.is_empty() {
+                    break;
+                }
+            }
+            assert!(!loot.is_empty(), "a ship that drops something");
+            let has = |g: &Game<'_, '_>, arch: u32| {
+                let hold = hold(g).into_iter().filter(|i| i.0 == arch);
+                hold.map(|i| i.1).sum::<i32>()
+            };
+            let archs: std::collections::BTreeSet<u32> = loot.iter().map(|l| l.1).collect();
+            let held = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let count = |&arch: &u32| has(ann, arch) + has(bob, arch);
+                archs.iter().map(count).collect::<Vec<i32>>()
+            };
+            let before = held(ann, bob);
+            ann.press("USER_COLLECT_LOOT");
+            bob.press("USER_COLLECT_LOOT");
+            both(ann, bob, "catch", 300, |ann, bob| {
+                floating(ann, bob).is_some_and(|l| l.is_empty())
+            });
+            wait(ann, bob, 60);
+            let caught = archs.iter().map(|arch| {
+                let units = loot.iter().filter(|l| l.1 == *arch).map(|l| l.2);
+                i32::try_from(units.sum::<u32>()).unwrap()
+            });
+            let after: Vec<i32> = before.iter().zip(caught).map(|(b, c)| b + c).collect();
+            assert_eq!(held(ann, bob), after, "{loot:x?}");
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
