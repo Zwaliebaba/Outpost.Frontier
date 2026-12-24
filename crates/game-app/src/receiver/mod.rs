@@ -3444,6 +3444,13 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
     /// record ([`Self::create_projectile`]).
     fn create_guided(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateGuided) {
+        // Outside single player the orientation travels as four bytes, which
+        // the receiver expands into the record (PT272).
+        let mut info = info.clone();
+        if !self.single_player {
+            info.orientation_sp = game_sim::protocol::expand_orientation(info.orientation);
+        }
+        let info = &info;
         let archetype = world
             .as_deref()
             .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
@@ -3531,8 +3538,7 @@ impl ClientReceiver {
     /// jump system). Before that the player's behaviour manager hears of the
     /// ship that goes (event 3): in a formation behind it the player's ship
     /// keeps the gate to follow through. Another ship's hand-over
-    /// and control exclusion, the targets' drop and the effects are not
-    /// ported yet (D1425).
+    /// and control exclusion are not ported yet (D1425).
     fn system_switch_out(
         &mut self,
         mut world: Option<&mut World>,
@@ -3872,6 +3878,14 @@ impl ClientReceiver {
 }
 
 impl PlayerState {
+    /// `StarSysEnter`'s music part (`star_sys.cpp:846-855`): what missions
+    /// ordered before, as in a base or in the system a jump leaves, and a
+    /// hit noted for the battle music are forgotten (PT266).
+    pub fn forget_music(&mut self) {
+        self.music.clear();
+        self.battle_noted = false;
+    }
+
     /// Whether the player's collisions are suppressed in the space frame of
     /// `dt` seconds, which it counts down (`StarSysCollisionFilter`'s test:
     /// up to and at the end).
@@ -4013,8 +4027,8 @@ fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::
 }
 
 /// A guided munition's launcher target (`SendServerCreateGuided`): the
-/// position minus 1e10 times the orientation's third column (the single
-/// player's float quaternion, w first), x and y's products stored to
+/// position minus 1e10 times the orientation's third column (the float
+/// quaternion, w first), x and y's products stored to
 /// floats before the add, z's kept on the FPU.
 fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     let r = |v: f64| v as f32;

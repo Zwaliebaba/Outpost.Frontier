@@ -930,7 +930,7 @@ pub fn tractor_objects(
 }
 
 /// The server's part of an AI's `Ship::set_target`, `EqObj::slot_44`,
-/// `Ship::slot_50`, `slot_54` or `EqObj::slot_4c` (the world's
+/// `Ship::slot_50`, `slot_54`, `EqObj::slot_4c` or `slot_40` (the world's
 /// `ServerRequest::Changed`, after the behaviour tick; the world made the
 /// change inside it): the players who can see the ship hear of it
 /// (`notify_set_target`, `notify_cruise`, `notify_thrusters`,
@@ -953,6 +953,9 @@ pub fn ai_changed(cx: &mut Cx<'_>, ship: ObjHandle, change: game_sim::object::wo
         }
         AiChange::Thrusters(on) => notify_thrusters(cx, system, id, on, 0),
         AiChange::Equip { equip, on } => notify_activate_equip(cx, system, id, equip, on, 0),
+        AiChange::Tractor { equip, target } => {
+            crate::replication::tractor_objects(cx, system, id, equip, &[target], 0);
+        }
     }
 }
 

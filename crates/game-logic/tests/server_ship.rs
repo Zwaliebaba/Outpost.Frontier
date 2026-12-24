@@ -763,6 +763,62 @@ fn weapons_offline_repairs_the_hull_and_the_disabled_launchers_after_a_minute() 
     }
 }
 
+/// PT278: `CSolar::init` takes the weapons of a system's own solars off
+/// line on a multiplayer server, which keeps them and repairs them after a
+/// minute; a mission's solar (`bDynamic`) is destroyed and stays so.
+#[test]
+fn a_missions_platform_is_destroyed_and_a_systems_own_repairs_itself() {
+    use game_logic::api::space_obj::{SolarInfo, create_solar};
+    use game_sim::object::world::SolarSpawn;
+    let Some((mut world, mut logic)) = setup("a mission's platform") else {
+        return;
+    };
+    let he01 = create_id(b"he01");
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    assert!(!cx.world.config().single_player);
+    let _ = content(&mut cx);
+    cx.world.load_system(he01);
+    let archetype = create_id(b"wplatform");
+    let own = SolarSpawn {
+        archetype,
+        nickname: create_id(b"own_platform"),
+        position: Vector::new(15000.0, 3000.0, -25000.0),
+        destructible: true,
+        ..SolarSpawn::default()
+    };
+    let own = cx.world.spawn_solar(he01, &own).expect("the own one");
+    let _ = cx.logic.objects.entry(cx.world, own);
+    let at = Vector::new(16000.0, 3000.0, -25000.0);
+    let missions = SolarInfo::new(he01, archetype, b"mission_platform", at);
+    let missions_id = create_solar(&mut cx, &missions).expect("the mission's");
+    let missions = cx.world.find(missions_id).expect("the mission's");
+    frame(&mut cx, he01, 1.0);
+    for h in [own, missions] {
+        let mut list = DamageList::new(CAUSE_GUN, 0, 0);
+        list.add_damage_entry(SUBOBJ_ID_ROOT, 0.0, Fate::None);
+        list.destroyed = true;
+        apply(&mut cx, h, &list);
+    }
+    let alive = |cx: &Cx<'_>, h| cx.world.get(h).is_some_and(|o| !o.dead);
+    assert!(alive(&cx, own));
+    assert!(!alive(&cx, missions), "the mission's platform is destroyed");
+    assert_eq!(cx.world.get(own).unwrap().simple.hit_pts, 0.0);
+    // A server updates a solar only while a player is near it, so the
+    // update is called here.
+    for _ in 0..65 {
+        frame(&mut cx, he01, 1.0);
+        let _ = ship::eq_obj_update(&mut cx, own, 1.0);
+        let _ = ship::eq_obj_update(&mut cx, missions, 1.0);
+    }
+    let o = cx.world.get(own).unwrap();
+    assert_eq!(o.simple.hit_pts, o.simple.max_hit_pts, "repaired");
+    assert!(!alive(&cx, missions), "nothing brings it back");
+    assert!(cx.world.find(missions_id).is_none_or(|h| !alive(&cx, h)));
+}
+
 #[test]
 fn a_repair_droid_repairs_the_most_damaged_item_every_two_seconds() {
     let Some((mut world, mut logic)) = setup("repair droid") else {

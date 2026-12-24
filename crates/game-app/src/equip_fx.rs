@@ -259,8 +259,10 @@ impl EquipFx {
         // A host handed over this frame is the client's still, under its id,
         // until the client points its object at the new handle.
         let hosts = &self.hosts;
+        let handles: std::collections::BTreeSet<ObjHandle> =
+            cx.objects.iter().filter_map(|(_, o)| o.handle).collect();
         let registered = |h: ObjHandle| {
-            cx.objects.iter().any(|(_, o)| o.handle == Some(h))
+            handles.contains(&h)
                 || hosts.get(&h).is_some_and(|&id| {
                     cx.world.held_handle(id) == Some(h)
                         && cx.objects.iter().any(|(_, o)| o.id == id)

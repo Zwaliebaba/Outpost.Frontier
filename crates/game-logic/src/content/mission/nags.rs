@@ -370,10 +370,10 @@ fn dist(
     }
     match *message {
         M::Heartbeat { .. } => {
-            if dist.target & ID_MASK != 0
-                && let Ok((p, _)) = api::space_obj::location(cx, dist.target)
-            {
-                dist.position = p;
+            if dist.target & ID_MASK != 0 {
+                // `GetLocation` gives the origin for one that is gone.
+                let at = api::space_obj::location(cx, dist.target);
+                dist.position = at.map_or(Vector::ZERO, |(p, _)| p);
             }
             if dist.armed {
                 return;

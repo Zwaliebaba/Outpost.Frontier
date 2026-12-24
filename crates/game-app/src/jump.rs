@@ -27,8 +27,8 @@
 //!   steps say when each starts and stops, and
 //!   [`Jumps::shake_amplitude`] how much the jump shakes the camera.
 //!
-//! Another ship's hand-over, the targets' drop and the player's behaviour
-//! event are not here yet (D1425).
+//! Another ship's hand-over to this connection as its jump begins is not
+//! here yet (D1425).
 
 use std::collections::BTreeMap;
 
@@ -470,6 +470,9 @@ pub enum JumpStep {
     /// State 2: the ship's `Action_JumpOut` comes off its list
     /// ([`World::end_jump_out`]).
     EnterTunnel { ship: ObjHandle },
+    /// Any other ship than the player's leaves the client there
+    /// (`Slot15c(true)`; PT257): its id.
+    Leave { ship: u32 },
     /// State 1 on the player's ship: the player camera
     /// (`RequestSpaceCameraMode("player")`).
     PlayerCamera,
@@ -754,6 +757,7 @@ impl Jumps {
                     // (`Slot15c(true)`); its jump goes with it.
                     if id != player {
                         done.push(id);
+                        out.push(JumpStep::Leave { ship: id });
                         out.push(JumpStep::Effect(JumpFx::End { ship: id }));
                     }
                 }

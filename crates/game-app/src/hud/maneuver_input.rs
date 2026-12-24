@@ -14,9 +14,6 @@
 //! `FClientShipGameobj::slot_5c`: `IServer::RequestEvent`) with the bar as
 //! the ship's request callback ([`HudRequestSlot`]); the receiver hands
 //! the answer back and [`apply`] runs the bar's `OnResult` with it first.
-//!
-//! Not yet: a strafe key's release finding another strafe key still held
-//! (`KeyMapIsCommandHeld`), D2005.
 
 use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, FaceOp, GotoOp, TrailOp};
 use game_sim::ai::world::StrafeDir;

@@ -447,6 +447,64 @@ fn the_ship_dealers_pads_hold_their_packages_ships() {
     assert!(runtime.ships.iter().all(|s| s.object.instance().is_none()));
 }
 
+/// PT256: a room's animations end with its runtime
+/// (`AnimScriptSetStopPlayback` in `~FRoomRuntime`), for every room that
+/// has some; entering it over and over keeps none.
+#[test]
+fn a_rooms_animations_end_with_it() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was checked");
+        return;
+    };
+    let host = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&host, &config, None);
+    let inputs = RuntimeInputs {
+        game: &data,
+        market: None,
+        player_ship_archetype: 0,
+        player_equipment: &[],
+        player_collision_groups: &[],
+        surface: (1024, 768),
+        light_archs: None,
+        lods: None,
+    };
+    let mut engine = engine(&root, (1024, 768));
+    let mut module = ScriptModule::new();
+    let mut reports = Reports::default();
+    let mut rand = neuron_core::rng::CrtRand::default();
+    let mut animated = 0;
+    // The first bases' rooms: each kind of room is among them.
+    for room in data
+        .bases
+        .bases
+        .iter()
+        .take(12)
+        .flat_map(|b| b.rooms.iter().flatten())
+    {
+        let room_data = RoomData::read(&host, &room.file, &mut module, &mut reports);
+        if room_data.animations.is_empty() {
+            continue;
+        }
+        let before = engine.animation().playback_count();
+        let mut runtime = room_runtime::create(
+            room.room_id,
+            room.base_id,
+            &room_data,
+            &inputs,
+            Some(&mut engine),
+            &mut reports,
+            &mut rand,
+        );
+        animated += engine.animation().playback_count() - before;
+        runtime.destroy(&mut engine);
+        assert!(runtime.animations.iter().all(Option::is_none));
+        assert_eq!(engine.animation().playback_count(), before);
+    }
+    assert!(animated > 0, "no room has an animation");
+}
+
 /// The owner's case (2026-12-03: the launch failed with a ship): Manhattan's
 /// cityscape with a player ship archetype. With `player_ship` enabled the
 /// player's pad holds the player's ship (the launch's `GfObjectShip`), and

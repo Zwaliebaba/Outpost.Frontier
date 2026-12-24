@@ -1018,16 +1018,19 @@ fn attach_rand_enc_npc(cx: &mut Cx<'_>, id: ControllerId, key: NpcShipKey) {
 
 /// `FindRandEncFormationNpc` (`MissionObject.cpp:2061-2094`): the first
 /// arm named `label` of any random encounter, its first ship that is a
-/// mission NPC and leads or flies alone.
+/// mission NPC and leads or flies alone. The C++ compares the label with
+/// the hex text of the arm's id (`ID_String::get_string`), so a label that
+/// is the formation's name (`<encounter>_frm0`) finds none.
 #[must_use]
 pub fn find_rand_enc_formation_npc(
     cx: &Cx<'_>,
     s: &MissionScript,
     label: &[u8],
 ) -> Option<NpcShipKey> {
-    let name = create_id(c_str(label));
+    let label = c_str(label);
+    let named = |id: u32| format!("0x{id:x}").as_bytes().eq_ignore_ascii_case(label);
     for enc in &s.object.rand_encs {
-        for arm in enc.arms.iter().filter(|a| a.name == name) {
+        for arm in enc.arms.iter().filter(|a| named(a.name)) {
             for member in &arm.members {
                 let Some(&key) = s.object.npc_objects.get(member) else {
                     continue;
