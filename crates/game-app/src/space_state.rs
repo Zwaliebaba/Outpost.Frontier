@@ -3593,6 +3593,18 @@ where
     let single_player = session.single_player();
     let mut world = session.world();
     follow_hand_overs(app, link, world);
+    // An object the server's tick freed without a word to the client yet
+    // (`Act_Destroy ..., SILENT`, a despawn): its record goes with the next
+    // delivery. The reference's client keeps the object until then, and with
+    // it what its effects are attached to; here they leave its instance
+    // before anything of the frame stops or kills one of them.
+    app.effects
+        .detach_orphans(&crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: &*world,
+            lod: None,
+            fields: None,
+        });
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
