@@ -3228,6 +3228,74 @@ fn a_waypoint_marker_draws_filled_then_outlined_over_the_depth() {
     assert_eq!(again[0].key.depth, Some((Compare::LessEqual, true)));
 }
 
+/// PT295: the waypoint's marker has no lights of its own, so the ambient
+/// light the draw before it left colours it. A nebula's shell and clouds,
+/// drawn before the near objects, leave it white, and the marker shows its
+/// full colour whatever the planets before them were lit by.
+#[test]
+fn a_marker_after_a_nebula_shows_its_full_colour() {
+    use neuron_client::engine::{
+        FanFog, FanRun, ModelMarker, ModelPass, SceneDrain, SceneDraw, SceneEffects,
+    };
+    /// `D3DRS_AMBIENT`.
+    const AMBIENT: u32 = 0x8B;
+    /// A nebula out of view: neither sheets nor clouds.
+    struct Nebula(bool);
+    impl SceneEffects<RecordingBackend> for Nebula {
+        fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+        fn scene_drain(&mut self, _: &mut dyn Camera) -> SceneDrain {
+            SceneDrain {
+                bolts: self.0.then_some(FanRun {
+                    fans: Vec::new(),
+                    fog: FanFog::Keep,
+                    alpha_ref: None,
+                    leaves_white: true,
+                }),
+                ..SceneDrain::default()
+            }
+        }
+    }
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.set_model_visible(ship, false);
+    let point = engine
+        .create_model(b"interface\\hud\\3dnavpoint.3db")
+        .expect("the nav point");
+    engine.set_model_pass(point, Some((ModelPass::Near, 1.0)));
+    let marker = ModelMarker {
+        color: [0xce, 0x5a, 0xff, 0xff],
+        outline: None,
+        size: 1.0,
+    };
+    engine.set_model_marker(point, Some(marker));
+    let mut ambient = |nebula: bool| {
+        {
+            let mut side = engine.render();
+            neuron_client::render::material::MaterialServices::set_render_state(
+                &mut side.stack,
+                AMBIENT,
+                0xff33_3333,
+            );
+        }
+        let before = engine.device().backend.draws.len();
+        engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut Nebula(nebula)),
+        );
+        let draws = &engine.device().backend.draws[before..];
+        assert_eq!(draws.len(), 1, "the marker");
+        let lighting = draws[0].constants.lighting.as_ref().expect("lit");
+        lighting.ambient
+    };
+    let (dim, full) = (ambient(false), ambient(true));
+    assert_ne!(dim, full);
+    assert_eq!(full.0, 0xffff_ffff);
+}
+
 /// [`Far`] with so narrow a view that the planet fills it: the sphere's
 /// finest level.
 struct Close;

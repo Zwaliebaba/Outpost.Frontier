@@ -1841,6 +1841,7 @@ fn band_frame(
                         fans: band::fans(&quads, texture),
                         fog: neuron_client::engine::FanFog::Keep,
                         alpha_ref: Some(5),
+                        leaves_white: false,
                     }],
                 });
             }

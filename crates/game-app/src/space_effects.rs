@@ -942,6 +942,7 @@ impl SpaceEffects {
                         fans: b.fans(position, orientation, 1.0, 1.0),
                         fog: FanFog::Keep,
                         alpha_ref: None,
+                        leaves_white: false,
                     }],
                 })
             })
@@ -1077,11 +1078,13 @@ impl SpaceEffects {
                 fans: quad_fans(sheets),
                 fog: FanFog::Keep,
                 alpha_ref: None,
+                leaves_white: n.fog_amount < 1.0,
             };
             let billboards = FanRun {
                 fans: quad_fans(quads),
                 fog: FanFog::Linear(n.exterior_fog()),
                 alpha_ref: Some(4),
+                leaves_white: true,
             };
             match key {
                 Some(key) => queued.push(QueuedFans {
