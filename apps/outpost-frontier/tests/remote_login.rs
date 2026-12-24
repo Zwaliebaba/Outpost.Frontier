@@ -67,15 +67,19 @@ use game_sim::protocol::{
 };
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
 use neuron_client::ui::control::{ControlMesh, MeshLoader};
-use neuron_client::ui::controls::fast_table::UiFastTable;
+use neuron_client::ui::controls::fast_table::{UiFastTable, UiScrollTable};
+use neuron_client::ui::controls::msg_win::MsgWin;
 use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
+use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
 use neuron_client::ui::services::{HudRecord, UiServices};
-use neuron_client::ui::tree::{ChildMessage, NodeId, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::tree::{
+    ChildMessage, DrawHost, NodeId, Property, QuadHost, Ui, VISIBLE, Widget,
+};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
-use neuron_core::catalog::{TextCatalog, TextCatalogs};
+use neuron_core::catalog::{CLIENT_MODULES, TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
@@ -1059,6 +1063,16 @@ fn run_on(
     shared: Rc<RefCell<Option<Remote>>>,
     test: impl FnOnce(&mut Game<'_, '_>, &UserPaths),
 ) {
+    run_with(name, shared, None, test);
+}
+
+/// [`run_on`] with the interface's texts.
+fn run_with(
+    name: &str,
+    shared: Rc<RefCell<Option<Remote>>>,
+    texts: Option<Rc<TextCatalogs>>,
+    test: impl FnOnce(&mut Game<'_, '_>, &UserPaths),
+) {
     if !data_dir().join("INTERFACE").is_dir() {
         println!("notice: outdir/ has no data; nothing was run");
         return;
@@ -1067,10 +1081,15 @@ fn run_on(
     let _ = fs::remove_dir_all(&dir);
     let paths = UserPaths::at(dir);
     let mut ui = Ui::new(Surface::new(1024, 768));
+    let windows = texts.is_some();
+    ui.catalogs = texts;
     ui.services = Box::new(DataFiles);
     ui.mesh_loader = Some(Box::new(NoMesh));
     boot_interface::register(&mut ui.factory);
     neuronet::register(&mut ui.factory);
+    if windows {
+        boot_interface::create(&mut ui);
+    }
 
     // The client's game data is its in-process server's.
     let (data, address) = {
@@ -5089,6 +5108,374 @@ fn a_destroyed_player_loses_the_goods_and_keeps_the_guns() {
             bob.respawn();
             assert_eq!(all.map(|name| has(bob, name)), [1, 3, 0]);
             assert_eq!(purse(bob), money);
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The client's texts from their sources in `outdir/data/text`, as `cargo
+/// xtask catalog` builds them.
+fn real_texts() -> Rc<TextCatalogs> {
+    let catalog = |text: String| {
+        let module: toml::Table = text.parse().expect("the module's TOML");
+        let mut catalog = TextCatalog::new();
+        let table = |name: &str| module.get(name).and_then(toml::Value::as_table);
+        for (id, value) in table("strings").into_iter().flatten() {
+            let text = wide(value.as_str().unwrap_or_default());
+            catalog.add_string(id.parse().unwrap(), text).unwrap();
+        }
+        for (id, value) in table("cards").into_iter().flatten() {
+            // The cards keep their byte order mark.
+            let units = wide(&format!("\u{feff}{}", value.as_str().unwrap_or_default()));
+            let bytes = units.into_iter().flat_map(u16::to_le_bytes).collect();
+            catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+        }
+        catalog
+    };
+    let mut catalogs = TextCatalogs::new();
+    for module in CLIENT_MODULES {
+        let file = data_dir().join("text").join(format!("{module}.toml"));
+        catalogs.register(fs::read_to_string(file).ok().map(catalog));
+    }
+    Rc::new(catalogs)
+}
+
+/// What the shown widgets below `root` say, each with its name.
+fn shown(ui: &Ui, root: NodeId) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut open = vec![root];
+    while let Some(id) = open.pop() {
+        let Some(node) = ui.node(id).filter(|n| n.flags & VISIBLE != 0) else {
+            continue;
+        };
+        open.extend(ui.children(id));
+        let table = |t: &UiFastTable| {
+            let rows = t.cells.chunks(t.column_edges.len());
+            let rows = rows.map(|row| {
+                row.iter()
+                    .map(|c| plain(&c.source))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            });
+            rows.collect::<Vec<_>>().join(" / ")
+        };
+        let text = if let Some(t) = ui.widget::<UiFastTable>(id) {
+            table(t)
+        } else if let Some(t) = ui.widget::<UiScrollTable>(id) {
+            table(&t.table)
+        } else if let Some(t) = ui.widget::<UiRichTextWin>(id) {
+            plain(&t.win.content)
+        } else if let Some(t) = ui.widget::<MsgWin>(id) {
+            plain(&t.win.content)
+        } else if let Some(t) = ui.widget::<RichTextWin>(id) {
+            plain(&t.content)
+        } else {
+            let text = game_app::oracle::tree::node_text(ui, id);
+            text.map(String::from_utf16_lossy).unwrap_or_default()
+        };
+        if !text.trim_matches([' ', ';', '/', '\0']).is_empty() {
+            out.push((String::from_utf8_lossy(node.name()).into_owned(), text));
+        }
+    }
+    out
+}
+
+/// A draw without a renderer: some windows ask for their numbers and lay
+/// themselves out as they are drawn.
+struct Draws(QuadHost);
+
+impl DrawHost for Draws {
+    fn quads(&mut self) -> &mut neuron_client::ui::quad_batch::QuadBatcher {
+        &mut self.0.quads
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// The panels of the bar by their commands.
+const MAP: u32 = 0x63;
+const STATUS: u32 = 0x65;
+const INVENTORY: u32 = 0x66;
+const LOG: u32 = 0x67;
+const CHAT: u32 = 0x68;
+const GROUP: u32 = 0x69;
+const INFO: u32 = 0x6a;
+
+/// Everything the client's windows say now, once with each of `texts`.
+fn says(game: &mut Game<'_, '_>, what: &str, texts: &[&str]) {
+    for _ in 0..2 {
+        game.frames(30);
+        game.ui().draw_all(&mut Draws(QuadHost::default()));
+    }
+    let roots: Vec<NodeId> = game.ui().registered().collect();
+    let roots = roots
+        .into_iter()
+        .filter(|&id| game.cx.interface.parent(id).is_none());
+    let said: Vec<_> = roots.flat_map(|id| shown(&game.cx.interface, id)).collect();
+    for text in texts {
+        let there = said.iter().any(|(_, t)| t.contains(text));
+        assert!(there, "{what} does not say {text:?}: {said:#?}");
+    }
+}
+
+/// The panel opened, read and closed.
+fn panel(game: &mut Game<'_, '_>, what: &str, command: u32, texts: &[&str]) {
+    let events = Rc::clone(&game.cx.core.events);
+    assert!(dispatch(game.ui(), &events, command, 1), "{what} opens");
+    says(game, what, texts);
+    assert!(dispatch(game.ui(), &events, command, 1), "{what} closes");
+    game.frames(60);
+}
+
+/// Every window two players use on a server, with the interface's own
+/// texts and something in it: the dealers, the job board, the bar's seven
+/// panels in the base and in space, the cargo scanner and the trade. (How
+/// they look is in the pictures of `g6_real_clients_windows.rs`.)
+#[test]
+fn every_window_says_what_it_should() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-windows-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    let remote = Rc::new(RefCell::new(Some(remote)));
+    let texts = real_texts();
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let own = [
+        "INVENTORY",
+        "SHIP INFOCARD",
+        "Civilian Starflier",
+        "Justice Mk I (Class 1)",
+        "Gun/Missile-Class 2",
+        "Gun/Missile-Class 3",
+        "Mine",
+        "Countermeasure",
+        "Cargo Space",
+    ];
+    let first = Some(Rc::clone(&texts));
+    run_with("ann", Rc::clone(&remote), first, |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        let trader = Dealer::open(ann, 1, 0);
+        let welcome = ["DEALER", "WELCOME TO THE", "PLANET WHITEHARBOR"];
+        says(ann, "the commodity trader", &welcome);
+        says(ann, "its list", &["COMMODITY TRADER", "Boron", "$155"]);
+        assert!(trader.buy_good(ann, "commodity_oxygen") < 0);
+        let bought = [
+            "Oxygen",
+            "BUY",
+            "Select Quantity",
+            "Total:",
+            "CREDITS $1,995",
+        ];
+        says(ann, "a purchase", &bought);
+        Dealer::open(ann, 3, 0);
+        says(ann, "the equipment dealer", &welcome);
+        says(
+            ann,
+            "its list",
+            &["EQUIPMENT DEALER", "Lavablade Mk I (Class 1)", "$500"],
+        );
+        // The player's own mounts beside it (PT294).
+        says(ann, "the own list", &own[3..]);
+        Dealer::open(ann, 2, 0);
+        let package = [
+            "Cargo Transfer",
+            "SHIP PRICE $7,600",
+            "more credits to purchase the ship.",
+            "Cruise Disruptor",
+            "Justice Mk I (Class 1)",
+        ];
+        says(ann, "the ship dealer's package", &package);
+        ann.pause_menu(1);
+        ann.character_page();
+        ann.load_the_first();
+        ann.stand_in_the_base();
+
+        run_with("bob", remote, Some(texts), |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            wait(ann, bob, 60);
+            give_ship_models(ann);
+            give_ship_models(bob);
+            ann.type_line("/invite Bob");
+            wait(ann, bob, 30);
+            let invitation = [
+                "ATTENTION REQUIRED",
+                "You have received a group invitation from:",
+                "ACCEPT INVITATION",
+                "DECLINE INVITATION",
+            ];
+            panel(bob, "the invitation", GROUP, &invitation);
+            assert!(bob.cx.core.chat.borrow_mut().answer_request(true));
+            wait(ann, bob, 30);
+            ann.type_line("/g hello group");
+            wait(ann, bob, 30);
+
+            // The board, whose first job Ann takes for both.
+            let base = ann.cx.core.location.current_base;
+            let input = |ann: &Game<'_, '_>| {
+                let location = &ann.cx.core.link.as_ref().unwrap().receiver.location;
+                let offers = &location.base(base)?.mission_offers;
+                offers.complete.then(|| MissionVendorInput {
+                    offers: offers.values().cloned().collect(),
+                    ship_arch_id: 1,
+                    no_missions_reason: location.vendor_why_empty,
+                })
+            };
+            both(ann, bob, "offers", 900, |ann, _| input(ann).is_some());
+            let offers = input(ann).unwrap();
+            let board = mission_vendor::open(ann.ui(), offers).expect("the board");
+            let window = ann.ui().widget::<NnMissionVendor>(board).unwrap();
+            let summary = window.summary_boxes[0].expect("on the first page");
+            let accept = window.accept_button.unwrap();
+            for from in [summary, accept] {
+                if from == accept {
+                    let job = [
+                        "JOB BOARD",
+                        "ACCEPT JOB",
+                        "Cinderwell System",
+                        "Difficulty : ",
+                    ];
+                    says(ann, "the job board", &job);
+                }
+                let click = Property::FromChild {
+                    msg: 0x26,
+                    from,
+                    value: 0,
+                };
+                ann.ui().property(board, click);
+            }
+            wait(ann, bob, 120);
+
+            let chat = [
+                "PRIVATE CHANNELS (2)",
+                "BROADCAST CHANNELS",
+                "Group Channel",
+                "System Channel",
+                "Ann;;;",
+                "Bob;;;",
+                ";1;1;Cinderwell",
+                "Ann: hello group",
+            ];
+            let group = ["LEAVE GROUP", "There are no outstanding trade requests"];
+            let map = ["CINDERWELL", "OBJECTIVE 1", "Abort Mission"];
+            let status = [
+                "PLAYER STATUS",
+                "REPUTATION",
+                "Helion Police, Inc.",
+                "Current Level:",
+                "Bases Visited:",
+            ];
+            let log = ["NEURAL NET LOG", "OBJECTIVE:", "Reward : "];
+            let base = [
+                "CURRENT INFORMATION",
+                "Planet Whiteharbor",
+                "Ships For Sale",
+            ];
+            // Bob, who did not take the job himself, and Ann in space.
+            panel(
+                bob,
+                "the map in the base",
+                MAP,
+                &[&map[..], &["Launch to space"]].concat(),
+            );
+            panel(bob, "the status", STATUS, &status);
+            panel(
+                bob,
+                "the inventory",
+                INVENTORY,
+                &[&own[..], &["CREDITS $2,000"]].concat(),
+            );
+            panel(bob, "the log", LOG, &log);
+            panel(bob, "the chat", CHAT, &chat);
+            panel(bob, "the group", GROUP, &group);
+            panel(bob, "the information", INFO, &base);
+
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 200);
+            let meet = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>| {
+                let place = Vector::new(15000.0, 3000.0, -25000.0);
+                put(ann, place, Vector::ZERO);
+                put(
+                    bob,
+                    Vector::new(place.x, place.y, place.z - 200.0),
+                    Vector::ZERO,
+                );
+                wait(ann, bob, 60);
+                let list = ann.ui().find_by_name(contact_list::NAME).unwrap();
+                let list = ann.ui().widget_mut::<contact_list::HudContactList>(list);
+                list.unwrap().pending_select = Some(bob.ship());
+                wait(ann, bob, 10);
+            };
+            meet(ann, bob);
+            panel(ann, "the map in space", MAP, &map);
+            panel(ann, "the status", STATUS, &status);
+            panel(
+                ann,
+                "the inventory",
+                INVENTORY,
+                &[&own[..], &["CREDITS $1,995"]].concat(),
+            );
+            panel(ann, "the log", LOG, &log);
+            panel(ann, "the chat", CHAT, &chat);
+            panel(ann, "the group", GROUP, &group);
+            let target = ["STARFLIER", "Pilot: Bob", "ATTITUDE: ", "Shield: 100"];
+            panel(ann, "the target's information", INFO, &target);
+
+            meet(ann, bob);
+            ann.press("USER_SCAN_CARGO");
+            wait(ann, bob, 30);
+            says(ann, "the scanner", &["SCAN CARGO", "Civilian Starflier"]);
+            ann.press("USER_CANCEL");
+            wait(ann, bob, 60);
+
+            // The ships drift meanwhile, and a request ends beyond 1500 m.
+            meet(ann, bob);
+            ann.press("USER_TRADE_REQUEST");
+            wait(ann, bob, 30);
+            let request = ["You have received a trade request from:", "ACCEPT REQUEST"];
+            panel(bob, "the trade request", GROUP, &request);
+            assert!(bob.cx.core.chat.borrow_mut().answer_request(true));
+            wait(ann, bob, 90);
+            let book = trade::book(ann.ui()).expect("the trade");
+            assert!(book.pick(Side::Mine, (0, 0)), "the credits");
+            book.set_quantity(123);
+            book.accept_quantity();
+            wait(ann, bob, 60);
+            let trade = [
+                "TRADE",
+                "Ann",
+                "Bob",
+                "NOT ACCEPTED",
+                "ACCEPT TRADE",
+                "CREDITS $",
+                "123",
+                "Shield Battery",
+                "Nanobots",
+            ];
+            says(ann, "Ann's trade", &trade);
+            says(bob, "Bob's trade", &trade);
         });
     });
     let _ = fs::remove_dir_all(server);
