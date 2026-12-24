@@ -862,14 +862,16 @@ pub fn step_system(cx: &mut Cx<'_>, system: u32, dt: f32) -> u32 {
     iterations
 }
 
-/// `Server_StepSystems`: each distinct system of the active players, in
-/// session order, once; a system id with no entry is skipped. A
-/// multiplayer server's `AnimDB::Update` runs inside the world's step. The
+/// `Server_StepSystems` (`IServerImpl.cpp:4244`): on a multiplayer server
+/// `AnimDB::Update` first, once for the frame ([`World::frame_anim`]); then
+/// each distinct system of the active players, in session order, once; a
+/// system id with no entry is skipped. The
 /// frame loop advances the global time (`Timing::UpdateGlobalTime`,
 /// `World::update_global_time`), not this. With the harness's
 /// [`ServerWorld::step_system`] set, that system alone is stepped.
 pub fn step_systems(cx: &mut Cx<'_>, dt: f32) {
     initialize(cx);
+    cx.world.frame_anim(dt);
     // The harness's system alone (`GOracleSimHooks.StepSystemId`).
     let forced = cx.logic.server_world.step_system;
     if forced != 0 {

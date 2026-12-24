@@ -271,6 +271,7 @@ fn asteroid_fields_against_the_oracle() {
     }
     let mut summary = String::new();
     let mut failures = Vec::new();
+    let (mut replayed, mut all_cubes) = (0, 0);
     for s in scenarios() {
         let Some(file) = first_run(&dir, &s.name, "asteroids.jsonl") else {
             let _ = writeln!(summary, "{}: no asteroids.jsonl", s.name);
@@ -351,6 +352,8 @@ fn asteroid_fields_against_the_oracle() {
                 ticks_same += 1;
             }
         }
+        replayed += 1;
+        all_cubes += cubes_made;
         let line = format!(
             "{}: {fields} fields, {cubes_made} cubes made in the oracle, cube states equal on \
              {ticks_same} of {} ticks, first difference {first_diff:?}, {} differences",
@@ -368,8 +371,14 @@ fn asteroid_fields_against_the_oracle() {
             failures.push(s.name.clone());
         }
     }
+    let _ = writeln!(
+        summary,
+        "asteroid fields: {replayed} scenarios, {all_cubes} cubes made in the oracle"
+    );
     println!("{summary}");
     let _ = fs::write(dir.join("rust-field-replay.txt"), &summary);
+    assert!(replayed > 0, "no asteroid fields in {}", dir.display());
+    assert!(all_cubes > 0, "no cube made in {}", dir.display());
     assert!(failures.is_empty(), "asteroid fields differ: {failures:?}");
 }
 
@@ -399,11 +408,13 @@ fn docking_points_against_the_oracle() {
     }
     let mut summary = String::new();
     let mut failures = Vec::new();
+    let (mut recorded, mut all_activations, mut all_compared) = (0, 0, 0);
     for s in scenarios() {
         let Some(file) = first_run(&dir, &s.name, "dock.jsonl") else {
             let _ = writeln!(summary, "{}: no dock.jsonl", s.name);
             continue;
         };
+        recorded += 1;
         let records = read_lines(&file);
         if records.is_empty() {
             let _ = writeln!(summary, "{}: no docking point in the oracle", s.name);
@@ -535,6 +546,8 @@ fn docking_points_against_the_oracle() {
                 diffs.extend(switch(&mut world, h, r).map(|d| format!("tick {tick}: {d}")));
             }
         }
+        all_activations += activations;
+        all_compared += compared;
         let line = format!(
             "{}: {activations} activations, {updates} point updates, {compared} compared, {} \
              differences",
@@ -551,7 +564,16 @@ fn docking_points_against_the_oracle() {
             failures.push(s.name.clone());
         }
     }
+    let _ = writeln!(
+        summary,
+        "docking points: {recorded} scenarios recorded, {all_activations} activations, \
+         {all_compared} point updates compared"
+    );
     println!("{summary}");
     let _ = fs::write(dir.join("rust-dock-replay.txt"), &summary);
+    assert!(recorded > 0, "no dock.jsonl in {}", dir.display());
+    // `content_dock` opens and closes a station's berth.
+    assert!(all_activations > 0, "no docking point was switched");
+    assert!(all_compared > 0, "no docking point was compared");
     assert!(failures.is_empty(), "docking points differ: {failures:?}");
 }

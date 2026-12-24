@@ -60,7 +60,7 @@ jobs:
           # The runners differ in speed, so compare two runs only on the same processor.
           $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
           Write-Host "Processor: $cpu"
-          "Processor: $cpu. Runners differ in speed by about a third: compare two runs' milliseconds only when both name the same processor.`n" >> $env:GITHUB_STEP_SUMMARY
+          "Processor: $cpu. Runners differ in speed by two thirds and more: compare two runs' milliseconds only when both name the same processor. Each run also times two fixed pieces of work; how well the mean as a multiple of them holds between processors is not known yet.`n" >> $env:GITHUB_STEP_SUMMARY
           $runs = @($env:PILOTS.Split(' ') | ForEach-Object { @{ pilots = $_; slow = '' } })
           if ($env:SLOW) { $runs += @{ pilots = $env:PILOTS.Split(' ')[-1]; slow = $env:SLOW } }
           $failed = $false

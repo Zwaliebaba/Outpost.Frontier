@@ -1906,6 +1906,20 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// Whether a system is on the best path and on the player's waypoints,
+    /// the player's own always (`AddJumpLink`'s tests of a link's ends).
+    fn link_ends(&self) -> impl Fn(u32) -> (bool, bool) + 'static {
+        let player = self.input.player_system;
+        let route = self.input.route_systems.clone();
+        let waypoints: Vec<u32> = self.input.waypoints.iter().map(|w| w.system).collect();
+        move |system| {
+            (
+                system == player || route.contains(&system),
+                system == player || waypoints.contains(&system),
+            )
+        }
+    }
+
     /// `EnterUniverseView` (`nn_navmap_view.cpp:374`): view 0, the base
     /// list's and legend's filter mode back to 0 (the info card's to its
     /// saved one), the items cleared and the stars built with the jump
@@ -1922,16 +1936,7 @@ impl NeuroNetNavMap {
         self.map.clear_items(ui);
         self.system_items_pending = false;
         if let Some(universe) = self.input.universe.clone() {
-            let player = self.input.player_system;
-            let route_systems = self.input.route_systems.clone();
-            let waypoint_systems: Vec<u32> =
-                self.input.waypoints.iter().map(|w| w.system).collect();
-            let on_path = |system: u32| {
-                (
-                    system == player || route_systems.contains(&system),
-                    system == player || waypoint_systems.contains(&system),
-                )
-            };
+            let on_path = self.link_ends();
             self.map
                 .build_universe_items(ui, &universe, &self.input.universe_visits, &on_path);
         }
@@ -3182,6 +3187,14 @@ impl NeuroNetNavMap {
         hide(ui, self.c.clear_all_button, hide_all);
         hide(ui, self.c.clear_all_text, hide_all);
         self.refresh_objectives(ui);
+        // `BuildJumpLinks`, which the universe view alone has.
+        if self.view_mode == 0
+            && let Some(universe) = self.input.universe.clone()
+        {
+            let on_path = self.link_ends();
+            self.map
+                .build_jump_links(&universe, &self.input.universe_visits, &on_path);
+        }
     }
 
     /// The clicked item's place for a waypoint or a route (an item that is
@@ -4297,8 +4310,6 @@ impl Widget for NeuroNetNavMap {
                 self.statics.filter_mode,
                 self.view_mode,
                 self.transition,
-                0,
-                0.0,
             );
         }
         if shown(ui, c.option_bridge) {
@@ -5391,6 +5402,44 @@ mod tests {
         let m = nav(&ui, id);
         assert!(m.input.waypoints.is_empty() && m.best_path_objectives);
         assert!(!shown(&ui, c.clear_all_button));
+    }
+
+    /// PT249: "Clear all waypoints" in the universe view gives the links
+    /// between the waypoints' systems their plain colour at once, and the
+    /// player's marker on its star is not turned with the ship.
+    #[test]
+    fn the_universe_forgets_the_waypoints_links_with_them() {
+        let mut input = switch_input();
+        input.waypoints = vec![NavMapWaypoint {
+            auto_id: 1,
+            system: 2,
+            ..NavMapWaypoint::default()
+        }];
+        input.place.last_orientation = neuron_core::math::Matrix::from_rows([
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ]);
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, input);
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        nav_mut(&mut ui, id).drawn_once = true;
+        // The side panels are in place.
+        run(&mut ui, 14);
+        let heading = |ui: &Ui| {
+            let map = &nav(ui, id).map;
+            map.items[map.player_item.expect("the marker")].heading
+        };
+        let link = |ui: &Ui| nav(ui, id).map.jump_links[0].kind;
+        assert!((heading(&ui) - 90.0).abs() < 1e-3 || (heading(&ui) - 270.0).abs() < 1e-3);
+        let c = nav(&ui, id).c.clone();
+        click(&mut ui, id, c.universe_button);
+        run(&mut ui, 26);
+        assert_eq!(nav(&ui, id).view_mode, 0);
+        assert_eq!(heading(&ui), 0.0);
+        assert_eq!(link(&ui), 1);
+        click(&mut ui, id, c.clear_all_button);
+        assert_eq!(link(&ui), 0);
     }
 
     fn card_text(ui: &Ui, c: &Controls) -> String {

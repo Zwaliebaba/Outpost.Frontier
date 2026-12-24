@@ -398,6 +398,40 @@ fn the_maps_camera_is_fitted_to_the_frame_on_the_screen() {
     );
 }
 
+/// PT249: `DrawLabels` in a transition. A zoom takes the names along with
+/// their objects from its first frame; a switch of the view fades them, out
+/// of the view that goes and into the system view that comes.
+#[test]
+fn the_names_go_with_a_zoom_and_fade_with_a_switch() {
+    let (mut ui, _) = ui_with(&[]);
+    let _ = crate::test_fonts::paged_text(&mut ui);
+    let mut state = MapState::default();
+    state.build_system_items(&mut ui, &input(), false);
+    let planet = state.items.iter().position(|i| i.item_type == 2);
+    let planet = &mut state.items[planet.expect("the planet")];
+    planet.strid_name = 10;
+    planet.position = [28_000.0, 0.0, 0.0];
+    state.zoom_scale = 2.0;
+    // The name's place and its colour's alpha.
+    let mut drawn = |towards: i32, ease: f32, transition: bool| {
+        state.transition_view = towards;
+        state.transition_ease = ease;
+        state.draw_labels(&mut ui, &mut Host::default(), 0, 1, transition);
+        let [rect] = state.label_rects[..] else {
+            panic!("one name");
+        };
+        let colour = ui.fonts.as_ref().expect("fonts").atlas.draw_color;
+        (rect.x, colour.to_le_bytes()[3])
+    };
+    let near = |a: (f32, u8), b: (f32, u8)| {
+        assert!((a.0 - b.0).abs() < 1e-6 && a.1 == b.1, "{a:?}, {b:?}");
+    };
+    near(drawn(0, 0.0, false), (0.05, 0xff));
+    near(drawn(2, 0.25, true), (0.1, 0xff));
+    near(drawn(0, 0.8, true), (0.05, 50));
+    near(drawn(1, 0.4, true), (0.05, 152));
+}
+
 /// `DrawGroupMarkers`: a member where the player is has the green marker at
 /// the player's place, of the player's marker's size, in the zones' plane.
 #[test]

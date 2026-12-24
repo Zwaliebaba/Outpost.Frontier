@@ -62,6 +62,7 @@ use neuron_client::ui::services::{HudRecord, UiServices};
 use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
+use neuron_core::catalog::{TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
@@ -176,8 +177,23 @@ struct Remote {
     left: u32,
     /// The characters of the account.
     characters: Vec<CharacterRecord>,
+    /// What it does with the next character's requests.
+    characters_mode: Characters,
     /// The server keeps the connection and does nothing more.
     silent: bool,
+}
+
+/// What the scripted server does with the requests to create and delete a
+/// character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Characters {
+    Served,
+    /// No name is free.
+    CreateRefused,
+    /// A create gets no answer.
+    CreateUnanswered,
+    /// The list comes back as it was.
+    DeleteRefused,
 }
 
 impl Remote {
@@ -203,6 +219,7 @@ impl Remote {
             logins: Vec::new(),
             left: 0,
             characters: Vec::new(),
+            characters_mode: Characters::Served,
             silent: false,
         }
     }
@@ -282,7 +299,12 @@ impl Remote {
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::CreateNewChar(c))),
                 } => {
                     // A name in use is refused with an empty list.
-                    if self.characters.iter().any(|o| o.name == c.name) {
+                    if self.characters_mode == Characters::CreateUnanswered {
+                        continue;
+                    }
+                    if self.characters_mode == Characters::CreateRefused
+                        || self.characters.iter().any(|o| o.name == c.name)
+                    {
                         (connection, CharacterInfo::default().into())
                     } else {
                         self.characters.push(CharacterRecord {
@@ -297,7 +319,9 @@ impl Remote {
                     connection,
                     message: MultiplayerToServer(ToServer::Client(ClientMessage::DestroyChar(d))),
                 } => {
-                    self.characters.retain(|c| c.character_id != d.character_id);
+                    if self.characters_mode != Characters::DeleteRefused {
+                        self.characters.retain(|c| c.character_id != d.character_id);
+                    }
                     (connection, self.list())
                 }
                 TransportEvent::Message {
@@ -840,10 +864,15 @@ impl Game<'_, '_> {
 
     /// The first character of the page loaded into its base.
     fn load_the_first(&mut self) {
+        self.load_row(1);
+    }
+
+    /// The character in the page's table row loaded into its base.
+    fn load_row(&mut self, row: u32) {
         let table = self.find::<UiFastTable>().unwrap();
         self.ui().with_widget(table, (), |w, ui| {
             let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
-            t.select_row(ui, table, 1);
+            t.select_row(ui, table, row);
         });
         self.click(char_select::CMD_LOAD);
         // The page's request leaves the menu's scene before the character is
@@ -900,8 +929,8 @@ impl Game<'_, '_> {
         waited
     }
 
-    /// The error box that comes up dismissed.
-    fn dismiss_error(&mut self, what: &str) -> String {
+    /// The error box that comes up dismissed, with its text.
+    fn click_error(&mut self, what: &str) -> String {
         self.until(what, |g| error::find(g.ui()).is_some());
         let ui = self.ui();
         let id = error::find(ui).unwrap();
@@ -909,6 +938,12 @@ impl Game<'_, '_> {
         let text = ui.widget::<TextControlWidget>(text).unwrap();
         let text = String::from_utf16_lossy(text.text.text.text().unwrap_or_default());
         assert!(error::click_okay(ui, id));
+        text
+    }
+
+    /// The error box of a connection's end dismissed.
+    fn dismiss_error(&mut self, what: &str) -> String {
+        let text = self.click_error(what);
         self.until("end of the connection", |g| g.cx.core.link.is_none());
         text
     }
@@ -1118,6 +1153,14 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         })
         .to_vec();
     run("characters", remote, |game, _| {
+        // The boxes' texts, by their ids.
+        let mut texts = TextCatalog::new();
+        for id in [0x738, 0x73b, 0x73c] {
+            texts.add_string(id, wide(&format!("{id:x}"))).unwrap();
+        }
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(texts));
+        game.ui().catalogs = Some(Rc::new(catalogs));
         to_the_server_page(game);
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
@@ -1156,26 +1199,73 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
-        // A new one: a name the server refuses keeps the page, here one the
-        // player agreed to replace.
+        // A new one: a name the server refuses keeps the page.
+        let mode = |game: &mut Game, mode| {
+            game.remote.borrow_mut().as_mut().unwrap().characters_mode = mode;
+        };
         game.click(char_select::CMD_NEW);
-        game.type_name("Juni");
-        game.answer(prompt::PromptBox::Yes);
-        game.until("refused name", |g| error::find(g.ui()).is_some());
-        let refused = error::find(game.ui()).unwrap();
-        assert!(error::click_okay(game.ui(), refused));
+        mode(game, Characters::CreateRefused);
+        game.type_name("Nova");
+        let text = game.click_error("refused name");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
         game.type_name("Nova");
         let page = game.character_page();
         // Still by rank.
         assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
 
+        // Juni replaced (D1315). The old one that stays leaves nothing
+        // created and leads back to the character page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::DeleteRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused delete");
+        assert_eq!(text, "73b", "the character was not destroyed");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
+        // A new one refused after the delete: the player is told and still
+        // on the page, where Juni is no name of his any more.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused name after the delete");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
+        game.type_name("Juni");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "Juni", "trent"]);
+
+        // No answer after the delete: the player is told before the server
+        // page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateUnanswered);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        game.pace.set(20.0);
+        let text = game.click_error("no answer after the delete");
+        assert_eq!(text, "73c", "no list of the characters");
+        game.pace.set(1.0);
+        game.until("server page after it", Game::on_server_page);
+        mode(game, Characters::Served);
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent"]);
+
         // Escape leaves the server at once.
+        let left = game.remote.borrow().as_ref().unwrap().left;
         game.ui()
             .widget_mut::<PageCharacterSelect>(page)
             .unwrap()
             .on_event(0xf);
         game.until("logout", |g| {
-            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+            g.remote
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.left == left + 1)
         });
         game.until("server page", Game::on_server_page);
 
@@ -1185,6 +1275,20 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.character_page();
         game.lose_the_server();
     });
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// The save files of characters named `name` in the server's accounts.
+fn saves_of(server: &Path, name: &str) -> Vec<(PathBuf, Vec<u8>)> {
+    let file = format!("{}.fl", neuron_server::account::hashed_name(&wide(name)));
+    let accounts = fs::read_dir(server.join("Accts/MultiPlayer")).unwrap();
+    accounts
+        .map(|a| a.unwrap().path().join(&file))
+        .filter_map(|p| fs::read(&p).ok().map(|bytes| (p, bytes)))
+        .collect()
 }
 
 #[test]
@@ -1213,16 +1317,33 @@ fn the_real_server_takes_the_clients_login() {
                 game.create_character("Trent", &["Trent"]);
                 game.create_character("Juni", &["Juni", "Trent"]);
                 // The name of one there is already: No stays on the page,
-                // Yes puts the new character in its place.
+                // Yes puts the new character in its place, through a
+                // delete, as the server refuses a name in use.
+                let saves = || saves_of(&server, "Juni");
+                let old = saves();
+                let [(file, bytes)] = old.as_slice() else {
+                    panic!("one Juni: {old:?}");
+                };
+                let mut played = bytes.clone();
+                played.extend_from_slice(b"; played\n");
+                fs::write(file, &played).unwrap();
                 game.click(char_select::CMD_NEW);
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::No);
                 let page = game.find::<PageCharacterCreate>();
                 assert!(page.is_some(), "still on the page");
+                assert_eq!(saves()[0].1, played, "No keeps the old one");
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::Yes);
                 let page = game.character_page();
                 assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+                let new = saves();
+                assert_eq!(new.len(), 1);
+                assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
+                let remote = game.remote.borrow();
+                let accounts = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+                let id = accounts.accounts.find_by_character_name(&wide("JUNI"));
+                assert!(id.is_some(), "found by its name");
             }
             let page = game.character_page();
             assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
@@ -1437,6 +1558,99 @@ fn the_pause_menu_leaves_a_server() {
         neuronet::confirm::click(game.ui(), question, true);
         game.until("logout", |g| g.players() == 0);
         game.until("server page", Game::on_server_page);
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// PT188: another character through the address book starts with its own
+/// map, and what it discovers reaches the server and its own file.
+#[test]
+fn another_character_does_not_keep_the_firsts_map() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-visits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("visits", Remote::real(server.clone()), |game, _| {
+        // The client's flags and the server's know the system.
+        fn known(game: &Game, system: u32) -> (bool, bool) {
+            let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+            let remote = game.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let players = &logic.logic.players;
+            let slot = players.get(players.active_ids().next().unwrap()).unwrap();
+            let pending = slot.pending_visits.iter().any(|(id, _)| *id == system);
+            (
+                player.visited.contains_key(&system),
+                pending || slot.visits.contains_key(&system),
+            )
+        }
+        fn discover(game: &mut Game, system: u32) {
+            assert_eq!(known(game, system), (false, false));
+            let core = &mut game.cx.core;
+            let world = core.session.as_mut().unwrap().world();
+            let link = core.link.as_mut().unwrap();
+            game_app::login::mark_system_visited(link, world, system);
+            game.until("the visit at the server", |g| known(g, system).1);
+            assert_eq!(known(game, system), (true, true));
+        }
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        // A system the game's data does not mark, which nobody was in.
+        let world = game.cx.core.session.as_mut().unwrap().world();
+        let systems = &world.data().universe.systems;
+        let open: Vec<u32> = systems
+            .iter()
+            .filter(|(_, s)| s.visit & 0x81 == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        let new = open
+            .into_iter()
+            .find(|&id| known(game, id) == (false, false));
+        let system = new.expect("a system to discover");
+        let marked = format!("visit = {system}, ");
+        discover(game, system);
+        let waypoints = &mut game
+            .cx
+            .core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .waypoints;
+        assert!(waypoints.add(neuron_core::math::Vector::default(), system, 0));
+
+        game.pause_menu(1);
+        game.character_page();
+        let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+        assert!(player.visited.is_empty(), "{:?}", player.visited);
+        assert!(player.equipment.is_empty() && player.best_paths.paths.is_empty());
+        assert_eq!((player.ship_arch, player.waypoints.count()), (0, 0));
+
+        game.create_character("Trent", &["Juni", "Trent"]);
+        game.load_row(2);
+        discover(game, system);
+        // Its own server's file, once it has left.
+        game.pause_menu(1);
+        game.character_page();
+        game.leave_character_page();
+        game.until("logout", |g| g.players() == 0);
+        let mut files = 0;
+        let accounts = server.join("Accts").join("MultiPlayer");
+        for account in fs::read_dir(&accounts).unwrap().flatten() {
+            for file in fs::read_dir(account.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|e| e == "fl") {
+                    let text = fs::read(file.path()).unwrap();
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    assert_eq!(text.matches(&marked).count(), 1, "{text}");
+                    files += 1;
+                }
+            }
+        }
+        assert_eq!(files, 2, "both characters' files");
     });
     let _ = fs::remove_dir_all(server);
 }

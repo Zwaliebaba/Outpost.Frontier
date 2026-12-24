@@ -393,6 +393,7 @@ where
     if let Some(r) = link.receiver.login.selected.as_mut() {
         r.system_id = system;
     }
+    crate::login::mark_system_visited(link, world, system);
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
@@ -633,6 +634,7 @@ fn player_spawn_equipment(
             desc.health = e.health;
             desc.id = e.id;
             desc.equipped = e.equipped;
+            desc.mission = crate::receiver::player_equipment::is_mission(e);
             let name = e.hardpoint.strip_suffix(&[0]).unwrap_or(&e.hardpoint);
             if name.is_empty() {
                 desc.make_internal(world.strings());
@@ -5067,6 +5069,16 @@ fn frame_hits<T>(
             rock_hit(app, link, world, weapons, fields, &hits.rocks[i]);
             continue;
         }
+        let player = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        if let crate::space_frame::FrameHit::Munition(i) = *call {
+            let hit = &hits.munitions[i];
+            let on_player = player == Some(hit.target);
+            app.weapons.mark_hit(hit.shot, on_player, &mut app.effects);
+        }
         let mut rng = link.receiver.objects.rand.clone();
         let mut cx = crate::hit_effects::HitCx {
             world: &*world,
@@ -5077,11 +5089,7 @@ fn frame_hits<T>(
             fx: &mut *weapons.fx,
             options: weapons.options,
             rng: &mut rng,
-            player: link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle),
+            player,
             surface_hits: app.surface_hits,
             splash_hits: app.splash_hits,
             rock_effects: &mut app.rock_effects,

@@ -70,6 +70,7 @@ pub(crate) fn descriptions(world: &mut World, records: &[EquipRecord]) -> Vec<Eq
             item.id = r.id;
             item.equipped = r.equipped;
             item.health = r.health;
+            item.mission = super::player_equipment::is_mission(r);
             let end = r.hardpoint.iter().position(|&b| b == 0);
             let name = &r.hardpoint[..end.unwrap_or(r.hardpoint.len())];
             if !name.is_empty() {

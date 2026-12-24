@@ -177,11 +177,12 @@ battle-3           port-sp7   sp7   battle-3            D1421
 sp13-tunnel        port-sp13  sp13  tunnel              D1425
 sp13-arrival       port-sp13  sp13  arrival             D1425
 # The player's own inventory in the first base with a ship, five units of water in the hold, and
-# its trade routes (PT148, 2026-12-23: the hold's bar and the empty mounts' pictures).
-inventory-1   port-k1    k1    cargo-inventory      judged
-inventory-2   port-k1    k1    cargo-commodities    judged
-inventory-3   port-k1    k1    cargo-selected       judged
-trade-routes  port-k1    k1    commodity-by-base    judged
+# its trade routes (PT148, 2026-12-23: the hold's bar and the empty mounts' pictures). Their texts
+# are the only difference left (D1731); the hold's bar is judged by itself (screenshot_set.rs).
+inventory-1   port-k1    k1    cargo-inventory      D1731
+inventory-2   port-k1    k1    cargo-commodities    D1731
+inventory-3   port-k1    k1    cargo-selected       D1731
+trade-routes  port-k1    k1    commodity-by-base    D1731
 # A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
 # bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
 wide-menu           port-ws1  ws1  wide-menu            new
@@ -192,3 +193,10 @@ wide-panel-opening  port-ws1  ws1  wide-panel-opening   new
 wide-panel          port-ws1  ws1  wide-panel           new
 wide-panel-closing  port-ws1  ws1  wide-panel-closing   new
 wide-panel-closed   port-ws1  ws1  wide-panel-closed    new
+# The navigation map there (PT249): the names during and after a zoom, the change to the universe
+# view and the player's marker in it.
+wide-map            port-ws1  ws1  wide-map             new
+wide-map-zooming    port-ws1  ws1  wide-map-zooming     new
+wide-map-zoomed     port-ws1  ws1  wide-map-zoomed      new
+wide-map-switching  port-ws1  ws1  wide-map-switching   new
+wide-map-universe   port-ws1  ws1  wide-map-universe    new
