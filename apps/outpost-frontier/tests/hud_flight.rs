@@ -5077,6 +5077,81 @@ fn the_comm_knows_a_scenes_camera_while_it_has_the_view() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A ship that burns in a planet's atmosphere and that the server frees
+/// before it has told the client (Mission 5's flight past Leeds): the burn
+/// ends, and the client goes on.
+#[test]
+fn a_ship_that_vanishes_in_an_atmosphere_takes_its_burn_along() {
+    use game_app::objects::ClientObjectKind;
+    use neuron_core::math::{Matrix, Vector};
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-burn-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut out = Vec::new();
+    for line in fs::read(&save).expect("the save").split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        if key.trim_ascii() == b"base" {
+            out.extend_from_slice(b"pos = -33267, 0, -26300\nrotate = 0, 0, 0\n");
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    fs::write(&save, out).expect("the save");
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| {
+            g.kind() == Some(game_app::client_state::EnvironmentKind::Space)
+        });
+        game.frames(60);
+        let link = game.cx.core.link.as_ref().expect("the link");
+        let me = link.receiver.player.character_id;
+        let ships: Vec<_> = link
+            .receiver
+            .objects
+            .bucket(ClientObjectKind::Ship)
+            .filter(|(_, o)| o.id != me)
+            .filter_map(|(_, o)| Some((o.id, o.handle?)))
+            .collect();
+        let (id, ship) = *ships.first().expect("another ship");
+        let world = game.cx.core.session.as_mut().expect("the server").world();
+        // Into Manhattan's atmosphere, over its middle.
+        let planet = world
+            .find(neuron_core::id::create_id(b"he01_01"))
+            .expect("Manhattan");
+        let at = world.get(planet).expect("the planet").engine.position;
+        let game_sim::object::KindData::Solar(solar) = &world.get(planet).expect("it").data else {
+            panic!("no planet");
+        };
+        let range = solar.atmosphere_range;
+        let radius = world.centered_radius(planet).expect("its size").0;
+        let up = Vector::new(at.x, at.y + f32::midpoint(radius, range), at.z);
+        world.beam_object(ship, up, Matrix::IDENTITY);
+        game.frames(3);
+        let mut burning = || {
+            game.states
+                .space_app()
+                .expect("in space")
+                .atmosphere
+                .burning()
+        };
+        assert_eq!(burning(), 1, "ship {id:#x} burns ({radius}, {range})");
+        let world = game.cx.core.session.as_mut().expect("the server").world();
+        world.retire_client_object(ship);
+        world.reap();
+        game.frames(3);
+        let app = game.states.space_app().expect("in space");
+        assert_eq!(app.atmosphere.burning(), 0);
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT228 in the whole client: the ship dealer opens with the player's level
 /// unknown and nothing locked by it; the server's answer locks the ships
 /// above the level, and only those.
