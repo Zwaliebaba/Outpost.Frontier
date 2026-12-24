@@ -672,6 +672,10 @@ enum Waiting {
     Hover { msg: i32, from: NodeId, value: i32 },
 }
 
+/// A write to a widget while a method of it runs (D347), kept for that
+/// method's return ([`Ui::write`]).
+type Write = Box<dyn FnOnce(&mut dyn Widget, &mut Ui)>;
+
 struct Slot {
     generation: u32,
     node: Option<Node>,
@@ -788,6 +792,8 @@ pub struct Ui {
     /// their receiver's own method ran (a scroll bar drawn in its window's
     /// draw), delivered when that method returns (divergence D561).
     pending_child_messages: Vec<(NodeId, Waiting)>,
+    /// The writes to busy widgets, in their order.
+    waiting_writes: Vec<(NodeId, Write)>,
     /// The button montage the engine loaded (its tiles take the place of
     /// the services' tile search once loaded).
     pub montage: super::montage::ButtonMontage,
@@ -867,6 +873,7 @@ impl Ui {
             scroll_values_back: Vec::new(),
             button_selects_back: Vec::new(),
             pending_child_messages: Vec::new(),
+            waiting_writes: Vec::new(),
             montage: super::montage::ButtonMontage::default(),
         }
     }
@@ -1032,10 +1039,36 @@ impl Ui {
         {
             node.widget = Some(widget);
         }
+        if !self.waiting_writes.is_empty() {
+            self.deliver_waiting_writes(id);
+        }
         if !self.pending_child_messages.is_empty() {
             self.deliver_pending_child_messages(id);
         }
         result
+    }
+
+    /// Runs `f` on the widget of node `id`: now, or, while a method of the
+    /// widget runs (a button whose click its window answers by greying it),
+    /// as that method returns. The reference writes the object at once
+    /// (D347). Nothing without the node.
+    pub fn write(&mut self, id: NodeId, f: impl FnOnce(&mut dyn Widget, &mut Ui) + 'static) {
+        match self.node(id).map(|n| n.widget.is_some()) {
+            Some(true) => self.with_widget(id, (), f),
+            Some(false) => self.waiting_writes.push((id, Box::new(f))),
+            None => {}
+        }
+    }
+
+    /// The writes kept for the widget of node `id`, whose method returned;
+    /// those of a node deleted meanwhile are dropped.
+    fn deliver_waiting_writes(&mut self, id: NodeId) {
+        let waiting = std::mem::take(&mut self.waiting_writes);
+        let (mine, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(to, _)| *to == id);
+        self.waiting_writes = rest;
+        for (_, write) in mine {
+            self.with_widget(id, (), write);
+        }
     }
 
     /// Runs `f` with `this`, the widget of node `id` whose method runs, back
@@ -1645,6 +1678,29 @@ impl Ui {
             return 0;
         }
         if self.node(id).is_some_and(|n| n.widget.is_none()) {
+            // The busy control's colours and tooltip, which nobody reads
+            // before its method returns.
+            match property {
+                Property::Colour(colour, on) => {
+                    self.write(id, move |w, ui| {
+                        w.property(ui, id, Property::Colour(colour, on));
+                    });
+                    return 0;
+                }
+                Property::Colours(a, b) => {
+                    self.write(id, move |w, ui| {
+                        w.property(ui, id, Property::Colours(a, b));
+                    });
+                    return 0;
+                }
+                Property::ToolTip(ids) => {
+                    self.write(id, move |w, ui| {
+                        w.property(ui, id, Property::ToolTip(ids));
+                    });
+                    return 0;
+                }
+                _ => {}
+            }
             // A bar the window draws in its own draw, its arrow held, or a
             // held button in the window's own update: the window hears of it
             // as its method returns (D561).

@@ -261,7 +261,7 @@ impl PreferencesState {
     /// The cancel button lit (`found`) or greyed.
     fn cancel_lit(&self, ui: &mut Ui, lit: bool) {
         text_colour(ui, self.c.cancel_text, if lit { IDLE } else { GREY });
-        with_wire(ui, self.c.cancel_button, |w| {
+        with_wire(ui, self.c.cancel_button, move |w| {
             w.use_colour = !lit;
             if let Some(b) = w.button.as_mut() {
                 b.state = (b.state & 0xfb) | if lit { 4 } else { 0 };
@@ -616,7 +616,7 @@ impl PreferencesState {
     fn mark_key_map_dirty(&mut self, ui: &mut Ui) {
         self.dirty = true;
         text_colour(ui, self.c.cancel_text, IDLE);
-        with_wire(ui, self.c.cancel_button, |w| {
+        with_wire(ui, self.c.cancel_button, move |w| {
             w.use_colour = false;
             if let Some(b) = w.button.as_mut() {
                 b.state |= 4;
