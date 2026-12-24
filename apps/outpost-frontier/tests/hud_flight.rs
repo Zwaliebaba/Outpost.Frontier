@@ -4585,6 +4585,39 @@ fn a_wide_picture_is_played_with_the_mouse_at_its_edges() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT232 in the whole client: the window's close command in a game opens the
+/// exit question, which holds the server; "no" goes on with the game, "yes"
+/// asks for the window's end.
+#[test]
+fn the_close_command_asks_in_a_running_game() {
+    use neuron_client::window::WindowEvent;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-ask-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.load_the_first();
+        let mut gate = game_app::window_gate::WindowGate::default();
+        for (button, quit) in [("ExitButtonBox1", false), ("ExitButtonBox0", true)] {
+            assert!(!gate.events(&[WindowEvent::CloseRequested], true, Some(game.ui())));
+            game.frames(5);
+            assert!(game.shows("NN_Exit"));
+            assert!(game.cx.core.clock.server_tick_paused());
+            assert!(!game.cx.core.services.borrow().destroy_window);
+            game.click(button);
+            game.frames(5);
+            assert!(!game.shows("NN_Exit"));
+            assert!(!game.cx.core.clock.server_tick_paused());
+            assert_eq!(game.cx.core.services.borrow().destroy_window, quit);
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT228 in the whole client: the ship dealer opens with the player's level
 /// unknown and nothing locked by it; the server's answer locks the ships
 /// above the level, and only those.
