@@ -33,6 +33,7 @@ use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::inventory::{self, NnInventory};
 use game_app::neuronet::mission_vendor::{self, MissionVendorInput, NnMissionVendor};
+use game_app::neuronet::player_info::NnPlayerInfo;
 use game_app::neuronet::ship_hardpoints::{ShipModel, legal_hardpoints};
 use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
@@ -3786,6 +3787,97 @@ fn players_scan_throw_out_and_take_in_cargo() {
                 assert_eq!(chat(bob).ends_with(&text), heard, "{}", chat(bob));
             }
         });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// A ship of the computer's destroyed on a server: its faction and those who
+/// like it think less of the player, as the player's window shows it, and
+/// still do after the next login.
+#[test]
+fn a_kill_changes_the_players_standing() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-kill-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("kill", Remote::real(server.clone()), |game, _| {
+        // The factions of the player's window and what they think.
+        let standing = |game: &mut Game<'_, '_>| {
+            let events = Rc::clone(&game.cx.core.events);
+            assert!(dispatch(game.ui(), &events, 0x65, 1));
+            game.frames(30);
+            // The window asks for its numbers as it is drawn, which this
+            // client does not do.
+            game.ui().request(ClientRequest::RequestPlayerStats);
+            game.frames(30);
+            let id = game.ui().find_by_name(b"NN_PlayerInfo").unwrap();
+            let window = game.ui().widget::<NnPlayerInfo>(id).unwrap();
+            let factions = window.factions.iter().map(|f| (f.group, f.attitude));
+            let factions: BTreeMap<u32, f32> = factions.collect();
+            assert!(dispatch(game.ui(), &events, 0x65, 1));
+            game.frames(60);
+            assert!(game.ui().find_by_name(b"NN_PlayerInfo").is_none());
+            factions
+        };
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(200);
+
+        // The nearest ship and its faction.
+        let own = game.ship();
+        let (target, faction) = {
+            let objects = &game.cx.core.link.as_ref().unwrap().receiver.objects;
+            let ships = objects.bucket(ClientObjectKind::Ship);
+            let ids = ships.map(|(_, o)| o.id).filter(|&id| id != own);
+            let far = |id: &u32| game.distance(*id).unwrap_or(f32::MAX);
+            let nearest = ids.min_by(|a, b| far(a).total_cmp(&far(b)));
+            let nearest = nearest.expect("traffic at the base");
+            let remote = game.remote.borrow();
+            let world = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
+            let ship = world.get(world.find(nearest).unwrap()).unwrap();
+            let vibe = ship.as_equipped().unwrap().vibe;
+            (nearest, world.vibe_store().0.affiliation(vibe, false).1)
+        };
+        let start = standing(game);
+        let alive = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref();
+            logic.unwrap().world.find(target).is_some()
+        };
+        for _ in 0..300 {
+            if !alive(game) {
+                break;
+            }
+            shoot(game, target);
+            game.frames(5);
+        }
+        assert!(!alive(game), "destroyed");
+        game.frames(60);
+        let after = standing(game);
+        let change = after[&faction] - start[&faction];
+        // `empathy.ini`'s `object_destruction`, -0.03 for most.
+        assert!((-0.2..-0.01).contains(&change), "{change}");
+        let less = start.iter().filter(|(f, was)| after[f] < **was);
+        assert!(less.count() > 1, "{start:?} {after:?}");
+
+        game.pause_menu(1);
+        game.character_page();
+        game.ask_for_row(1);
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(60);
+        let again = standing(game);
+        for (faction, attitude) in &after {
+            assert!((again[faction] - attitude).abs() < 1e-4, "{faction}");
+        }
     });
     let _ = fs::remove_dir_all(server);
 }
