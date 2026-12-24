@@ -2349,7 +2349,7 @@ jobs:
           $summary | Write-Host
 
       - name: Print the view records
-        # The shipview, debrisview, solid and contact records (reference-build.md) of every run, C++ and port,
+        # The shipview, debrisview, solid, contact and psiunit records (reference-build.md) of every run, C++ and port,
         # in the log, so they can be read without the run's artifacts.
         if: ${{ always() }}
         shell: pwsh
@@ -2358,7 +2358,7 @@ jobs:
             $ai = Join-Path $_.FullName 'ai.jsonl'
             if (Test-Path $ai) {
               $name = $_.Name
-              Select-String -Path $ai -Pattern '"rec":"(shipview|debrisview|solid|contact)"' | ForEach-Object { Write-Host "[$name] $($_.Line)" }
+              Select-String -Path $ai -Pattern '"rec":"(shipview|debrisview|solid|contact|psiunit)"' | ForEach-Object { Write-Host "[$name] $($_.Line)" }
             }
           }
 
