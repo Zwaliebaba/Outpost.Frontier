@@ -33,6 +33,9 @@ dump space
 select he01_to_he03
 wait 5
 command USER_MANEUVER_DOCK
+# The gate selected, 1036 m away: its distance at the reticle, to the gate's surface (PT290). The
+# number is only in the picture, the tree has the caption alone.
+dump gate-target
 waitframe 755
 srand 1
 waitframe 777
