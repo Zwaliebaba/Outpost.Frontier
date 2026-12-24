@@ -34,6 +34,7 @@ use game_app::login_history::{self, LoginHistory};
 use game_app::neuronet::inventory::{self, NnInventory};
 use game_app::neuronet::mission_vendor::{self, MissionVendorInput, NnMissionVendor};
 use game_app::neuronet::player_info::NnPlayerInfo;
+use game_app::neuronet::repair;
 use game_app::neuronet::ship_hardpoints::{ShipModel, legal_hardpoints};
 use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
@@ -4138,6 +4139,113 @@ fn a_player_meets_the_dangers_of_space() {
             id = launch(game);
             assert_eq!(hull(game, id), (Some(1.0), Some(1.0)), "after {place}");
         }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// A ship harmed in space comes to a base, whose repair window makes it
+/// whole for its price: the hull, two parts and a gun, on the server and in
+/// the client, and still after the launch.
+#[test]
+fn a_player_has_the_ship_repaired() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-repair-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("repair", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        let base = game.cx.core.location.current_base;
+        let link = game.cx.core.link.as_ref().unwrap();
+        let player = link.receiver.login.connection_id;
+        let launch = |game: &mut Game<'_, '_>| {
+            game.states.set_pending(ClientStateId::Space.raw());
+            game.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            game.frames(200);
+            game.ship()
+        };
+        // The hull, and how many parts and items are harmed; the client's
+        // and the server's the same.
+        let state = |g: &Game<'_, '_>| {
+            let receiver = &g.cx.core.link.as_ref().unwrap().receiver;
+            let record = receiver.login.selected.as_ref().unwrap();
+            let parts = record.collision_groups.iter().filter(|c| c.health < 1.0);
+            let items = receiver.player.equipment.iter();
+            let items = items.filter(|e| e.health < 1.0);
+            let own = (record.hull_status, parts.count(), items.count());
+            let remote = g.remote.borrow();
+            let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+            let slot = logic.players.get(player).unwrap();
+            let parts = slot.collision_groups.iter().filter(|c| c.health < 1.0);
+            let items = slot.equipment.iter().filter(|e| e.health < 1.0);
+            let served = (slot.relative_health, parts.count(), items.count());
+            assert_eq!(own, served, "the client's and the server's");
+            served
+        };
+        let id = launch(game);
+        assert_eq!(state(game), (1.0, 0, 0));
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let mut cx = logic.cx();
+            let (system, position, sub_objects) = {
+                let ship = cx.world.get(cx.world.find(id).unwrap()).unwrap();
+                let equipped = ship.as_equipped().unwrap();
+                let gun = create_id(b"li_gun01_mark01");
+                let mut items = equipped.equipment.iter();
+                let gun = items.find(|e| e.arch_id == gun).unwrap().id;
+                let parts = equipped.arch_groups.iter().map(|g| g.id);
+                // Sub-object 1 is the hull.
+                let hit: Vec<_> = parts.take(2).chain([1, 1, 1, gun]).collect();
+                (ship.physical.system, ship.engine.position, hit)
+            };
+            for sub_obj in sub_objects {
+                let hit = MunitionHit {
+                    munition: create_id(b"li_gun01_mark01_ammo"),
+                    shooter: 0,
+                    object: id,
+                    sub_obj,
+                    position,
+                };
+                munition_collision(&mut cx, system, &hit);
+            }
+        }
+        game.frames(60);
+        let (hull, parts, items) = state(game);
+        assert!(hull < 1.0 && (parts, items) == (2, 1), "{hull}");
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            game_logic::dock::force_land(&mut logic.cx(), base, player);
+        }
+        game.until("the base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        game.stand_in_the_base();
+        assert_eq!(state(game), (hull, 2, 1), "the landing mends nothing");
+
+        let window = repair::open(game.ui()).expect("the window");
+        game.frames(30);
+        let shown = game.ui().widget::<repair::NnRepair>(window).unwrap();
+        assert_eq!(shown.items.len(), 4);
+        let (cost, from) = (shown.selected_total(), shown.ok_button.unwrap());
+        assert!(cost > 0);
+        let money = purse(game);
+        let click = Property::FromChild {
+            msg: 0x26,
+            from,
+            value: 0,
+        };
+        game.ui().property(window, click);
+        game.frames(60);
+        assert_eq!((state(game), purse(game)), ((1.0, 0, 0), money - cost));
+        launch(game);
+        assert_eq!(state(game), (1.0, 0, 0));
     });
     let _ = fs::remove_dir_all(server);
 }
