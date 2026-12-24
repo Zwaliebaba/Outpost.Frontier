@@ -3257,7 +3257,7 @@ impl NnInventory {
     /// server and pays) and the partner's `+0x4e5` cleared and `+0x3b8`
     /// set. The equipment dealer's good goes onto the partner's hint
     /// hardpoint (with the mount sound, the "mounted" voice and, for a gun
-    /// needing no ammunition, weapon group 0), into the bay mounted (the
+    /// needing no ammunition, weapon group 0), into the bay mounted (a
     /// single cargo-bay item with nothing of its class equipped, "mounted")
     /// or into the hold ("loaded_into_cargo_hold"); the other dealers' into
     /// the hold with no voice. The good's ammunition package follows.

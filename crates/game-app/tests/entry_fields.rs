@@ -1085,7 +1085,7 @@ fn a_left_system_goes_from_a_remote_clients_world() {
             let _ =
                 game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system);
             solars = objects.solar_count();
-            game_app::star_system::leave_own_system(&mut world, system);
+            game_app::star_system::leave_own_system(&mut world, system, None);
         }
         assert!(solars > 100, "he01's solars: {solars}");
         assert_eq!(world.system_loaded(system), single_player);
@@ -1099,6 +1099,69 @@ fn a_left_system_goes_from_a_remote_clients_world() {
             assert_eq!(world.unload_system(system), solars, "made once");
         }
     }
+}
+
+/// PT293: a jump to another place of the same system in single player. The
+/// client's leave takes the system's solars, its entry makes them once more,
+/// and the server's unload after that takes the ships only.
+#[test]
+fn a_system_entered_anew_keeps_what_the_client_made() {
+    use game_sim::object::ObjectKind;
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    let count = |w: &World, kind| {
+        let all = w.objects_in(system).into_iter();
+        all.filter(|&h| w.get(h).is_some_and(|o| o.kind == kind))
+            .count()
+    };
+    let enter = |w: &mut World| {
+        let mut objects = ClientObjects::default();
+        let mut fields = EntryFields::default();
+        let _ = game_app::star_system::enter_system(w, &mut objects, &mut fields, system);
+        objects.solar_count()
+    };
+    let solars = enter(&mut world);
+    let mut spawn = |z| {
+        let spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(35329.0, 0.0, z),
+            Matrix::IDENTITY,
+        );
+        world.spawn_ship(system, &spawn).expect("a ship")
+    };
+    let (players, others) = (spawn(75783.0), spawn(74783.0));
+    let hole = create_id(b"he01b_to_he01a_hole");
+    let first = world.find(hole).expect("the hole");
+
+    assert!(world.leave_system(players).is_some());
+    game_app::star_system::leave_own_system(&mut world, system, Some(system));
+    assert_eq!(count(&world, ObjectKind::Solar), 0);
+    assert!(
+        world.get(others).is_some(),
+        "the server's, until its unload"
+    );
+    assert_eq!(enter(&mut world), solars);
+    assert_eq!(world.unload_system_entered_anew(system), 1);
+    assert!(world.get(others).is_none());
+    assert_eq!(count(&world, ObjectKind::Solar), solars, "made once");
+    let second = world.find(hole).expect("the hole again");
+    assert_ne!(first, second);
+    assert!(world.system_loaded(system) && world.in_transit(players));
 }
 
 /// PT231: a remote client's own world has the solars' set that Common's
@@ -1143,7 +1206,7 @@ fn the_scanner_finds_the_stations_of_a_remote_clients_world() {
     let near = |w: &World| w.solars_in_sphere(system, at, 100.0);
     assert!(near(&world).expect("the set").contains(&station));
     assert!(world.leave_system(ship).is_some());
-    game_app::star_system::leave_own_system(&mut world, system);
+    game_app::star_system::leave_own_system(&mut world, system, None);
     assert!(near(&world).is_none());
 }
 
@@ -1338,7 +1401,7 @@ fn a_remote_clients_rocks_are_the_servers() {
         let ended = read(options(true), &client, &mut fields, &mut objects);
         assert_eq!(ended, count, "every record ends");
         assert_eq!(read(options(true), &client, &mut fields, &mut objects), 0);
-        game_app::star_system::leave_own_system(&mut client, system);
+        game_app::star_system::leave_own_system(&mut client, system, None);
         assert_eq!(client.census(), (0, 0));
         assert!(client.physics(system).is_none());
     }
