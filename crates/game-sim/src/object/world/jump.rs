@@ -30,7 +30,7 @@ use super::{ControllerRef, ServerHooks, TickList, World, WorldEvent};
 impl World {
     /// `CEquip::Activate(true)` on the ship's first engine when it is not
     /// active (`EquipManager.FindFirst(EquipTypeEngine)`).
-    fn activate_first_engine(&mut self, h: ObjHandle) {
+    pub(crate) fn activate_first_engine(&mut self, h: ObjHandle) {
         let engine = self
             .objects
             .get(h)
@@ -162,6 +162,20 @@ impl World {
             return;
         }
         self.unregister(h, ControllerRef::JumpOut);
+    }
+
+    /// Another ship than the player's in the tunnel, of a world the client
+    /// shares with the server (`SetJumpState(2)` in single player):
+    /// `bJumpedOut`, which the server's part of the ship's end waits for,
+    /// no owner and no control exclusion.
+    pub fn mark_jumped_out(&mut self, h: ObjHandle) {
+        if let Some(s) = self.ship_data_mut(h) {
+            s.jumped_out = true;
+        }
+        if let Some(o) = self.get_mut(h) {
+            o.simple.owner_player = 0;
+        }
+        self.set_control_exclusion(h, 0);
     }
 
     /// `Action_JumpOut::update`: while not done the controller is woken;

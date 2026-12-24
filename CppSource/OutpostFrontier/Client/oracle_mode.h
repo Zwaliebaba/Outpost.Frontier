@@ -95,6 +95,11 @@ void OracleOnSoundCall(char const* Method, unsigned const* Uints, unsigned UintC
 // ApplyLocationAudio (menu_universe_base.cpp): a `locaudio` record with the location whose
 // room's music and ambience the calls that follow set, and the keep-audio flag.
 void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio);
+// SourceStart (menu_sound_arch.cpp, PT155): a `srcstart` record in sources.jsonl when a source
+// is asked to start an archetype it does not hold: the [Sound] nickname's or the voice line's
+// id, whether the source has a place, whether it loops, and the start offset. Written before the
+// start, so also on a machine without sound, where every start fails and is asked again.
+void OracleOnSourceStart(unsigned ArchId, bool bSpatial, bool bLooping, int Offset);
 
 // CliLauncherPlayMuzzleFx (PT119): a launcher's use_animation, the playback Id, was started and
 // given to AnimDB. gunanim.jsonl gets its joints as they are then and at the start of each of the
@@ -135,6 +140,7 @@ enum EOracleStream
     kOracleEffects,
     kOracleRand,
     kOracleAi,
+    kOracleSources,
     kOracleStreamCount
 };
 

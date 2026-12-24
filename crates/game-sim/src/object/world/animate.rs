@@ -169,6 +169,23 @@ impl World {
         }
     }
 
+    /// `CShip::flush_animations`: the bay doors' animation is gone for
+    /// good, the doors stay where they are, and the bay opens and closes at
+    /// once from now on. `CEqObj::flush_animations` drops the docking points
+    /// too, whose next use then reads past an empty vector; here they stay
+    /// (D996).
+    pub(crate) fn flush_bay_animation(&mut self, h: ObjHandle) {
+        let Some(KindData::Ship(s)) = self.objects.get_mut(h).map(|o| &mut o.data) else {
+            return;
+        };
+        s.bay_anim = None;
+        let mixer = s.bay_mixer.take();
+        self.anim_playbacks.retain(|p| *p != (h, AnimKind::Bay));
+        if let Some(id) = mixer {
+            self.animation.destroy_script(&self.scene, id);
+        }
+    }
+
     fn register_playback(&mut self, h: ObjHandle, kind: AnimKind) {
         if !self.anim_playbacks.contains(&(h, kind)) {
             self.anim_playbacks.push((h, kind));

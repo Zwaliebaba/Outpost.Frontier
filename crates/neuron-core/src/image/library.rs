@@ -234,13 +234,98 @@ pub struct TextureRecord {
     pub ref_count: i32,
     /// Frames.
     pub frames: Vec<TextureFrame>,
-    /// Child records, by index into [`TextureLoader::records`]. A record
+    /// Child records, by their numbers in [`TextureLoader::records`]. A record
     /// with its own texture is its own only child.
     pub children: Vec<Option<usize>>,
     /// The frame rate as an `f32` bit pattern (0 for a still texture).
     pub tile_rate: u32,
-    /// False once the record was destroyed.
+    /// False only in what the number of a destroyed record reads
+    /// ([`TextureRecords`]).
     pub alive: bool,
+}
+
+/// The texture records, each under the number it was made with. A record
+/// goes when it is destroyed (`DestroyEntry` deletes the entry); its number
+/// is not given again, so one that is still held finds the record gone and
+/// never another texture (divergence D263).
+#[derive(Clone, Debug)]
+pub struct TextureRecords {
+    slots: Vec<Option<Box<TextureRecord>>>,
+    /// Takes what is written to a number whose record is gone; nothing
+    /// reads it.
+    scratch: TextureRecord,
+}
+
+/// A destroyed record as its holders read it: no name, no texture, no
+/// frames, no references, not alive.
+static GONE_RECORD: TextureRecord = GONE;
+
+/// The value of [`GONE_RECORD`].
+const GONE: TextureRecord = TextureRecord {
+    name: Vec::new(),
+    handle: 0,
+    ref_count: 0,
+    frames: Vec::new(),
+    children: Vec::new(),
+    tile_rate: 0,
+    alive: false,
+};
+
+impl Default for TextureRecords {
+    fn default() -> Self {
+        TextureRecords {
+            slots: Vec::new(),
+            scratch: GONE,
+        }
+    }
+}
+
+impl TextureRecords {
+    /// The live record `record`.
+    #[must_use]
+    pub fn get(&self, record: usize) -> Option<&TextureRecord> {
+        self.slots.get(record)?.as_deref()
+    }
+
+    /// The live records with their numbers, in the order they were made.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &TextureRecord)> {
+        let slots = self.slots.iter().enumerate();
+        slots.filter_map(|(i, r)| Some((i, r.as_deref()?)))
+    }
+
+    /// The number the next record gets.
+    fn next(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn push(&mut self, record: TextureRecord) {
+        self.slots.push(Some(Box::new(record)));
+    }
+
+    fn remove(&mut self, record: usize) {
+        self.slots[record] = None;
+    }
+}
+
+impl std::ops::Index<usize> for TextureRecords {
+    type Output = TextureRecord;
+
+    /// The record, or what a destroyed one reads; a number that was never
+    /// given panics.
+    fn index(&self, record: usize) -> &TextureRecord {
+        self.slots[record].as_deref().unwrap_or(&GONE_RECORD)
+    }
+}
+
+impl std::ops::IndexMut<usize> for TextureRecords {
+    /// As [`std::ops::Index`]; what is written to a destroyed record is
+    /// lost.
+    fn index_mut(&mut self, record: usize) -> &mut TextureRecord {
+        self.slots[record].as_deref_mut().unwrap_or_else(|| {
+            self.scratch = GONE;
+            &mut self.scratch
+        })
+    }
 }
 
 /// The result of one `LoadTextureRecord`.
@@ -365,8 +450,8 @@ impl TextureRenderer for ContractRenderer {
 #[derive(Clone, Debug, Default)]
 pub struct TextureLoader {
     settings: LoaderSettings,
-    /// Every record ever made, live or destroyed.
-    pub records: Vec<TextureRecord>,
+    /// The records.
+    pub records: TextureRecords,
     by_crc: BTreeMap<u32, usize>,
     /// The renderer calls in order.
     pub events: Vec<TextureEvent>,
@@ -502,21 +587,21 @@ impl TextureLoader {
     /// Adds a record as `LoadLegacyTextureRecord` leaves one before its
     /// optional retain: indexed by its name, the reference count as given.
     pub fn insert_record(&mut self, record: TextureRecord) -> usize {
-        let index = self.records.len();
+        let index = self.records.next();
         self.records.push(record);
         self.store_by_crc(index);
         index
     }
 
     /// `DestroyEntry`: the record's own texture is destroyed and the
-    /// record is dead. The name map is not changed.
+    /// record goes. The name map is not changed.
     pub fn destroy_record_with(&mut self, record: usize, renderer: &mut dyn TextureRenderer) {
         let handle = self.records[record].handle;
         if handle != 0 {
             self.events.push(TextureEvent::Destroy { handle });
             renderer.destroy_texture(handle);
         }
-        self.records[record].alive = false;
+        self.records.remove(record);
     }
 
     /// The live record a name's CRC finds (`FindEntryByCrc`).
@@ -1065,7 +1150,7 @@ impl TextureLoader {
                 }
             })
             .collect();
-        let record = self.records.len();
+        let record = self.records.next();
         self.records.push(TextureRecord {
             name: name.to_vec(),
             handle: 0,
@@ -1088,7 +1173,7 @@ impl TextureLoader {
     /// `CreateTextureRecord`: a record of one frame over the whole of its
     /// own texture, indexed by its name and retained when asked.
     pub fn create_record(&mut self, handle: u32, name: &[u8], retain: bool) -> usize {
-        let record = self.records.len();
+        let record = self.records.next();
         self.records.push(TextureRecord {
             name: name.to_vec(),
             handle,

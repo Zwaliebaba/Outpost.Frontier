@@ -221,6 +221,7 @@ fn a_container_is_made_from_its_record() {
 
 #[test]
 fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_them() {
+    const QUARTER: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let mut c = client!();
     let (mine, mine_small) = c.archetype(|k| matches!(k, EquipmentKind::Mine { .. }));
     let (counter, _) = c.archetype(|k| matches!(k, EquipmentKind::CounterMeasure { .. }));
@@ -255,7 +256,8 @@ fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_t
         target_sub_obj_id: 1,
         obj_id: 0x203,
         position: [0.0, 900.0, 0.0],
-        orientation: [0x80, 0x80, 0x80, 0xff],
+        // A quarter turn about y: it flies toward -x.
+        orientation: game_sim::protocol::quantise_orientation([QUARTER, 0.0, QUARTER, 0.0]),
         ..CreateGuided::default()
     });
     let mut made = Vec::new();
@@ -277,6 +279,9 @@ fn dropped_munitions_and_missiles_outlive_their_lifetime_until_the_server_ends_t
     // The owner's launchers fire toward what they let go.
     let launched: Vec<_> = c.r.munitions_created.iter().map(|m| m.launcher).collect();
     assert_eq!(launched, [0x21, 0x22, 0x23]);
+    // The missile's along its flight, from the packet's four bytes (PT272).
+    let aim = c.r.munitions_created[2].target;
+    assert!(aim.x < -0.99e10 && aim.z.abs() < 2.0e8, "{aim:?}");
 
     for &h in &made {
         let o = c.world.get_mut(h).expect("munition");

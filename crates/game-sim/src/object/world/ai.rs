@@ -1092,14 +1092,15 @@ impl AiWorld for World {
             AiCommand::SetThrustersActive(on) => return self.ai_set_thrusters(h, on),
             // `EqObj::slot_40` (the server's own request): -5 for a dead
             // owner, -4 without a target, -2 without the item, -5 when
-            // `CETractor::AddTarget` refuses.
+            // `CETractor::AddTarget` refuses; the players hear of one it
+            // took.
             AiCommand::Tractor { equipment, target } => {
                 if self.get(h).is_none_or(|o| o.dead) {
                     return -5;
                 }
-                if self.get(target).is_none() {
+                let Some(target_id) = self.get(target).map(|t| t.simple.id) else {
                     return -4;
-                }
+                };
                 let is_item = self
                     .get(h)
                     .and_then(|o| o.as_equipped())
@@ -1113,6 +1114,13 @@ impl AiWorld for World {
                 {
                     return -5;
                 }
+                self.push_ai_change(
+                    h,
+                    super::AiChange::Tractor {
+                        equip: equipment,
+                        target: target_id,
+                    },
+                );
                 return 0;
             }
             // `EqObj::slot_44`: -2 for a missing or destroyed item, -4 for

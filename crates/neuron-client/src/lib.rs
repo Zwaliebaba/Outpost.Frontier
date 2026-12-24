@@ -4,6 +4,7 @@ pub use neuron_core::ENGINE_VERSION;
 
 pub mod audio;
 pub mod engine;
+pub mod icon;
 pub mod input;
 pub mod media;
 pub mod net;

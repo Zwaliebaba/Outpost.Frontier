@@ -399,6 +399,42 @@ fn texture_library_loading() {
     assert_eq!(tga, [(0, 2), (1, 1), (0, 1)]);
 }
 
+/// PT256: a record goes with its last reference (`DestroyEntry` deletes the
+/// entry), so a library that loads and lets go holds nothing more. Its number
+/// is not given again: who still holds it reads a record that is gone.
+#[test]
+fn a_destroyed_texture_record_goes_and_its_number_is_not_given_again() {
+    let mem = archive(&sample_library());
+    let mut loader = TextureLoader::new(LoaderSettings::default());
+    let load = |loader: &mut TextureLoader| -> Vec<usize> {
+        let mut fs = UtfFileSystem::open_memory(&mem, &FsDesc::read(b"tex.txm")).unwrap();
+        let entries = loader.load_group(&mut fs).unwrap();
+        let records = entries.into_iter().filter_map(|e| match e.outcome {
+            LoadOutcome::Done { record, .. } => record,
+            LoadOutcome::Fault => None,
+        });
+        records.collect()
+    };
+    let first = load(&mut loader);
+    let held = loader.records.iter().count();
+    assert_eq!(held, 4, "anim, dxt and anim's two frames");
+    for &record in &first {
+        loader.release(record, true);
+    }
+    assert_eq!(loader.records.iter().count(), 0);
+    assert_eq!(loader.canonical_len(), 0);
+    let gone = &loader.records[first[0]];
+    assert!(!gone.alive && gone.name.is_empty() && gone.handle == 0);
+    assert!(loader.records.get(first[0]).is_none());
+    // What is written to it stays nowhere.
+    loader.add_ref(first[0]);
+    assert_eq!(loader.records[first[0]].ref_count, 0);
+
+    let second = load(&mut loader);
+    assert_eq!(loader.records.iter().count(), held);
+    assert!(second.iter().all(|r| !first.contains(r)));
+}
+
 #[test]
 fn lod_and_dimension_policies() {
     let settings = LoaderSettings {

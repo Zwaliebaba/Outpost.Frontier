@@ -1,0 +1,35 @@
+# Oracle script (PT219): the player docks at a planet. It proves that a Dock order whose target is
+# the planet itself (Manhattan, he01_01) is taken and leads the ship to the docking ring of the
+# planet's base (Dock_Ring_he01_01), where it lands: before PT219's fix the port's ship stayed
+# where it was.
+# The end is the base's screen, not a frame, as the two clients may need another time; in the
+# port's client the server lands the ship in frame 905, 607 frames after the order.
+# Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts") at -33267,0,-27310, 1500 m before the ring, with no story mission. No save is
+# committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\planet_docking.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+srand 1
+waitscreen client 2 900
+wait 100
+dump space
+
+select he01_01
+wait 5
+command USER_MANEUVER_DOCK
+shipview player 900
+waitscreen client 3 1800
+wait 60
+dump landed
+
+quit

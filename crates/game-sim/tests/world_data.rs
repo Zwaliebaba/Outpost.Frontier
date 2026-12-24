@@ -6,10 +6,10 @@
 mod support;
 
 use game_sim::equip::{EquipKind, types};
-use game_sim::object::world::{ShipSpawn, WorldConfig, WorldEvent};
+use game_sim::object::world::{ShipSpawn, SolarSpawn, WorldConfig, WorldEvent};
 use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use neuron_core::id::create_id;
-use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::math::{Matrix, Quaternion, Transform, Vector};
 use neuron_core::physics::StepMode;
 
 fn speed(v: Vector) -> f64 {
@@ -1060,6 +1060,260 @@ fn a_scanner_in_a_zone_loses_its_interference_only() {
     }
 }
 
+/// PT281: `CSolar::init` puts a solar into its zone, so a cloud's
+/// interference hides it from a ship outside (`CEScanner::add_obj`), as it
+/// hides a ship.
+#[test]
+fn a_cloud_hides_the_solars_in_it() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no clouds");
+        return;
+    };
+    let system = create_id(b"fc06");
+    world.load_system(system);
+    let cloud = world
+        .data()
+        .universe
+        .system_zones(system)
+        .find(|z| z.nickname == create_id(b"Zone_fc06_Reppu_cloud"))
+        .expect("the zone")
+        .pos;
+    let mut platform = |at: Vector, name: &[u8]| {
+        let solar = SolarSpawn {
+            archetype: create_id(b"wplatform"),
+            nickname: create_id(name),
+            position: at,
+            orientation: Matrix::IDENTITY,
+            ..SolarSpawn::default()
+        };
+        world.spawn_solar(system, &solar).expect("the platform")
+    };
+    // High above the cloud, and one in it, each 1.9 km below its ship (the
+    // cloud is 15 km high).
+    let above = Vector::new(cloud.x, cloud.y + 60000.0, cloud.z);
+    let edge = Vector::new(cloud.x, cloud.y + 13500.0, cloud.z);
+    let hidden = platform(edge, b"hidden");
+    let open = platform(above, b"open");
+    world.build_solar_partition(system);
+    assert!(world.get(hidden).unwrap().simple.scanner_interference() > 0.3);
+    assert_eq!(world.get(open).unwrap().simple.scanner_interference(), 0.0);
+    let off = |at: Vector| Vector::new(at.x, at.y + 1900.0, at.z);
+    let outside = fighter(&mut world, system, off(edge));
+    let near = fighter(&mut world, system, off(above));
+    for _ in 0..15 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(world.get(outside).unwrap().simple.zone, None);
+    assert!(world.scan_list(near).contains(&open), "in the open");
+    assert!(!world.scan_list(outside).contains(&hidden), "in the cloud");
+}
+
+/// PT283: `phantom_physics` (`PhyCollisionStateManager`): a ship flies
+/// through a jump hole and a gas pocket, and a shot still hits the pocket.
+#[test]
+fn a_ship_flies_through_jump_holes_and_gas_pockets() {
+    use game_sim::object::asteroid::AsteroidData;
+    // A multiplayer server leaves the ships' contacts to their clients.
+    let single = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let system = create_id(b"he01");
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let start = Vector::new(at.x, at.y, at.z + 400.0);
+    let make = |world: &mut World, what: &[u8]| -> ObjHandle {
+        if what == b"mine_oxygen" {
+            let rock = AsteroidData::default();
+            return world
+                .spawn_asteroid(system, create_id(what), 77, at, Matrix::IDENTITY, rock)
+                .expect("the gas pocket");
+        }
+        let solar = SolarSpawn {
+            archetype: create_id(what),
+            nickname: create_id(b"in_the_way"),
+            position: at,
+            orientation: Matrix::IDENTITY,
+            ..SolarSpawn::default()
+        };
+        world.spawn_solar(system, &solar).expect("the solar")
+    };
+    // (what, whether a ship passes)
+    for (what, passes) in [
+        (&b"jumphole"[..], true),
+        (b"mine_oxygen", true),
+        (b"space_factory01", false),
+    ] {
+        let Some(mut world) = support::world::world(single) else {
+            println!("outdir/ is missing: nothing in the way");
+            return;
+        };
+        world.load_system(system);
+        let thing = make(&mut world, what);
+        // A line that meets it: the queries find it as a solid body.
+        let key = thing.to_key();
+        let (from, hit) = (0..60u8)
+            .find_map(|i| {
+                let from = Vector::new(
+                    at.x + f32::from(i) * 5.0,
+                    at.y + f32::from(i % 7) * 5.0,
+                    at.z + 2000.0,
+                );
+                let to = Vector::new(from.x, from.y, at.z - 2000.0);
+                let hits = world
+                    .physics(system)
+                    .unwrap()
+                    .find_ray_collisions(from, to, 1);
+                let first = *hits.first()?;
+                (first.user_key == key).then_some((from, first.point))
+            })
+            .expect("a line through it");
+        let mut spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(from.x, from.y, hit.z + 30.0),
+            Matrix::IDENTITY,
+        );
+        spawn.velocity = Vector::new(0.0, 0.0, -200.0);
+        let ship = world.spawn_ship(system, &spawn).expect("a ship");
+        world.command(ship, Command::SetThrottle(1.0));
+        let mut crashes = 0;
+        for _ in 0..90 {
+            world.step(system, 1.0 / 30.0);
+            crashes += world
+                .take_events()
+                .iter()
+                .filter(|e| matches!(e, WorldEvent::Collision { .. }))
+                .count();
+        }
+        let z = world.inspect(ship).map(|i| i.position.z);
+        println!(
+            "{}: {crashes} crashes, from {} at {} to {z:?}",
+            String::from_utf8_lossy(what),
+            spawn.position.z,
+            hit.z
+        );
+        assert_eq!(crashes == 0, passes);
+    }
+
+    let Some(mut world) = support::world::world(single) else {
+        return;
+    };
+    world.load_system(system);
+    let _ = make(&mut world, b"mine_oxygen");
+    let shooter = fighter(&mut world, system, start);
+    let guns = world.unguided_guns(shooter);
+    let mut hits = 0;
+    for tick in 0..90 {
+        if tick % 10 == 5 {
+            let guns = guns.clone();
+            world.command(shooter, Command::Fire { guns, target: at });
+        }
+        world.step(system, 1.0 / 30.0);
+        for e in world.take_events() {
+            if matches!(e, WorldEvent::MunitionHit { target, .. } if target == 77) {
+                hits += 1;
+            }
+        }
+    }
+    println!("{hits} hits on the pocket");
+    assert!(hits > 0);
+}
+
+/// PT280: an engine switched off ends its cruise and loses the charge
+/// (`CEEngine::Activate(false)` calls `EngageCruise(false, false)`).
+#[test]
+fn an_engine_switched_off_loses_its_cruise() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no cruise");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let engine = |w: &game_sim::object::World| {
+        w.get(ship)
+            .and_then(|o| o.as_equipped())
+            .and_then(|eq| eq.equipment.first(types::ENGINE))
+            .and_then(|e| match &e.kind {
+                EquipKind::Engine(s) => Some((e.id, s.cruise_active, s.cruise_charge_elapsed)),
+                _ => None,
+            })
+            .expect("an engine")
+    };
+    let cruise = Command::EngageCruise {
+        engage: true,
+        instant: false,
+    };
+    let run = |w: &mut game_sim::object::World, ticks: u32| {
+        for _ in 0..ticks {
+            w.step(system, 1.0 / 30.0);
+        }
+    };
+    let id = engine(&world).0;
+    world.command(ship, cruise.clone());
+    run(&mut world, 60);
+    let charge = engine(&world).2;
+    assert!(charge > 0.0, "it charges");
+    world.command(ship, Command::ActivateEquip(id, false));
+    assert_eq!(engine(&world), (id, false, 0.0));
+    world.command(ship, Command::ActivateEquip(id, true));
+    world.command(ship, cruise);
+    run(&mut world, 1);
+    let (_, active, again) = engine(&world);
+    assert!(active && again < charge / 10.0, "{again} after {charge}");
+}
+
+/// PT270: a multiplayer server has a player's ship in the zone where its
+/// client last reported it (`CSimple::update_zones`), not where the dead
+/// reckoning flies it on to between two reports: a client that falls silent
+/// on the way to a zone is not in it. Without a report there is no zone.
+#[test]
+fn a_players_zone_is_the_one_its_client_reports() {
+    let config = WorldConfig {
+        server_physics: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let system = create_id(b"he04");
+    let zone = create_id(b"Zone_he04_East_Dallas_radioactive_area");
+    world.load_system(system);
+    let mut zones = world.data().universe.system_zones(system);
+    let area = zones.find(|z| z.nickname == zone).expect("the zone");
+    let (centre, radius) = (area.pos, area.radius());
+    drop(zones);
+    let ship = fighter(&mut world, system, centre);
+    world.get_mut(ship).unwrap().simple.owner_player = 1;
+    let still = Quaternion::IDENTITY;
+    world.rc_begin(ship, centre, Vector::ZERO, still, Vector::ZERO);
+    let step = |world: &mut World, frames: u32| {
+        for _ in 0..frames {
+            world.step(system, 1.0 / 30.0);
+        }
+        let o = world.get(ship).expect("the ship");
+        (o.simple.zone, o.engine.position.z - centre.z)
+    };
+    assert_eq!(step(&mut world, 5).0, None, "no report yet");
+
+    // Two reports on the way in, 1000 m apart in a second, the last 100 m
+    // before the edge; then none for two seconds.
+    let ahead = |z: f32| Vector::new(centre.x, centre.y, centre.z + radius + z);
+    world.rc_set(ship, ahead(1100.0), still, 1.0);
+    step(&mut world, 30);
+    world.rc_set(ship, ahead(100.0), still, 2.0);
+    let (at, z) = step(&mut world, 60);
+    println!("the dead reckoning is {} m inside", radius - z);
+    assert!(z < radius - 1000.0, "it flew on into the zone");
+    assert_eq!(at, None, "the client was outside");
+
+    world.rc_set(ship, ahead(-200.0), still, 4.0);
+    assert_eq!(step(&mut world, 1).0, Some(zone), "and now inside");
+    let o = world.get(ship).unwrap();
+    assert!(o.simple.zone_immersion > 0.0);
+}
+
 #[test]
 fn a_gate_opens_and_closes_and_a_bay_cycles() {
     use game_sim::object::KindData;
@@ -1138,6 +1392,68 @@ fn a_gate_opens_and_closes_and_a_bay_cycles() {
         world.step(system, dt);
     }
     assert_eq!(bay(&world), Some(BayState::Closed));
+}
+
+/// PT282: a lost wing ends the bay doors' animation for good
+/// (`CArchGroupManager::DestroyGroups`, `CShip::flush_animations`): the bay
+/// is open at once, without the doors' notice, and the shield stays up.
+#[test]
+fn a_ship_without_a_wing_opens_its_bay_at_once() {
+    use game_sim::equip::Fate;
+    use game_sim::object::anim::BayState;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no bay doors");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let whole = fighter(&mut world, system, at);
+    let torn = fighter(&mut world, system, Vector::new(at.x, at.y + 500.0, at.z));
+    let wing = world
+        .get(torn)
+        .and_then(|o| o.as_equipped())
+        .and_then(|eq| {
+            eq.arch_groups
+                .iter()
+                .find(|g| g.name.ends_with(b"fin_lod1"))
+        })
+        .map(|g| g.id)
+        .expect("a wing");
+    let list = DamageList {
+        entries: vec![DamageEntry {
+            sub_obj_id: wing,
+            hit_pts: 0.0,
+            fate: Fate::Separated,
+        }],
+        ..DamageList::default()
+    };
+    world.apply_damage_list(torn, &list);
+    world.take_events();
+    let state = |w: &World, h: ObjHandle| {
+        let o = w.get(h).unwrap();
+        let shield = o.as_equipped().unwrap().equipment.first(types::SHIELD);
+        (
+            o.as_ship().unwrap().bay_state,
+            shield.is_some_and(|e| e.active),
+        )
+    };
+    assert!(world.open_bay(whole) > 0.0);
+    assert_eq!(state(&world, whole), (BayState::Opening, false));
+    assert_eq!(world.open_bay(torn), 0.0);
+    assert_eq!(state(&world, torn), (BayState::Open, true));
+    let doors: Vec<_> = world
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            WorldEvent::BayDoor { ship, .. } => Some(ship),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(doors, [world.get(whole).unwrap().simple.id]);
+    world.close_bay(torn);
+    assert_eq!(state(&world, torn), (BayState::Closed, true));
 }
 
 #[test]
@@ -1542,6 +1858,40 @@ fn an_asteroid_field_fills_around_a_ship_and_empties_behind_it() {
         near.iter()
             .all(|&i| world.asteroid_fields(system)[i].cubes.is_empty())
     );
+}
+
+/// A system unloaded while rocks are off the server's list, in the step
+/// between their cube's going far and its end, takes them with it (PT242).
+#[test]
+fn an_unload_takes_the_rocks_of_the_cubes_that_went_far() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no asteroid fields");
+        return;
+    };
+    let system = create_id(b"ve03");
+    world.load_asteroid_fields(system);
+    let ship = fighter(&mut world, system, Vector::new(53637.0, 0.0, -25391.0));
+    world.step(system, 1.0 / 30.0);
+    world.destroy(ship, 0);
+    // The rocks on the list, and those the cubes hold.
+    let listed = |w: &game_sim::object::World| {
+        let fields = w.asteroid_fields(system).iter();
+        let held = fields
+            .flat_map(|f| f.cubes.values())
+            .flat_map(|c| &c.objects);
+        (rocks(w, system).len(), held.count())
+    };
+    let mut steps = 0;
+    while listed(&world).0 > 0 {
+        world.step(system, 1.0 / 30.0);
+        steps += 1;
+        assert!(steps < 200, "the cubes go far");
+    }
+    let (_, there) = listed(&world);
+    println!("{there} rocks off the list after {steps} steps");
+    assert!(there > 0, "their cubes end at the next walk");
+    world.unload_system(system);
+    assert_eq!(world.census(), (0, 0));
 }
 
 /// A station whose behaviour ticks (one that holds a dock request) gives its
@@ -2638,6 +2988,105 @@ fn a_ship_that_loses_a_wing_leaves_its_twin_whole() {
     // A third one of the kind, made afterwards, is whole too.
     let third = bare(&mut world, Vector::new(16000.0, 3000.0, -25000.0));
     assert_eq!(count(&rays(&world, third)), count(&whole));
+}
+
+/// A ship made with lost wings (`CEqObj::load_arch_groups`, then
+/// `DestroyDeadGroups`) is the ship that lost them in flight: rays meet the
+/// same parts, and the same damage caps are on it. The equipment comes
+/// after the groups, so what was mounted on a lost wing finds no hardpoint.
+#[test]
+fn a_ship_made_without_its_wings_is_one_that_lost_them() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let system = create_id(b"he01");
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let make = |loadout: u32, groups: Option<Vec<(u16, f32)>>| {
+        let mut world = support::world::world(WorldConfig::default())?;
+        world.load_system(system);
+        let mut spawn = ShipSpawn::new(create_id(b"bh_elite"), loadout, at, Matrix::IDENTITY);
+        spawn.collision_groups = groups;
+        let ship = world.spawn_ship(system, &spawn).expect("bh_elite spawns");
+        Some((world, ship))
+    };
+    let Some((mut world, ship)) = make(0, None) else {
+        println!("outdir/ is missing: no ship");
+        return;
+    };
+    let rays = |world: &World, ship: ObjHandle| {
+        let physics = world.physics(system).unwrap();
+        let mut met = Vec::new();
+        for x in -40..=40 {
+            for z in -40..=40 {
+                let (x, z) = (at.x + x as f32 * 0.5, at.z + z as f32 * 0.5);
+                let from = Vector::new(x, at.y + 60.0, z);
+                let to = Vector::new(x, at.y - 60.0, z);
+                let hits = physics.find_ray_collisions(from, to, 1);
+                let first = hits.first().filter(|h| h.user_key == ship.to_key());
+                met.push(first.map(|h| (h.part_id, h.point.y.to_bits())));
+            }
+        }
+        met
+    };
+    let caps = |world: &World| {
+        let mut places: Vec<_> = world
+            .objects_in(system)
+            .into_iter()
+            .filter_map(|h| world.get(h))
+            .filter(|o| o.kind == ObjectKind::Object)
+            .map(|o| {
+                (o.archetype, {
+                    let p = o.engine.position;
+                    [p.x, p.y, p.z].map(f32::to_bits)
+                })
+            })
+            .collect();
+        places.sort_unstable();
+        places
+    };
+    let count = |met: &[Option<(u32, u32)>]| met.iter().flatten().count();
+    let whole = rays(&world, ship);
+    let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+    let off = |g: &game_sim::object::damage::ArchGroup| g.separable && g.root_instance.is_some();
+    let health = |g| (g, if off(g) { 0.0 } else { 1.0 });
+    let described: Vec<_> = groups.iter().map(health).map(|(g, h)| (g.id, h)).collect();
+    let entries: Vec<_> = groups
+        .iter()
+        .filter(|g| off(g))
+        .map(|g| DamageEntry {
+            sub_obj_id: g.id,
+            hit_pts: 0.0,
+            fate: Fate::HealthProxy,
+        })
+        .collect();
+    assert!(!entries.is_empty(), "parts that come off");
+    let list = DamageList {
+        entries,
+        ..DamageList::default()
+    };
+    world.apply_damage_list(ship, &list);
+    let left = rays(&world, ship);
+    assert!(count(&left) < count(&whole), "the wings' hulls are gone");
+    assert!(!caps(&world).is_empty(), "the breaches have their caps");
+
+    let (made, hurt) = make(0, Some(described.clone())).unwrap();
+    assert_eq!(rays(&made, hurt), left);
+    assert_eq!(caps(&made), caps(&world));
+
+    let loadout = create_id(b"gd_bh_bh_elite_loadout01");
+    let mounted = |groups| {
+        let (world, ship) = make(loadout, groups).unwrap();
+        let equipment = &world.get(ship).unwrap().as_equipped().unwrap().equipment;
+        let on = |e: &&game_sim::equip::Equip| e.mount.as_ref().is_some_and(|m| m.connected);
+        (
+            equipment.iter().count(),
+            equipment.iter().filter(on).count(),
+        )
+    };
+    let (all, on_whole) = mounted(None);
+    let (still_all, on_hurt) = mounted(Some(described));
+    println!("{all} items, {on_whole} mounted, {on_hurt} without the wings");
+    assert_eq!(all, still_all, "each item is there");
+    assert!(on_hurt < on_whole, "a lost wing carries nothing");
 }
 
 /// On a server a ship's collision group destroyed with the separated fate
@@ -3952,4 +4401,90 @@ fn a_gates_moving_arm_belongs_to_the_gate() {
     // At the arm, not behind it.
     assert_eq!(shots, [0]);
     assert!(crashes > 0);
+}
+
+/// `CSolar::init` switches the weapons of a system's own solars off outside
+/// single player, which also keeps them from being destroyed; a mission's
+/// solar (`bDynamic`) stays as in single player.
+#[test]
+fn a_missions_platform_can_be_destroyed_on_a_server() {
+    use game_sim::object::damage::DamageList;
+    use game_sim::object::world::SolarSpawn;
+    let system = create_id(b"he01");
+    let survives = |single_player, dynamic| {
+        let mut world = support::world::world(WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        })?;
+        world.load_system(system);
+        let spawn = SolarSpawn {
+            archetype: create_id(b"wplatform"),
+            nickname: create_id(b"test_platform"),
+            position: Vector::new(15000.0, 3000.0, -25000.0),
+            destructible: true,
+            dynamic,
+            ..SolarSpawn::default()
+        };
+        let platform = world.spawn_solar(system, &spawn).expect("it spawns");
+        world.apply_damage_list(
+            platform,
+            &DamageList {
+                destroyed: true,
+                ..DamageList::default()
+            },
+        );
+        Some(world.get(platform).is_some_and(|o| !o.dead))
+    };
+    let Some(alone) = survives(true, false) else {
+        println!("outdir/ is missing: no platform");
+        return;
+    };
+    assert!(!alone, "single player");
+    assert_eq!(survives(true, true), Some(false), "single player's mission");
+    assert_eq!(survives(false, false), Some(true), "a server's own");
+    assert_eq!(survives(false, true), Some(false), "a server's mission");
+}
+
+/// `CSimple::update_zones` on a multiplayer server: a player's ship under
+/// remote correction is in the zone its client last reported it in, not in
+/// the one the server's body is in, and in none before the first report
+/// (PT254). Any other ship is where its body is.
+#[test]
+fn a_players_ship_is_in_the_zone_its_client_reported() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let system = create_id(b"ve04");
+    world.load_system(system);
+    let zone = create_id(b"Zone_ve04_LD14_radioactive");
+    let inside = Vector::new(-38713.0, 0.0, -67918.0);
+    let outside = Vector::new(inside.x, 60000.0, inside.z);
+    let ship = fighter(&mut world, system, inside);
+    let zone_of = |world: &mut game_sim::object::World| {
+        world.update_object(ship, 0.0, 0);
+        let s = &world.get(ship).unwrap().simple;
+        (s.zone, s.zone_immersion)
+    };
+    let (own, immersion) = zone_of(&mut world);
+    assert_eq!(own, Some(zone));
+    assert!(immersion > 0.0);
+
+    let turn = neuron_core::math::Quaternion::IDENTITY;
+    world.rc_begin(ship, inside, Vector::ZERO, turn, Vector::ZERO);
+    assert_eq!(zone_of(&mut world).0, Some(zone), "no player's");
+    world.get_mut(ship).unwrap().simple.owner_player = 1;
+    // Nothing reported yet: no zone, the immersion as it was.
+    assert_eq!(zone_of(&mut world), (None, immersion));
+    assert_eq!(world.get(ship).unwrap().simple.scanner_interference(), 0.0);
+    world.rc_set(ship, outside, turn, 0.5);
+    assert_eq!(zone_of(&mut world), (None, 0.0), "the client is outside");
+    world.rc_set(ship, inside, turn, 1.0);
+    let o = world.get_mut(ship).unwrap();
+    o.engine.position = outside;
+    assert_eq!(zone_of(&mut world), (Some(zone), immersion));
+    // Without the remote correction the body's place counts.
+    world.rc_end(ship);
+    world.get_mut(ship).unwrap().engine.position = outside;
+    assert_eq!(zone_of(&mut world), (None, 0.0));
 }

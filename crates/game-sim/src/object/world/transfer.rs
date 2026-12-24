@@ -251,6 +251,15 @@ impl World {
         self.transit_parms(h).is_some()
     }
 
+    /// `StarSystem::find_object`: the object with the id in the lists of
+    /// `system`, which an object in transit has left.
+    #[must_use]
+    pub fn find_in_system(&self, system: u32, id: u32) -> Option<ObjHandle> {
+        let h = self.find(id)?;
+        let there = self.get(h)?.physical.system == system;
+        (there && !self.in_transit(h)).then_some(h)
+    }
+
     /// `Server_DestroyInTransit`'s `delete`: an object in transit leaves
     /// the arena and the id map at once (it is in no system's lists and
     /// has no body). False, with nothing changed, for an object that is
@@ -345,7 +354,7 @@ impl World {
             return 0;
         };
         let handles: Vec<ObjHandle> = sys.lists.values().flatten().copied().collect();
-        let count = handles.len();
+        let mut count = handles.len();
         let mut handed = false;
         for h in handles {
             if self.hand_over.remove(&h) {
@@ -355,7 +364,16 @@ impl World {
                 self.remove_object(h);
             }
         }
-        self.asteroid_fields.remove(&system);
+        // The rocks the server took off its list (a far cube's, a repeated
+        // rock id's) go with their cubes.
+        for field in self.asteroid_fields.remove(&system).unwrap_or_default() {
+            for h in field.cubes.into_values().flat_map(|c| c.objects) {
+                if self.objects.get(h).is_some() {
+                    self.remove_object(h);
+                    count += 1;
+                }
+            }
+        }
         self.systems.remove(&system);
         if handed {
             self.held_physics.insert(system);

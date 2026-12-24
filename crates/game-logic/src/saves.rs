@@ -39,6 +39,7 @@ use neuron_core::hash::c_str;
 use neuron_server::account::AccountsRoot;
 
 use crate::cheats::LocalTime;
+use crate::host_clock::HostClock;
 use crate::save_writer::{SaveOutcome, serialize_to_file};
 use crate::server::Cx;
 
@@ -180,21 +181,6 @@ pub trait LocalClock {
     fn local_time(&mut self) -> SystemTime;
 }
 
-/// The clock of a server whose host gives none: the system clock in UTC,
-/// because the standard library knows no time zone: for tests and hosts
-/// that give none. `OutpostServer` gives the machine's local time (P3.9).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct UtcClock;
-
-impl LocalClock for UtcClock {
-    fn local_time(&mut self) -> SystemTime {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
-        SystemTime::from_unix_millis(millis)
-    }
-}
-
 /// A clock that always answers the same time, for tests and the harness.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FixedClock(pub SystemTime);
@@ -211,7 +197,7 @@ pub struct Saves {
     /// writes no saves. The host sets it to the root its
     /// [`crate::login::ServerFiles`] name.
     pub accounts: Option<AccountsRoot>,
-    /// The local clock.
+    /// The local clock: the machine's, or a test's.
     pub clock: Box<dyn LocalClock>,
     /// The file the writer last opened (`GServerLastSavePath`), which
     /// `PlayerData_MissionSave` copies.
@@ -222,7 +208,7 @@ impl Default for Saves {
     fn default() -> Self {
         Self {
             accounts: None,
-            clock: Box::new(UtcClock),
+            clock: Box::new(HostClock),
             last_save_path: None,
         }
     }

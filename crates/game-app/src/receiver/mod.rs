@@ -639,7 +639,7 @@ impl ClientReceiver {
                 ServerMessage::ConnectResponse(m) => self.on_connect(m.value),
                 ServerMessage::LoginResponse(m) => self.login_response(c, m.value),
                 ServerMessage::CharacterInfo(m) => self.character_info(c, m),
-                ServerMessage::CharSelectVerified(m) => self.char_select_verified(c, m),
+                ServerMessage::CharSelectVerified(m) => self.char_select_verified(world, c, m),
                 ServerMessage::CreateSolar(m) => {
                     let marked = m.marked_by != 0;
                     let own = |w: &mut World, system| own_objects::create_solar(w, system, &m);
@@ -831,8 +831,16 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerCharSelectVerified` (slot 14):
     /// `CLoginMgr::OnCharacterSelectResponse` (`Field_0x21c`), then
-    /// `NotifyCharacterSelectComplete` with the record.
-    fn char_select_verified(&mut self, client_id: u32, info: CharSelectVerified) {
+    /// `NotifyCharacterSelectComplete` with the record, which on a
+    /// server's client gives the player's vibe the connection's id
+    /// (`Vibe::SetClientID`): the chat looks the player's changed
+    /// affiliation up under it (PT252).
+    fn char_select_verified(
+        &mut self,
+        world: Option<&mut World>,
+        client_id: u32,
+        info: CharSelectVerified,
+    ) {
         let bytes = args::char_select_verified(&info);
         self.call(
             SLOT_CHAR_SELECT_VERIFIED,
@@ -843,6 +851,14 @@ impl ClientReceiver {
         );
         self.login.char_select_verified = true;
         self.login.char_select = Some(info);
+        if !self.single_player
+            && let Some(world) = world
+        {
+            let _ = world
+                .vibes()
+                .0
+                .set_client_id(self.player_vibe(), self.login.connection_id);
+        }
     }
 
     /// `IClientImpl::SendServerCreateSolar` (slot 46) and
@@ -3428,6 +3444,13 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
     /// record ([`Self::create_projectile`]).
     fn create_guided(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateGuided) {
+        // Outside single player the orientation travels as four bytes, which
+        // the receiver expands into the record (PT272).
+        let mut info = info.clone();
+        if !self.single_player {
+            info.orientation_sp = game_sim::protocol::expand_orientation(info.orientation);
+        }
+        let info = &info;
         let archetype = world
             .as_deref()
             .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
@@ -3515,8 +3538,7 @@ impl ClientReceiver {
     /// jump system). Before that the player's behaviour manager hears of the
     /// ship that goes (event 3): in a formation behind it the player's ship
     /// keeps the gate to follow through. Another ship's hand-over
-    /// and control exclusion, the targets' drop and the effects are not
-    /// ported yet (D1425).
+    /// and control exclusion are not ported yet (D1425).
     fn system_switch_out(
         &mut self,
         mut world: Option<&mut World>,
@@ -3856,6 +3878,14 @@ impl ClientReceiver {
 }
 
 impl PlayerState {
+    /// `StarSysEnter`'s music part (`star_sys.cpp:846-855`): what missions
+    /// ordered before, as in a base or in the system a jump leaves, and a
+    /// hit noted for the battle music are forgotten (PT266).
+    pub fn forget_music(&mut self) {
+        self.music.clear();
+        self.battle_noted = false;
+    }
+
     /// Whether the player's collisions are suppressed in the space frame of
     /// `dt` seconds, which it counts down (`StarSysCollisionFilter`'s test:
     /// up to and at the end).
@@ -3997,8 +4027,8 @@ fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::
 }
 
 /// A guided munition's launcher target (`SendServerCreateGuided`): the
-/// position minus 1e10 times the orientation's third column (the single
-/// player's float quaternion, w first), x and y's products stored to
+/// position minus 1e10 times the orientation's third column (the float
+/// quaternion, w first), x and y's products stored to
 /// floats before the add, z's kept on the FPU.
 fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     let r = |v: f64| v as f32;
@@ -5583,6 +5613,54 @@ mod tests {
         let v = &world.vibes().0.dynamic[&300];
         assert_eq!(v.attitude_towards_player, -0.75);
         assert_eq!(v.affiliation, a);
+    }
+
+    /// `NotifyCharacterSelectComplete` outside single player: the player's
+    /// vibe, which the reputation before it made, takes the connection's
+    /// id, so a later change of the player's affiliation is kept under it
+    /// for the chat (PT252).
+    #[test]
+    fn the_selected_players_vibe_takes_the_connections_id() {
+        use game_sim::protocol::to_client::CharSelectVerified;
+        for single_player in [false, true] {
+            let (mut world, _, a, b) = vibe_world();
+            world.vibes().0.mode = if single_player {
+                game_sim::data::vibe::VibeMode::SinglePlayer
+            } else {
+                game_sim::data::vibe::VibeMode::MultiplayerClient
+            };
+            let mut r = ClientReceiver::new(false);
+            r.single_player = single_player;
+            r.login.connection_id = 9;
+            world.vibes().0.alloc(300);
+            let reputation = SetReputation {
+                target: 300,
+                affiliation: a,
+                ..SetReputation::default()
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(reputation.into()));
+            let verified = CharSelectVerified {
+                rep_instance: 300,
+                time: 0.0,
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(verified.into()));
+            let own = if single_player { 0 } else { 9 };
+            assert_eq!(world.vibes().0.client_id(300), own);
+            if single_player {
+                continue;
+            }
+            r.player.character_id = 12;
+            let update = MiscObjUpdate {
+                flags: 0x28,
+                field_28: 12,
+                field_54: b,
+                ..MiscObjUpdate::default()
+            };
+            r.deliver(Some(&mut world), 9, ToClient::Server(update.into()));
+            let vibes = world.vibes().0;
+            assert_eq!(vibes.affiliation(300, false).1, b);
+            assert_eq!(vibes.changed_affiliations.get(&9), Some(&a));
+        }
     }
 
     #[test]

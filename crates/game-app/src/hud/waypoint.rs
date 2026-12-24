@@ -630,6 +630,30 @@ pub fn entry(ui: &Ui, world: &game_sim::object::World) -> Option<(bool, i32)> {
     Some((w.user, w.index))
 }
 
+/// What the space scene draws the waypoint's marker from
+/// ([`crate::space_scene::WaypointMark`]), as `HudWaypointGetObject`,
+/// `IsActive` and `GetScale` answer now; `None` without a waypoint solar.
+#[must_use]
+pub fn mark(
+    ui: &Ui,
+    world: &game_sim::object::World,
+    outline: bool,
+) -> Option<crate::space_scene::WaypointMark> {
+    let w = ui
+        .registered()
+        .find_map(|id| ui.widget::<HudWaypoint>(id))?;
+    let object = w.object?;
+    let solar = world.get(world.find(object)?).filter(|o| !o.dead)?;
+    Some(crate::space_scene::WaypointMark {
+        object,
+        orientation: solar.engine.orientation,
+        active: w.active,
+        fade: w.scale,
+        cursor_drawn: ui.cursor_drawn,
+        outline,
+    })
+}
+
 /// The live, targeted waypoint's position (what `IsWaypointAt` compares).
 #[must_use]
 pub fn live_position(ui: &Ui, world: &game_sim::object::World) -> Option<Vector> {

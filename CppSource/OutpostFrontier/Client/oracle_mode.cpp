@@ -252,7 +252,8 @@ namespace
 
     char const* const kStreamFiles[kOracleStreamCount] = {
         "session.jsonl", "tree.jsonl", "keymap.jsonl", "layout.jsonl", "iclient.jsonl",
-        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl", "ai.jsonl"};
+        "server.jsonl", "audio.jsonl", "effects.jsonl", "rand.jsonl", "ai.jsonl",
+        "sources.jsonl"};
 
     struct FOracleState
     {
@@ -3352,6 +3353,19 @@ void OracleOnLocationAudio(unsigned LocationId, bool bKeepAudio)
     J.Uint("loc", LocationId);
     J.Bool("keep", bKeepAudio);
     OracleWriteRecord(kOracleAudio, J.Finish());
+}
+
+void OracleOnSourceStart(unsigned ArchId, bool bSpatial, bool bLooping, int Offset)
+{
+    if (!G.bActive)
+        return;
+    FOracleJson J;
+    Head(J, "srcstart");
+    J.Uint("arch", ArchId);
+    J.Bool("spatial", bSpatial);
+    J.Bool("loop", bLooping);
+    J.Int("offset", Offset);
+    OracleWriteRecord(kOracleSources, J.Finish());
 }
 
 void OracleOnGunAnimation(int Id)

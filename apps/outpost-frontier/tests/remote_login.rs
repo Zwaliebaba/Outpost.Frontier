@@ -586,6 +586,33 @@ impl Game<'_, '_> {
         assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
     }
 
+    /// The server gives the player another faction and the first one back:
+    /// each time the chat tells of the lost one and the new one (PT252).
+    /// Without the text catalogs the factions have no names here.
+    fn change_sides(&mut self) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let link = self.cx.core.link.as_ref().unwrap();
+        let connection = link.receiver.login.connection_id;
+        for faction in [b"he_p_grp", b"he_n_grp"] {
+            let before = chat.borrow().store.len();
+            {
+                let mut remote = self.remote.borrow_mut();
+                let server = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let vibe = server.logic.players.get(connection).unwrap().rep_vibe;
+                let group = game_sim::data::reputation::group_id(faction);
+                let (vibes, reputation) = server.world.vibes();
+                assert_ne!(vibes.affiliation(vibe, false).1, group);
+                assert_eq!(vibes.set_affiliation(vibe, group, true, reputation), 0);
+            }
+            self.until("faction's notice", |_| chat.borrow().store.len() > before);
+            let chat = chat.borrow();
+            assert_eq!(chat.store.len(), before + 2);
+            let shown = plain(&chat.store.all.display);
+            let told = "DEBUG - Lost affiliation:DEBUG - New affiliation:";
+            assert!(shown.ends_with(told), "{shown}");
+        }
+    }
+
     /// A line in the chat, which comes back from the server with the
     /// player's name.
     fn say(&mut self, text: &str) {
@@ -902,6 +929,30 @@ impl Game<'_, '_> {
             .count();
         assert!(count > 100, "a populated system: {count}");
         (count, records)
+    }
+
+    /// The mission log's first way on after the ship's loss: back to the base.
+    fn respawn(&mut self) {
+        use game_app::neuronet::story_star::{self, NeuroNetStoryStar};
+        use neuron_client::ui::tree::Property;
+        self.until("the mission log", |g| {
+            let log = g.ui().find_by_name(story_star::CLASS);
+            log.and_then(|l| g.ui().widget::<NeuroNetStoryStar>(l))
+                .is_some_and(|l| l.main_menu_button.is_some())
+        });
+        let log = self.ui().find_by_name(story_star::CLASS).unwrap();
+        let window = self.ui().widget::<NeuroNetStoryStar>(log).unwrap();
+        let from = window.multiplayer_buttons[0].expect("the button");
+        let click = Property::FromChild {
+            msg: 0x26,
+            from,
+            value: 0,
+        };
+        self.ui().property(log, click);
+        self.until("base again", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        self.stand_in_the_base();
     }
 
     /// The base's own load, which its first frame does, answered.
@@ -1392,6 +1443,7 @@ fn the_real_server_takes_the_clients_login() {
                 });
                 assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
                 game.compare_ships();
+                game.change_sides();
                 game.ask_for_the_best_path();
                 game.trade();
                 game.lose_the_trade_partner();
@@ -1738,6 +1790,109 @@ fn a_dead_player_respawns_on_the_server() {
                 }
             }
         }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The asteroid fields' rocks in a client's own world, with their places and
+/// radii, in every system it has, and how many records it has of them.
+fn rocks(g: &mut Game<'_, '_>) -> (Vec<(u32, Vector, f32)>, usize) {
+    let core = &mut g.cx.core;
+    let world = core.session.as_mut().unwrap().world();
+    let systems: Vec<u32> = world.data().universe.systems.keys().copied().collect();
+    let rocks = systems
+        .into_iter()
+        .flat_map(|s| world.objects_in(s))
+        .filter_map(|h| Some((h, world.get(h)?)))
+        .filter(|(_, o)| o.kind == ObjectKind::Asteroid)
+        .map(|(h, o)| (o.simple.id, o.engine.position, world.physical_radius_r(h).0))
+        .collect();
+    let objects = &core.link.as_ref().unwrap().receiver.objects;
+    let records = objects.bucket(ClientObjectKind::Asteroid).count();
+    (rocks, records)
+}
+
+/// The player's ship moved in its own client, which the server follows.
+fn put(g: &mut Game<'_, '_>, at: Vector, velocity: Vector) {
+    let id = g.ship();
+    let world = g.cx.core.session.as_mut().unwrap().world();
+    let ship = world.find(id).unwrap();
+    world.beam_object(ship, at, Matrix::IDENTITY);
+    world.add_to_velocity(ship, velocity);
+}
+
+/// PT242: on a server the client makes the asteroid fields' rocks in its own
+/// world, about every ship it knows. The player's ship hits one, which the
+/// server books once, and they go with the system.
+#[test]
+fn a_player_on_a_server_meets_the_asteroids() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-rocks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("rocks", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(200);
+        assert!(rocks(game).0.is_empty(), "none at the base");
+        let id = game.ship();
+        let zone = create_id(b"Zone_he01_Detroit_high_density_debris");
+        let centre = {
+            let world = game.cx.core.session.as_ref().unwrap().world_ref();
+            world.data().universe.zones[&zone].pos
+        };
+        put(game, centre, Vector::ZERO);
+        game.until("rocks", |g| !rocks(g).0.is_empty());
+        let (there, records) = rocks(game);
+        println!("{} rocks", there.len());
+        assert_eq!(there.len(), records, "each has its record");
+        // The server's ship came along and has the same rocks.
+        let booked = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let ship = logic.world.get(logic.world.find(id).unwrap()).unwrap();
+            let (_, shield, _) = shield_of(&logic.world, id);
+            let far = there
+                .iter()
+                .filter(|r| logic.world.find_field_rock(r.0).is_none())
+                .count();
+            (ship.engine.position, shield, far)
+        };
+        game.until("the server's rocks", |g| booked(g).2 == 0);
+
+        // Into the nearest.
+        let away = |a: Vector| {
+            let [x, y, z] = [a.x - centre.x, a.y - centre.y, a.z - centre.z];
+            x * x + y * y + z * z
+        };
+        let near = there.iter().min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let &(rock, at, radius) = near.expect("a rock");
+        let full = booked(game).1;
+        let from = Vector::new(at.x, at.y, at.z + radius + 60.0);
+        put(game, from, Vector::new(0.0, 0.0, -150.0));
+        game.until("the hit", |g| booked(g).1 < full);
+        println!("rock {rock:#x}: the shield {full} to {}", booked(game).1);
+        game.until("the client's own hit", |g| {
+            shield_of(g.cx.core.session.as_ref().unwrap().world_ref(), id).1 < full
+        });
+
+        // The ship lost: base again, and the rocks gone.
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let mut cx = logic.cx();
+            let ship = cx.world.find(id).expect("the ship on the server");
+            game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+        }
+        game.respawn();
+        assert_eq!(rocks(game), (Vec::new(), 0));
     });
     let _ = fs::remove_dir_all(server);
 }
@@ -2091,6 +2246,181 @@ fn two_players_fly_together_through_a_lane() {
                 let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
                 near(ann.distance(b)) && near(bob.distance(a))
             });
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Where the hole back to he01 is in he03.
+fn he03_hole(g: &Game<'_, '_>) -> Vector {
+    let world = g.cx.core.session.as_ref().unwrap().world_ref();
+    let hole = world.find(create_id(b"he03_to_he01_hole")).expect("it");
+    world.get(hole).unwrap().engine.position
+}
+
+/// A jump from one asteroid field into another, and back. The jumper's client
+/// lets go of the old system's rocks and has the new system's, solid (PT242);
+/// for who stays behind the jumper's ship goes as it enters the tunnel, and
+/// comes again (PT257).
+#[test]
+fn a_jump_leaves_the_old_system_behind() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-jump-rocks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let (he01, he03) = (create_id(b"he01"), create_id(b"he03"));
+    let hole = create_id(b"he01_to_he03_hole");
+    let install = real_clients::install_dir(&server, false);
+    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left = left.wrapping_sub(1);
+                    left == 0
+                });
+            };
+            wait(ann, bob, 300);
+            let at = {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let hole = world.find(hole).expect("the hole");
+                world.get(hole).unwrap().engine.position
+            };
+            // Over the planet: the server's ship goes the whole way, and the
+            // straight one leads through the planet's death zone.
+            for above in [40_000.0, 0.0] {
+                put(
+                    ann,
+                    Vector::new(at.x, at.y + above, at.z + 1500.0),
+                    Vector::ZERO,
+                );
+                put(
+                    bob,
+                    Vector::new(at.x + 300.0, at.y + above, at.z + 2500.0),
+                    Vector::ZERO,
+                );
+                wait(ann, bob, 90);
+            }
+            let system = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.find(g.ship())?;
+                Some(world.get(ship)?.physical.system)
+            };
+            // The ships near by in the client's world, and its records.
+            let ships = |g: &Game<'_, '_>, system: u32| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                let of = |h: &_| world.get(*h).unwrap();
+                let all = world.objects_in(system).into_iter();
+                let mut ids: Vec<u32> = all
+                    .filter(|h| of(h).kind == ObjectKind::Ship && !of(h).dead)
+                    .map(|h| of(&h).simple.id)
+                    .collect();
+                ids.sort_unstable();
+                let link = g.cx.core.link.as_ref().unwrap();
+                let records = link.receiver.objects.bucket(ClientObjectKind::Ship);
+                (ids, records.count())
+            };
+            // The docking order given to the ship itself: the hole is not
+            // among the contacts of a player who never was there.
+            let dock = |g: &mut Game<'_, '_>, hole: u32| {
+                use game_sim::ai::behavior::{DirectiveOp, DockOp};
+                let id = g.ship();
+                let world = g.cx.core.session.as_mut().unwrap().world();
+                let ship = world.find(id).unwrap();
+                let order = DockOp {
+                    dock_object: hole,
+                    ..DockOp::default()
+                };
+                world.submit_directive(ship, &DirectiveOp::Dock(order));
+            };
+            let (a, b) = (ann.ship(), bob.ship());
+            let (anns, bobs) = (rocks(ann), rocks(bob));
+            println!("Ann has {} rocks, Bob {}", anns.0.len(), bobs.0.len());
+            assert!(!anns.0.is_empty() && !bobs.0.is_empty(), "in a field");
+            assert_eq!(ships(bob, he01), (vec![a.min(b), a.max(b)], 2));
+
+            dock(ann, hole);
+            both(ann, bob, "jump", 900, |ann, _| system(ann) == Some(he03));
+            // The old system went whole, and Bob has himself and his rocks.
+            assert_eq!(rocks(ann).0, Vec::new(), "in the frame of the switch");
+            let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+            assert!(!world.system_loaded(he01) && world.system_loaded(he03));
+            assert_eq!(ships(bob, he01), (vec![b], 1), "Ann left (PT257)");
+            assert!(!rocks(bob).0.is_empty());
+
+            // Out of the tunnel among the rocks of he03, which hold.
+            let there = he03_hole(ann);
+            both(ann, bob, "arrival", 300, |ann, _| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.get(world.find(a).unwrap()).unwrap();
+                let p = ship.engine.position;
+                (p.x - there.x).hypot(p.z - there.z) < 1000.0
+            });
+            let first = rocks(ann);
+            assert!(!first.0.is_empty(), "with the arrival");
+            wait(ann, bob, 3);
+            assert_eq!(rocks(ann).0.len(), rocks(ann).1, "each has its record");
+            let old: Vec<u32> = anns.0.iter().map(|r| r.0).collect();
+            assert!(first.0.iter().all(|r| !old.contains(&r.0)), "he03's own");
+            wait(ann, bob, 120);
+            let &(rock, place, radius) = &rocks(ann).0[0];
+            let shield = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                shield_of(world, a).1
+            };
+            let full = shield(ann);
+            let from = Vector::new(place.x, place.y, place.z + radius + 25.0);
+            put(ann, from, Vector::ZERO);
+            // Without throttle the engine brakes the ship: pushed on.
+            for _ in 0..60 {
+                if shield(ann) < full {
+                    break;
+                }
+                let world = ann.cx.core.session.as_mut().unwrap().world();
+                let ship = world.find(a).unwrap();
+                world.add_to_velocity(ship, Vector::new(0.0, 0.0, -30.0));
+                wait(ann, bob, 2);
+            }
+            println!("rock {rock:#x}: the shield {full} to {}", shield(ann));
+            assert!(shield(ann) < full, "the rock is solid");
+
+            // Back again: Bob sees Ann come out.
+            put(
+                ann,
+                Vector::new(there.x, there.y, there.z + 1500.0),
+                Vector::ZERO,
+            );
+            // Bob flew on meanwhile; a player sees 5 km far.
+            put(
+                bob,
+                Vector::new(at.x + 300.0, at.y, at.z + 2500.0),
+                Vector::ZERO,
+            );
+            wait(ann, bob, 90);
+            dock(ann, create_id(b"he03_to_he01_hole"));
+            both(ann, bob, "jump back", 900, |ann, _| {
+                system(ann) == Some(he01)
+            });
+            both(ann, bob, "sight of Ann", 400, |_, bob| {
+                ships(bob, he01) == (vec![a.min(b), a.max(b)], 2)
+            });
+            wait(ann, bob, 150);
+            assert_eq!(ships(bob, he01), (vec![a.min(b), a.max(b)], 2));
+            assert!(!rocks(ann).0.is_empty(), "he01's rocks again");
         });
     });
     let _ = fs::remove_dir_all(server);

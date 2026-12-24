@@ -104,6 +104,69 @@ fn the_client_companions_read() {
     assert!(f.db.find(ammo.const_effect).is_some(), "the effect exists");
 }
 
+/// `CliShipFireWeapons` tells the server of the launchers that fired at the
+/// target after its loop, so a dropper's own message (`FireBarrelAim`), sent
+/// inside the loop, comes before it.
+#[test]
+fn a_dropper_tells_the_server_before_the_guns_fired_with_it() {
+    let Some(Fixture {
+        mut world,
+        ship,
+        db,
+        cli,
+    }) = fixture()
+    else {
+        println!("notice: outdir/ has no data; nothing was fired");
+        return;
+    };
+    let id_of = |world: &World, wanted: &dyn Fn(&EquipKind) -> bool| {
+        let eq = world.get(ship).and_then(|o| o.equipped.as_deref());
+        let mut all = eq.expect("its equipment").equipment.iter();
+        all.find(|e| wanted(&e.kind)).expect("a launcher").id
+    };
+    let gun = id_of(&world, &|k| matches!(k, EquipKind::Gun(_)));
+    let dropper = id_of(&world, &|k| matches!(k, EquipKind::CmDropper(_)));
+    let mut objects = ClientObjects::default();
+    objects.register(
+        ClientObject {
+            id: world.get(ship).expect("ship").simple.id,
+            kind: ClientObjectKind::Ship,
+            archetype: create_id(b"he_fighter"),
+            handle: Some(ship),
+            remote_physics: false,
+        },
+        &world,
+    );
+    // The launchers' refire clocks start at 0.
+    let he01 = create_id(b"he01");
+    for _ in 0..30 {
+        let request = &mut Default::default();
+        space_frame::simulate(&mut world, &objects, he01, PLAYER, 1.0 / 30.0, request);
+    }
+    let at = world.get(ship).expect("ship").engine.position;
+    let mut cx = FireCx {
+        world: &mut world,
+        objects: &mut objects,
+        effects: &mut SpaceEffects::default(),
+        db: &db,
+        cli: &cli,
+        fx: &mut game_app::fx_host::no_fx(),
+        options: SpawnOptions {
+            effects: true,
+            particles: true,
+        },
+        player: Some(ship),
+        player_id: 1,
+        first_person: false,
+        single_player: true,
+        player_state: None,
+    };
+    let aim = Vector::new(at.x, at.y, at.z - 1000.0);
+    let messages = WeaponsFx::default().fire_weapons(&mut cx, ship, &[gun, dropper], Some(aim), 1);
+    let told: Vec<_> = messages.iter().map(|m| m.hardpoints.clone()).collect();
+    assert_eq!(told, [vec![dropper], vec![gun]]);
+}
+
 #[test]
 fn a_shot_makes_bolts_that_fly_and_end() {
     let Some(Fixture {

@@ -226,6 +226,7 @@ fn drive(
         keymap: Vec::new(),
         layout: Vec::new(),
         audio: game_app::oracle::audio::AudioLog::new(),
+        sources: Vec::new(),
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),

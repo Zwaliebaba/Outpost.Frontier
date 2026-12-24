@@ -502,6 +502,41 @@ fn background_fades_and_no_streamer() {
     assert_eq!(streamed::stream_volume(-12.345), -1234);
 }
 
+/// Every source's first start of an archetype is kept once the oracle asks,
+/// also on a machine without sound, where the game asks again each frame.
+#[test]
+fn a_sources_starts_are_kept_for_the_oracle() {
+    let mut mixer = Mixer::new();
+    let mut device = Device {
+        failed: true,
+        ..Device::default()
+    };
+    let mut sound = ClientSound::new();
+    sound.load_sounds(&mut env(&mut mixer, &mut device, 0), SOUNDS, false);
+    let (hum, click) = (sound.sound(b"hum").unwrap(), sound.sound(b"click").unwrap());
+    let e = &mut env(&mut mixer, &mut device, 0);
+    let _ = sound.play(e, click, None, false);
+    assert!(sound.take_source_starts().is_empty(), "none was asked for");
+    let key = sound.create_source(true);
+    sound.source_mut(key).unwrap().set_looping(true);
+    for _ in 0..3 {
+        assert!(!sound.start(e, key, hum, 0));
+    }
+    let _ = sound.play(e, click, None, false);
+    let of = |arch: ArchRef, spatial| SourceStart {
+        arch: arch.identity(),
+        spatial,
+        looping: spatial,
+        offset: 0,
+    };
+    assert_eq!(
+        sound.take_source_starts(),
+        [of(hum, true), of(click, false)]
+    );
+    assert!(!sound.start(e, key, hum, 0));
+    assert!(sound.take_source_starts().is_empty(), "asked again");
+}
+
 /// PT157: a volume set on a streamed source ends its fade and reaches the
 /// stream at once (`FStreamedSource::SetAttenuation`), as a script's does
 /// on the room's music that still fades in; so does a pan.
