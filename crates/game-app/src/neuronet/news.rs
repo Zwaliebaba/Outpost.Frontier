@@ -35,7 +35,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::wire::join_column;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
-use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, Widget};
+use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
 use neuron_client::ui::widescreen::equivalent_surface_width;
 use neuron_core::math::{Matrix, Vector};
 
@@ -853,6 +853,32 @@ impl NnNews {
         prop(ui, self.scroll, Property::ScrollRange(0, last));
     }
 
+    /// `RefreshRows`' place of the headline of `row`: one of fewer than two
+    /// lines 0.016 down.
+    fn headline_place(&self, row: usize, lines: i32) -> Vector {
+        let mut place = self.headline_positions[row];
+        if lines.cast_unsigned() < 2 {
+            place.y = (f64::from(place.y) - 0.016) as f32;
+        }
+        place
+    }
+
+    /// The shown headlines at their lines' places, before they draw.
+    fn place_headlines(&self, ui: &mut Ui, host: &mut dyn DrawHost) {
+        for (row, headline) in self.headlines.iter().enumerate() {
+            let Some(headline) = *headline else { continue };
+            if ui.node(headline).is_none_or(|n| n.flags & VISIBLE == 0) {
+                continue;
+            }
+            let lines = ui.with_widget(headline, 0, |w, ui| {
+                w.as_any_mut()
+                    .downcast_mut::<TextControlWidget>()
+                    .map_or(0, |t| t.text.measure_lines(ui, host))
+            });
+            ui.property(headline, Property::Offset(self.headline_place(row, lines)));
+        }
+    }
+
     /// `RefreshRows`: the rows from the scroll offset, each shown with its
     /// item's icon, tooltip, headline (a single line moved 0.016 down) and
     /// selection; every unused row hidden and cleared.
@@ -877,16 +903,13 @@ impl NnNews {
             prop(ui, self.icon_frames[row], Property::ToolTip(ids));
             let headline = fmt_sprintf(ui, &item.body, 0x400);
             prop(ui, self.headlines[row], Property::SetText(Some(&headline)));
-            // `FontStringChildCount` of the headline: its last layout's
-            // lines, none before its first draw (D437).
-            let lines =
-                self.headlines[row].map_or(0, |h| ui.property(h, Property::Other(0x21, 0, 0)));
-            let stored = self.headline_positions[row];
-            let mut moved = stored;
-            if (lines as u32) < 2 {
-                moved.y = (f64::from(stored.y) - 0.016) as f32;
-            }
-            prop(ui, self.headlines[row], Property::Offset(moved));
+            // `FontStringChildCount` of the headline waits for the next
+            // draw's layout (D437): `place_headlines` places it by its lines.
+            prop(
+                ui,
+                self.headlines[row],
+                Property::Offset(self.headline_place(row, 1)),
+            );
             let selected = usize::from(index as i32 == self.selected);
             prop(ui, self.icon_frames[row], Property::Other(0xc, selected, 0));
             prop(
@@ -1278,6 +1301,7 @@ impl Widget for NnNews {
     }
     /// `NN_News::Draw` (the button montage's flush is the renderer's).
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        self.place_headlines(ui, host);
         self.draw_state(ui, id);
         ui.draw_children(id, host);
     }

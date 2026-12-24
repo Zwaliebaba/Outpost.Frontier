@@ -225,6 +225,9 @@ pub enum StoryEvent {
     Reset,
     AddHistory(game_sim::protocol::fmtstr::FmtStr),
     PushPending(game_sim::protocol::fmtstr::FmtStr),
+    /// `StoryStarSetRankUp` (slot 117, single player): the level the player
+    /// has advanced to.
+    RankUp(i32),
 }
 
 /// The player's counts slots 78 to 80 set.
@@ -430,6 +433,18 @@ pub struct PlayerState {
     pub collision_pause: Option<f64>,
 }
 
+impl PlayerState {
+    /// The lists `TeardownConnectLists` and `PreConnectReset` both clear:
+    /// the equipment (its generation stays), the missions' objectives and
+    /// the visit flags. The collision groups are the selected record's,
+    /// which the next selection replaces.
+    pub fn clear_connect_lists(&mut self) {
+        self.equipment.clear();
+        self.best_paths.paths.clear();
+        self.visited.clear();
+    }
+}
+
 /// A munition the server made (`CreateDroppedProjectile` and
 /// `SendServerCreateGuided`), for the space frame: its object when the
 /// shared world has it (`find`), and the launcher that let it go
@@ -633,7 +648,12 @@ impl ClientReceiver {
                 ServerMessage::CreateShip(m) => {
                     let marked = m.marked_by;
                     let own = |w: &mut World, system| own_objects::create_ship(w, system, &m);
-                    self.create(world, c, &m.object, ClientObjectKind::Ship, marked, own);
+                    let mut world = world;
+                    let kind = ClientObjectKind::Ship;
+                    self.create(world.as_deref_mut(), c, &m.object, kind, marked, own);
+                    if let Some(world) = world.filter(|_| !self.single_player) {
+                        self.name_pilot(world, m.object.vibe_group_id.cast_signed());
+                    }
                 }
                 ServerMessage::Launch(m) => self.launch(world, c, &m),
                 ServerMessage::RequestCreateShipResp(m) => self.create_ship_resp(c, &m),
@@ -1202,14 +1222,6 @@ impl ClientReceiver {
         };
         #[allow(clippy::cast_possible_wrap)]
         let key = info.target as i32;
-        let names = self
-            .fmt_names
-            .get_or_insert_with(|| {
-                std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
-                    world.data(),
-                ))
-            })
-            .clone();
         let (vibes, rep) = world.vibes();
         if !self.single_player {
             vibes.ensure_exists(key);
@@ -1222,17 +1234,9 @@ impl ClientReceiver {
         let display = if name2.mad_lib_id == 0 {
             info.display_name.clone()
         } else {
-            let catalogs = self.catalogs.as_deref();
-            let names = |tag, id| names.name_ids(tag, id);
-            let store = std::cell::RefCell::new(&mut *vibes);
-            crate::neuronet::news::fmt_sprintf_in(
-                catalogs,
-                &names,
-                &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
-                &name2,
-                0x18,
-            )
+            self.printed_name(world, &name2)
         };
+        let (vibes, rep) = world.vibes();
         let rank = vibes.rank(key).1;
         let count = info.relations.len() % 0x100;
         let relations: Vec<(u32, f32)> = info.relations[..count]
@@ -1249,6 +1253,42 @@ impl ClientReceiver {
             &display,
             rep,
         );
+    }
+
+    /// `FmtStrSprintf(name, buffer, 0x18)`: a pilot's name printed for the
+    /// display name.
+    fn printed_name(&mut self, world: &mut World, name: &FmtStr) -> Vec<u16> {
+        let names = self.fmt_names.get_or_insert_with(|| {
+            std::rc::Rc::new(crate::client_services::FmtNameTable::from_data(
+                world.data(),
+            ))
+        });
+        let names = std::rc::Rc::clone(names);
+        let names = |tag, id| names.name_ids(tag, id);
+        let catalogs = self.catalogs.as_deref();
+        let store = std::cell::RefCell::new(world.vibes().0);
+        crate::neuronet::news::fmt_sprintf_in(
+            catalogs,
+            &names,
+            &|id| crate::neuronet::news::rep_instance_name_in(&store, catalogs, &names, id),
+            name,
+            0x18,
+        )
+    }
+
+    /// The end of `SendServerCreateShip` outside single player
+    /// (`client_iclient_space.cpp:676-693`): a pilot whose second name is a
+    /// text of the game's gets it printed as the display name, which the
+    /// server sends for players only.
+    fn name_pilot(&mut self, world: &mut World, vibe: i32) {
+        let Some((name1, name2, _)) = world.vibes().0.name(vibe) else {
+            return;
+        };
+        if name2.mad_lib_id != 0 {
+            let printed = self.printed_name(world, &name2);
+            let vibes = world.vibes().0;
+            vibes.set_name(vibe, &name1, &name2, Some(&printed));
+        }
     }
 
     /// `IClientImpl::SendServerMiscObjUpdateAffiliation` (slot 116,
@@ -1598,6 +1638,10 @@ impl ClientReceiver {
             self.chat
                 .borrow_mut()
                 .set_player_rank(m.field_24, u32::from(m.field_2c));
+            if self.single_player {
+                let rank = i32::from(m.field_2c);
+                self.player.story_events.push(StoryEvent::RankUp(rank));
+            }
         }
         if f & 0x80 != 0 {
             self.call(119, "SendServerMiscObjUpdateSystem", |a| {
@@ -2134,8 +2178,8 @@ impl ClientReceiver {
 
     /// `IClientImpl::SendServerSetAddItem` (slot 26): the item rpclocal
     /// builds (`DeliverSetAddItem`: the id's low word, the cargo bay for no
-    /// hardpoint) added to the player's list (`AddPlayerEquipbaseline`),
-    /// folded by the goods' `arch_is_combinable`.
+    /// hardpoint, a mission's item marked) added to the player's list
+    /// (`AddPlayerEquipbaseline`), folded by the goods' `arch_is_combinable`.
     fn set_add_item(&mut self, world: Option<&World>, client_id: u32, info: &SetAddItem) {
         let item = EquipRecord {
             count: info.count,
@@ -2143,7 +2187,7 @@ impl ClientReceiver {
             arch_id: info.arch_id,
             id: (info.id & 0xffff) as u16,
             equipped: info.equipped,
-            field_0f: 0,
+            field_0f: u8::from(info.mission != 0),
             hardpoint: info.hardpoint.clone(),
         };
         let add_result = info.field_0c as i32;
@@ -2767,6 +2811,7 @@ impl ClientReceiver {
                 health: m.status,
                 arch_id: m.arch_id,
                 id: m.equip_id,
+                field_0f: u8::from(m.mission != 0),
                 ..EquipRecord::default()
             };
             self.player.add_equipment(&desc, &combinable);
@@ -4069,6 +4114,8 @@ mod tests {
             (r.player.equipment[0].id, r.player.equipment[0].count),
             (3, 1)
         );
+        // The mission's mark stays with it.
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert_eq!(r.player.equip_generation, 2);
         assert_eq!(r.player.credits, 900);
         // Only the rise plays the UI sound (`PlayOrRewindUiSoundSlot(0x26)`).
@@ -4943,6 +4990,24 @@ mod tests {
         assert!(r.player.best_paths.story_requests.is_empty());
     }
 
+    /// PT159: the level the server sets goes to the story star's banner in
+    /// single player, and only there.
+    #[test]
+    fn a_new_level_is_queued_for_the_story_star() {
+        let rank = MiscObjUpdate {
+            flags: 0x44,
+            field_24: 1,
+            field_2c: 7,
+            ..MiscObjUpdate::default()
+        };
+        for (single, events) in [(true, vec![StoryEvent::RankUp(7)]), (false, Vec::new())] {
+            let mut r = ClientReceiver::new(single);
+            r.single_player = single;
+            r.deliver(None, 1, ToClient::Server(rank.clone().into()));
+            assert_eq!(r.player.story_events, events);
+        }
+    }
+
     #[test]
     fn mission_messages_and_logs_are_queued_for_the_story_star_in_order() {
         use game_sim::protocol::common::SetMissionLog;
@@ -5279,6 +5344,13 @@ mod tests {
         r.deliver(None, 1, ToClient::Server(update(0, 0x12).into()));
         assert!(r.player.equipment.is_empty());
         assert_eq!(r.player.equip_generation, 3);
+        // A mission's cargo keeps its mark.
+        let mission = ObjectCargoUpdate {
+            mission: 1,
+            ..update(1, 0x12)
+        };
+        r.deliver(None, 1, ToClient::Server(mission.into()));
+        assert!(player_equipment::is_mission(&r.player.equipment[0]));
         assert!(r.unported_effects.is_empty());
         let lines = r.log.as_ref().map(IClientLog::lines).unwrap_or_default();
         assert_eq!(

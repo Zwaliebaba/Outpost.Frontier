@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod comparisons;
 mod graph;
 mod imports;
 mod ini;
@@ -18,8 +19,9 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  check-policy   check the crate graph, lint settings, legacy API use and
-                 the placement of unsafe code
+  check-policy   check the crate graph, lint settings, legacy API use, the
+                 placement of unsafe code and that a workflow runs every
+                 test that compares with the C++
 ";
 
 fn usage() -> String {
@@ -66,6 +68,7 @@ fn check_policy() -> ExitCode {
     let mut findings = graph::check(&workspace);
     let scan = scan::scan_workspace(&workspace);
     findings.extend(scan.findings);
+    findings.extend(comparisons::check(&workspace));
 
     if findings.is_empty() {
         println!(

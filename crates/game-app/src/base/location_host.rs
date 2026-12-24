@@ -12,7 +12,7 @@
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). The base's solar and
 //! the visit flags are the controller's, through its server. Not yet the
-//! host's: `StoryStarForgetLastObjective` after the base's load, the rest of the room's runtime, what the room's
+//! host's: the rest of the room's runtime, what the room's
 //! scene sequences do to the rest of the client (`room_scenes`,
 //! `script_sequence`, divergences D1705 and D1706), and the navigation
 //! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
@@ -187,6 +187,8 @@ pub struct ClientLocationHost<'a> {
     /// (`SetClientQuitRequested(true)`), multiplayer is disconnected
     /// (`G_bServerDisconnected`).
     pub sync_failed: bool,
+    /// A base has loaded (`StoryStarForgetLastObjective`).
+    pub forget_objective: bool,
     /// The last base change of the step.
     pub base_change: Option<BaseChange>,
     /// The RTC ids of the sequences that stopped during the step.
@@ -337,6 +339,7 @@ impl LocationParts {
             layout: None,
             single_player,
             sync_failed: false,
+            forget_objective: false,
             base_change: None,
             rtc_done: Vec::new(),
             cinema: None,
@@ -1619,9 +1622,11 @@ impl LocationHost for ClientLocationHost<'_> {
     fn rand(&mut self) -> i32 {
         self.rand.rand()
     }
-    /// `StoryStarForgetLastObjective` is not the host's yet (module
-    /// documentation); the solar and its visit flags are the controller's.
-    fn base_loaded(&mut self, _base: u32) {}
+    /// `StoryStarForgetLastObjective`, for the client to apply; the solar
+    /// and its visit flags are the controller's.
+    fn base_loaded(&mut self, _base: u32) {
+        self.forget_objective = true;
+    }
     fn sync_failed(&mut self) {
         self.sync_failed = true;
     }
@@ -1686,7 +1691,7 @@ impl LocationHost for ClientLocationHost<'_> {
         self.runtimes.insert(room, runtime);
         // The runtime's tail (`room_control.cpp:2424-2440`): the fade
         // opened at its duration's speed, the letterbox away, the cursor
-        // drawn, the time held and the hotspots unlocked. A scene the
+        // drawn as the arrow, the time held and the hotspots unlocked. A scene the
         // room's entry starts after this can take the cursor away again.
         if let Some(c) = self.cinema.as_deref_mut() {
             let speed = (1.0 / f64::from(c.fade.duration)) as f32;
@@ -1698,6 +1703,7 @@ impl LocationHost for ClientLocationHost<'_> {
         self.effects.cursor_draw = None;
         if let Some(ui) = self.ui.as_deref_mut() {
             ui.cursor_drawn = true;
+            ui.set_mouse_cursor(b"arrow", false);
         }
         self.effects.hold = true;
         self.effects.hotspot_lock = Some(false);
@@ -2457,6 +2463,11 @@ impl LocationHost for ClientLocationHost<'_> {
             Vec::new()
         };
         self.publish_hotspots(room);
+    }
+    fn release_hovered_hotspot(&mut self) {
+        if let Some(events) = self.events {
+            events.borrow().hotspots.borrow_mut().release_hover();
+        }
     }
     /// `FRoomRuntime::Update`'s start-script step on each room runtime: a
     /// requested character start script (`+0x516`) runs, unless the

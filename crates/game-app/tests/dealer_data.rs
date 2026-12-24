@@ -490,6 +490,7 @@ fn a_selected_commodity_shows_its_buy_limits() {
             has_launcher: false,
             ammo: None,
             hardpoint: None,
+            owner: inventory::RowOwner::None,
         });
         inventory::refresh_input(ui, &after);
         let p = ui.widget::<inventory::NnInventory>(partner).unwrap();
@@ -664,6 +665,7 @@ fn the_equipment_dealer_tests_the_ship_views_hardpoints() {
                 has_launcher: false,
                 ammo: None,
                 hardpoint: Some(name.clone()),
+                owner: inventory::RowOwner::None,
             })
             .collect(),
     );
@@ -706,6 +708,7 @@ fn the_equipment_dealer_tests_the_ship_views_hardpoints() {
             has_launcher: false,
             ammo: None,
             hardpoint: Some(name.clone()),
+            owner: inventory::RowOwner::None,
         })
         .collect();
     let Some((engine, dealer)) = select(&ready(names.clone(), occupied)) else {
