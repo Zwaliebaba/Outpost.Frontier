@@ -60,6 +60,9 @@
 # name     script                 cpp until  trees  streams
 port-l1    load_game.txt          l1  loaded loaded  fade
 port-nb1   navbar_rooms.txt       nb1 commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
+# port-nb2 the same at he01_08, whose trader's desk stands 1.1 m above the deck (PT226): judged to its
+# arrival, the rest reported. Branches leave it out (OUTPOST_PORT_RUNS).
+port-nb2   navbar_rooms.txt       nb2 base  -
 port-wr1   walk_room.txt          wr1 walk-over  base,walk-standing,walk-forward,walk-running,walk-stopped,walk-over  fade
 port-e1    environment_visit.txt  e1  space  space,space-later  fade
 port-t1    hud_target.txt         t1  maneuver-dock  client-2,space,all-contacts,target-first,target-view,target-next,target-previous,subtarget-next,subtarget-previous,target-cleared,row-click,maneuver-dock  fade
@@ -86,6 +89,14 @@ port-neb3  nebula_edge.txt        neb3  main-menu  main-menu  fade
 port-rg1   nebula_edge.txt        rg1   main-menu  main-menu  fade
 # port-rg2 the same in that ring (its dust).
 port-rg2   nebula_edge.txt        rg2   main-menu  main-menu  fade
+# port-sun1 the same, in open space 31 km from dm04's sun and facing it, at the owner's options: the
+# corona, the spines and the lens flare (D1428), a planet behind the sun's glow and the ship before
+# it (PT239). Branches leave it out (OUTPOST_PORT_RUNS).
+port-sun1  nebula_edge.txt        sun1  main-menu  main-menu  fade
+# port-wp1 is the waypoint's marker from far and from near (waypoint_marker.txt, PT277), in dm04 at
+# the owner's options, judged to the main menu until its first run is read; its later dumps are
+# reported. Branches leave it out (OUTPOST_PORT_RUNS).
+port-wp1   waypoint_marker.txt    wp1   main-menu  main-menu  fade
 # port-dr1 shoots the drifting asteroids for ore in he01's debris field (mine_rock.txt, PT94),
 # judged to the main menu until its first run is read; its later dumps are reported.
 port-dr1   mine_rock.txt          dr1   main-menu  main-menu  fade

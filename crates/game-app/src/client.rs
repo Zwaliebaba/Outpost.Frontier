@@ -4487,6 +4487,16 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     run.script.frame(),
                 ));
             }
+            // The sources the last frame started (`OracleOnSourceStart` writes
+            // each as it is asked).
+            self.interface.with_sound(&mut |s| {
+                let frame = run.script.frame();
+                run.sources.extend(
+                    s.take_source_starts()
+                        .iter()
+                        .map(|start| crate::oracle::audio::source_start(frame, start)),
+                );
+            });
             // The fade as the earlier frames left it (`OracleFade`).
             let fade = &core.cinema.fade;
             run.script.set_fade(fade.level, fade.target, fade.colour);
@@ -7568,7 +7578,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The options the options screen moved since the last update
         // (`SetPerfOptionValue`'s applies), the fields' detail among them.
         if std::mem::take(&mut core.space_perf_due) {
+            let bits = |(low, scale): (bool, f32)| (low, scale.to_bits());
+            let before = bits(app.scene.lod_globals);
             apply_space_perf(app, &core.preferences.perf);
+            app.scene.lod_globals_changed |= bits(app.scene.lod_globals) != before;
             let perf = &core.preferences.perf;
             space_state::apply_field_details(
                 app,
@@ -7887,6 +7900,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         let view_wires = app.view_wires.clone();
+        let ship_wires = interface.game_option(neuron_client::engine::options::SHIP_WIRES) != 0;
+        app.scene.waypoint = None;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
                 nav: Some(crate::best_path::NavView {
@@ -7945,6 +7960,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     );
                 }
             }
+            // The scene is drawn before the HUD's render in the reference
+            // (`SpaceCameraRenderSlot78`), so its waypoint marker shows the
+            // waypoint as the last frame's render left it.
+            app.scene.waypoint = core
+                .session
+                .as_deref_mut()
+                .and_then(|s| crate::hud::waypoint::mark(ui, s.world(), ship_wires));
             if watching && options {
                 // What the steering arrow reads: the ship's behaviour
                 // manager's +0x168 byte and its trade lane, the mouse
@@ -8900,12 +8922,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             // orientation and position. No velocity: the sound listener
             // object is the space state's camera, which leaving space
             // cleared (`InstallSpaceCamera(nullptr)`), so the listener keeps
-            // the one it had (PT73).
+            // the one it had (PT73). `Dt` is the base frame's: 0 in the
+            // frames a loaded room holds (`HoldGameflowTime`), so that the
+            // time of the load passes for no fade.
             let pose = self.room_camera.map(|c| room_listener_pose(&c));
             #[allow(clippy::cast_possible_truncation)]
             if cx
                 .interface
-                .tick_sound_mixer(frame_dt as f32, pose.as_ref())
+                .tick_sound_mixer(self.state.frame_time as f32, pose.as_ref())
             {
                 cx.core.sounds_ticked = true;
             }

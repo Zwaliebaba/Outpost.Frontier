@@ -51,6 +51,7 @@ mod instances;
 pub mod light;
 pub mod lights;
 pub mod loading_frame;
+mod marker;
 pub mod options;
 pub mod order;
 mod room_flares;
@@ -121,6 +122,7 @@ pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
 pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport, InterfaceLook};
+pub use marker::ModelMarker;
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -355,6 +357,8 @@ struct Model {
     draw_flags: u32,
     /// The level bound right before its draw.
     lod_bind: Option<LodBind>,
+    /// Drawn as the waypoint marker instead ([`Engine::set_model_marker`]).
+    marker: Option<ModelMarker>,
 }
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
@@ -1610,6 +1614,7 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
+            marker: None,
         });
         Ok(ModelId(id))
     }
@@ -1812,6 +1817,7 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
+            marker: None,
         });
         Some(ModelId(id))
     }
@@ -1857,6 +1863,15 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(m) = self.models.get_mut(model.0) {
             m.draw_flags = flags;
             m.lod_bind = bind;
+        }
+    }
+
+    /// `FClientSolarGameobj::Slot188`'s waypoint branch: with `Some` the
+    /// model is drawn as the marker ([`ModelMarker`]) in place of its own
+    /// draw, at its place in its pass; `None` draws it as itself.
+    pub fn set_model_marker(&mut self, model: ModelId, marker: Option<ModelMarker>) {
+        if let Some(m) = self.models.get_mut(model.0) {
+            m.marker = marker;
         }
     }
 
@@ -2099,6 +2114,27 @@ impl<B: Backend + 'static> Engine<B> {
         side.manager
             .set_archetype_lod_range(handle, level, near, far);
         side.manager.set_archetype_root_selection(handle, flags);
+    }
+
+    /// `SolarSpheresApplyDetail`'s calls on a planet's sphere: the largest
+    /// tessellation level and the distance scale of its levels. Nothing for
+    /// a model whose root is no sphere, or whose archetype has no level
+    /// picked (`IEngine::QueryInstance` fails).
+    pub fn set_model_sphere_detail(&mut self, model: ModelId, max_level: i32, lod_scale: f32) {
+        let Some(root) = self.model_root(model) else {
+            return;
+        };
+        let instance = root.index() as usize;
+        let mut side = self.render.borrow_mut();
+        let RenderSide { stack, manager, .. } = &mut *side;
+        let picked = manager.instance_current_lod(stack, instance);
+        if picked.is_err() || picked == manager.instance_lod_count(stack, instance) {
+            return;
+        }
+        if let Some(sphere) = manager.find_sphere_instance(instance) {
+            sphere.set_max_level(max_level);
+            sphere.set_lod_scale(lod_scale);
+        }
     }
 
     /// `CliAsteroidMergeCubeMesh`: every rock's model is made (with its

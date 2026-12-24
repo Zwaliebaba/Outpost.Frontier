@@ -101,9 +101,40 @@ pub fn comm_dispatch_line(
     j.finish()
 }
 
+/// `sources.jsonl` (PT155): a `srcstart` record for a source asked to start
+/// an archetype it didn't hold (`OracleOnSourceStart`): the `[Sound]`
+/// nickname's or the voice line's id, whether the source has a place,
+/// whether it loops, and the start offset. One is written also where the
+/// start fails, as every one does on a machine without sound.
+#[must_use]
+pub fn source_start(frame: u32, start: &neuron_client::audio::client::SourceStart) -> String {
+    let mut j = OracleJson::new();
+    j.uint("frame", frame)
+        .str("rec", "srcstart")
+        .uint("arch", start.arch)
+        .bool("spatial", start.spatial)
+        .bool("loop", start.looping)
+        .int("offset", start.offset);
+    j.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_start_is_the_cpp_hooks() {
+        let start = neuron_client::audio::client::SourceStart {
+            arch: 7,
+            spatial: true,
+            looping: false,
+            offset: -1,
+        };
+        assert_eq!(
+            source_start(3, &start),
+            r#"{"frame":3,"rec":"srcstart","arch":7,"spatial":true,"loop":false,"offset":-1}"#
+        );
+    }
 
     #[test]
     fn the_records_are_the_cpp_hooks() {

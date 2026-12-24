@@ -937,7 +937,7 @@ impl World {
         let mut pos = obj.engine.position;
         // `IsMPServer() && OwnerPlayer != 0`: a multiplayer server takes the
         // place a player's object has by its client's latest report, not
-        // where the dead reckoning puts it (PT270).
+        // where the dead reckoning puts it (PT254, PT270).
         let served = !self.config.single_player && self.config.server_physics;
         if served
             && obj.simple.owner_player != 0
