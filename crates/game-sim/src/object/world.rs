@@ -1208,6 +1208,41 @@ impl World {
         h
     }
 
+    /// The free part whose body has `key`, and the solar it belongs to
+    /// (D122); `None` for any other body.
+    #[must_use]
+    pub fn free_part(&self, key: u64) -> Option<(ObjHandle, &super::FreePart)> {
+        if key >> 32 != u64::from(super::FREE_PART_GENERATION) {
+            return None;
+        }
+        self.objects.iter().find_map(|(h, o)| {
+            let part = o.physical.free_parts.iter().find(|p| p.key == key)?;
+            Some((h, part))
+        })
+    }
+
+    /// `GetRoot(Object)` of a body's object: the solar of a free part, else
+    /// [`World::root_object`]. A key of no object answers a handle of none.
+    #[must_use]
+    pub fn root_of_key(&self, key: u64) -> ObjHandle {
+        self.free_part(key).map_or_else(
+            || self.root_object(ObjHandle::from_key(key)),
+            |(owner, _)| owner,
+        )
+    }
+
+    /// `CObject::part_to_inst` of a body's object, its own instance for a
+    /// part it does not map; `None` for a key of no object.
+    #[must_use]
+    pub fn instance_of_key(&self, key: u64, part_id: u32) -> Option<InstanceId> {
+        if let Some((_, part)) = self.free_part(key) {
+            let mapped = part.part_map.iter().find(|p| p.part_id == part_id);
+            return mapped.or(part.part_map.first()).and_then(|p| p.instance);
+        }
+        let o = self.objects.get(ObjHandle::from_key(key))?;
+        o.part_to_inst(part_id).or(o.engine.instance)
+    }
+
     /// `GetRoot(Object)`: the object at the top of the instance tree `h`
     /// hangs in. An item with a body of its own stands for the ship that
     /// carries it, and so does a damage cap, the model that covers the place

@@ -3752,3 +3752,96 @@ fn a_collision_group_is_measured_and_found_by_its_own_parts() {
         .expect("a live group");
     assert!((radius - 39.23).abs() < 0.01, "its three parts: {radius}");
 }
+
+/// PT229: a jump gate's moving arm is a body of its own, and what hits it
+/// has hit the gate (`GetRoot` in `ResolveCollisionSide`): a shot and a
+/// ship.
+#[test]
+fn a_gates_moving_arm_belongs_to_the_gate() {
+    use game_sim::object::world::ProjectileSpawn;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        step_mode: StepMode::SinglePlayer,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no gate");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    world.load_system_solars(system);
+    let gate = world.find(create_id(b"he01_to_he02")).expect("the gate");
+    let c = world.inspect(gate).unwrap().position;
+    // A way in that meets an arm first.
+    let along = |from: Vector, to: Vector, t: f32| {
+        Vector::new(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t,
+            from.z + (to.z - from.z) * t,
+        )
+    };
+    let physics = world.physics(system).unwrap();
+    let (from, hit) = (0..360u16)
+        .find_map(|i| {
+            let (sin, cos) = (f32::from(i) * 0.7).sin_cos();
+            let from = Vector::new(
+                c.x + 900.0 * cos,
+                c.y + 900.0 * sin,
+                c.z + f32::from(i % 60) * 10.0,
+            );
+            let first = *physics.find_ray_collisions(from, c, 1).first()?;
+            let (owner, _) = world.free_part(first.user_key)?;
+            assert_eq!(owner, gate);
+            Some((from, first))
+        })
+        .expect("an arm in the way");
+    let length = {
+        let d = Vector::new(from.x - c.x, from.y - c.y, from.z - c.z);
+        d.x.hypot(d.y).hypot(d.z)
+    };
+    let back = |m: f32| along(hit.point, from, m / hit.distance.max(1.0));
+    let speed = |v: f32| {
+        Vector::new(
+            (c.x - from.x) / length * v,
+            (c.y - from.y) / length * v,
+            (c.z - from.z) / length * v,
+        )
+    };
+    let shot = ProjectileSpawn {
+        archetype: create_id(b"li_gun01_mark01_ammo"),
+        owner: 0,
+        position: back(12.0),
+        orientation: Matrix::IDENTITY,
+        velocity: speed(600.0),
+        target: None,
+        angular_velocity: Vector::ZERO,
+    };
+    world.create_bullet(system, &shot).expect("a bullet");
+    let mut spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        back(30.0),
+        Matrix::IDENTITY,
+    );
+    spawn.velocity = speed(200.0);
+    let ship = world.spawn_ship(system, &spawn).expect("a ship");
+    let id = |h: ObjHandle| world.get(h).unwrap().simple.id;
+    let (gate, ship) = (id(gate), id(ship));
+    let (mut shots, mut crashes) = (Vec::new(), 0);
+    for frame in 0..30 {
+        world.step(system, 1.0 / 30.0);
+        for event in world.take_events() {
+            match event {
+                WorldEvent::MunitionHit { target, .. } if target == gate => shots.push(frame),
+                WorldEvent::Collision { a, b, damage, .. } if (a, b) == (gate, ship) => {
+                    crashes += 1;
+                    assert!(damage > 0.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    // At the arm, not behind it.
+    assert_eq!(shots, [0]);
+    assert!(crashes > 0);
+}

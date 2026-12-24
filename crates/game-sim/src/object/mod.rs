@@ -242,15 +242,18 @@ pub struct Physical {
 /// part took from its owner, kept on the owner (D122).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FreePart {
-    /// The part's body; its key is [`free_part_key`]'s.
+    /// The part's body.
     pub body: BodyHandle,
+    /// Its key ([`free_part_key`]).
+    pub key: u64,
     /// The part map of the part's object: its own part first, then the
     /// fixed parts below it.
     pub part_map: Vec<PartMapEntry>,
 }
 
 /// The generation the body keys of free parts carry: no object handle has
-/// it, so a free part's key resolves to no object.
+/// it, so a free part's key is no object's; [`world::World::free_part`]
+/// finds the part.
 pub const FREE_PART_GENERATION: u32 = u32::MAX;
 
 /// The body key of the `serial`-th free part.

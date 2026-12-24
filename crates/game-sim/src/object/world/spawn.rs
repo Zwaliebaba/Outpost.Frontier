@@ -534,6 +534,7 @@ impl World {
                 world.attach_golem_at(body, &golem, position, matrix_to_quaternion(&orientation));
                 free.push(FreePart {
                     body,
+                    key,
                     part_map: vec![entry],
                 });
                 moved.push(i);

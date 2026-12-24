@@ -335,6 +335,19 @@ impl ObjectView for World {
             .find_ray_collisions(from, to, 6)
             .into_iter()
             .filter_map(|hit| {
+                // A station's moving part is an object of its own there, with
+                // its instance's place and sphere.
+                if self.free_part(hit.user_key).is_some() {
+                    let instance = self.instance_of_key(hit.user_key, hit.part_id)?;
+                    let (radius, _) = self.scene().instance_own_extent(Some(instance))?;
+                    let place = self.scene().instance_transform(Some(instance));
+                    return Some(crate::sun_effect::SunRayHit {
+                        object: 0,
+                        shield: false,
+                        position: place.translation,
+                        radius,
+                    });
+                }
                 let h = ObjHandle::from_key(hit.user_key);
                 let o = self.get(h)?;
                 let (radius, _) = self.centered_radius(h)?;
