@@ -1,0 +1,22 @@
+# Oracle script of the sky tour (../sky_tour.txt): a sun behind an asteroid or debris field's zone,
+# whose corona, spines and lens flare fade over two seconds (PT216): one second after the entry, then
+# as sky.txt.
+
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 30
+dump early
+wait 180
+dump ahead
+command USER_REARVIEW_CAMERA_MODE down
+wait 20
+dump behind
+command USER_REARVIEW_CAMERA_MODE up
+
+quit
