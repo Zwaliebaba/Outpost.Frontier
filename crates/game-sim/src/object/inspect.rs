@@ -253,6 +253,16 @@ impl World {
                 CommandResult::Ok
             }
             Command::ActivateEquip(id, on) => self.activate_equip(h, id, on),
+            Command::SetThrottle(t) => {
+                // `CShip::set_throttle`: an inactive first engine is
+                // activated (`CEEngine::Activate`, its controller too).
+                let Some(ship) = self.get_mut(h).and_then(|o| o.as_ship_mut()) else {
+                    return CommandResult::Refused;
+                };
+                ship.flight.throttle = t;
+                self.activate_first_engine(h);
+                CommandResult::Ok
+            }
             Command::SetTarget(t, sub) => self.set_ship_target(h, t, sub),
             other => {
                 let Some(o) = self.get_mut(h) else {
@@ -264,19 +274,6 @@ impl World {
                     return CommandResult::Refused;
                 };
                 match other {
-                    Command::SetThrottle(t) => {
-                        // `CShip::set_throttle`: an inactive first engine
-                        // is activated.
-                        ship.flight.throttle = t;
-                        if let Some(eq) = equipped.as_deref_mut()
-                            && let Some(slot) = eq.equipment.find_first(types::ENGINE)
-                            && let Some(e) = eq.equipment.get_mut(slot)
-                            && !e.is_active()
-                        {
-                            e.activate_base(true);
-                        }
-                        CommandResult::Ok
-                    }
                     Command::SetAxisThrottle(v) => {
                         ship.flight.steering.set_axis_throttle(v);
                         CommandResult::Ok
