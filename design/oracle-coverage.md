@@ -4,7 +4,8 @@ Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
 on 2026-12-23 and checked against the tests on 2026-12-24 (stream D). It
 lists every comparison of the port with the C++ and says whether committed
 vectors pin it, or whether only a run of the C++ on the data checks it; then
-what was compared by reading only, and what by nothing. It is the input to
+what is tested in the port alone, what was compared by reading only, and
+what by nothing. It is the input to
 P7.4: what is pinned stays as it is when `CppSource/` goes; what is live only
 moves to the job that builds the C++ from the tag `cpp-reference-final`.
 Nothing of phase 7 starts with this page.
@@ -16,19 +17,25 @@ Nothing of phase 7 starts with this page.
 - **Live only**: the C++ runs in the job, and its output is thrown away
   after the comparison, because it is made from the original data, which is
   committed only once (O15).
+- **Tested only**: the port runs and is judged by its own rules. It shows
+  that the port works, not that it does what the original does.
 - **By reading**: somebody read the two sources side by side. It holds for
   the day it was done. No test fails if the port changes afterwards, and a
   reader can miss a thing: two streams read `IServerImpl.cpp` on the same
   day, and one of them missed PT255.
+- **By nothing**: neither run nor read against the original.
 
 ## In short
 
-| | Pinned | Live only | By reading only |
-| --- | --- | --- | --- |
-| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - | - |
-| The same code on the original data | - | the data dumps | - |
-| The simulation, the server and the missions over time | the physics and AI steps they consist of | every whole run | what only a multiplayer server does |
-| The client: screens, HUD, scenes, frames, sounds, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches | commands no script gives, sound device |
+| | Pinned | Live only | Tested only | By reading only | By nothing |
+| --- | --- | --- | --- | --- | --- |
+| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - | - | - | - |
+| The same code on the original data | - | the data dumps | - | - | - |
+| The simulation and the server over time | the physics and AI steps they consist of | every whole run | load, two hours of play | what only a multiplayer server does | - |
+| The story | - | each mission's start, Mission 1A to its end, one point each of Missions 3, 5, 7 and 13 | all 14 mission files from start to success, every save on the way | - | the rest of the missions beside the original |
+| The client: screens, HUD, scenes, frames, sounds asked for, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches | - | commands no script gives | full screen, surfaces other than 1024x768 and 1600x900 |
+| Two players together | the wire format | what the server sends each client | logins, chat, groups, trade, lanes, gates, fights, deaths, reconnecting | the multiplayer branches | a session of the original |
+| What a player hears and how it feels | - | - | - | the sound code | sound out of the speakers, real mice, keyboards and graphics cards |
 
 So without the C++, the parts stay checked, and their work together does
 not. For the second, P7.4's job is the only guard.
@@ -108,11 +115,40 @@ A fourth, `neuron-client`'s `recorded_traces_match_their_frame_images`, needs
 traces recorded on the owner's machine (Gate G4's runbook) and is run by
 hand.
 
-## Not comparisons
+## Tested in the port alone
 
-These judge the port alone and need nothing of the C++: the two real clients
-of Gate G6.2 (`g62.yml`), the load run (`load.yml`), the soaks
-(`soak_data`), the frame times, the walk-mode run, and the tests with values worked out by hand.
+These need nothing of the C++, so they stay as they are when it goes. They
+show that the port works; whether it does the same as the original they do
+not say. Beside them stand the tests of each crate with values worked out by
+hand.
+
+| What | Test | When it runs |
+| --- | --- | --- |
+| The story played: every mission from its start to its success through the whole client, and every save written on the way loaded | `hud_flight`: `mission_play` (13 tests, 14 mission files) | **by hand only**, see below |
+| The story's scripts read: each mission can reach its success; every name it uses is in the data | `mission_graph`, `mission_names` | every pull request |
+| Two and four scripted clients on the real server: login, launch, chat, group, trade, dock, fight, death, lost connection | `g3_client`, `g6_session` | every pull request |
+| Two real clients on the real server (Gate G6.2) | `g6_real_clients`, `g6_real_clients_together` (`g62.yml`) | every night when main changed |
+| Up to 128 scripted pilots on one server (P6.2) | `load` (`load.yml`) | when the driver changes, and by hand |
+| Two hours of single player: memory, textures, errors in the log | `soak_data` on `port-soak-long` (`client-oracle.yml`) | every week |
+| The frame times on the owner's machine | `frame_times` ([frame-times.md](frame-times.md)) | by hand |
+| The port's own features in the combinations no pull request builds | `features.yml` | every night when main changed |
+
+### The story play is run by hand
+
+`mission_play.rs` takes about 35 minutes for all missions on four cores, so
+its tests are `#[ignore]` and no workflow runs them. Run them
+
+- before every release, and
+- after every change to the missions, the AI or the saving,
+
+with the command at the head of the file. All 14 mission files passed on
+2026-12-24, and all 154 saves written on the way loaded; one of them came up
+where nobody can play on (PT320). A hand answers by clicks and commands, puts
+the ship near the next place and removes enemies, and the ship cannot be shot
+down. So the tests show that no mission waits for what cannot come, not that
+a fight or a flight feels as in the original. They found what no comparison
+could, because no run gets that far: the story stopped at Mission 11's jump
+hole (PT293).
 
 ## Compared by reading: the commands each window takes
 
@@ -247,15 +283,10 @@ What the statement cannot claim, so that nobody reads it into the tables:
   and 13 they play one point each, with damage to the player switched off.
   The mission scripts are read alike in both (`mission_scripts`), but the
   whole story has not been played in both clients.
-  In the port alone it has: `hud_flight/mission_play.rs` plays every mission
-  from its start to its success through the whole client and loads every
-  save written on the way. Its hand answers by clicks and commands, puts
-  the ship near the next place and removes enemies. So it shows that no
-  mission waits for what cannot come, not that a fight or a flight feels
-  as in the original.
-- **Other surfaces.** The runs draw 1024x768 in a window; one run of
-  1600x900 is prepared (ws1). Full screen and other sizes are read, or
-  tested against the port's own rules.
+  In the port alone it has, see "The story play is run by hand".
+- **Other surfaces.** The runs draw 1024x768 in a window, and one of them
+  1600x900 (ws1). Full screen and other sizes are read, or tested against the
+  port's own rules.
 - **What the port stops at and the original does not.** The asserts and
   expectations of the client were read for what an object the server has
   taken away can reach within a frame: one is left, an effect's freeze
