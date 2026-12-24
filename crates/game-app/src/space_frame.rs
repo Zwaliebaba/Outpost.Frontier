@@ -31,7 +31,7 @@ use game_sim::object::{KindData, update_flags};
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use game_sim::protocol::common::{
     ActivateCruise, ActivateEquip, ActivateThrusters, CommonMessage, GoTradeLane, SetTarget,
-    StopTradeLane,
+    StopTradeLane, TractorObjects,
 };
 use game_sim::protocol::to_server::{
     BadlandsObjCollision, JumpInComplete, LaunchComplete, MunCollision, ObjCollision,
@@ -233,7 +233,8 @@ pub fn server_messages(world: &World, requests: &[ServerRequest]) -> Vec<ToServe
 
 /// A change of the ship `object_id` by its behaviour as its slots send it:
 /// `set_target` and `slot_44` (`SetTarget`), `slot_50` (`ActivateCruise`),
-/// `slot_54` (`ActivateThrusters`), `slot_4c` (`ActivateEquip`).
+/// `slot_54` (`ActivateThrusters`), `slot_4c` (`ActivateEquip`), `slot_40`
+/// (`TractorObjects`).
 fn change_message(world: &World, object_id: u32, change: AiChange) -> CommonMessage {
     match change {
         AiChange::Target {
@@ -259,6 +260,11 @@ fn change_message(world: &World, object_id: u32, change: AiChange) -> CommonMess
             object_id,
             equip_id: equip,
             active: u8::from(on),
+        }),
+        AiChange::Tractor { equip, target } => CommonMessage::TractorObjects(TractorObjects {
+            object_id,
+            tractor_equip_id: equip,
+            target_ids: vec![target],
         }),
     }
 }

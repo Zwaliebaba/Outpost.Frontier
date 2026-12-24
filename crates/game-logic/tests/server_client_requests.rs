@@ -968,3 +968,67 @@ fn a_cancels_byte_is_unsigned_in_single_player_only() {
         assert_eq!(bits, [ship_id, expected], "single player {single_player}");
     }
 }
+
+#[test]
+fn an_npcs_tractor_reaches_the_players_that_see_it() {
+    // PT271: the server's own request (`EqObj::slot_40` with a source of 0)
+    // ends with `send_tractor_objects(0, Info)`, to every player who sees the
+    // ship; a refused one tells nobody.
+    use game_sim::ai::world::{AiCommand, AiWorld};
+    use game_sim::object::world::LootSpawn;
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("an NPC's tractor", false, &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let Scene { npc, .. } = scene(&mut cx);
+    let npc_id = id(&cx, npc);
+    let tractor = items(&cx, npc, types::TRACTOR)[0];
+    let loot = |cx: &mut Cx<'_>, z: f32| {
+        cx.world
+            .spawn_loot(
+                he01(),
+                &LootSpawn {
+                    archetype: create_id(b"ge_s_cm_01_ammo_crate"),
+                    contents: create_id(b"ge_s_cm_01_ammo"),
+                    units: 5,
+                    contents_hit_pts: 10.0,
+                    owner: 0,
+                    position: Vector::new(15500.0, 3000.0, z),
+                    velocity: Vector::ZERO,
+                    ..LootSpawn::default()
+                },
+            )
+            .expect("loot spawns")
+    };
+    let near = loot(&mut cx, -25060.0);
+    let far = loot(&mut cx, 25000.0);
+    let near_id = id(&cx, near);
+    for session in 1..=3 {
+        created_for(&mut cx, session, near);
+        created_for(&mut cx, session, far);
+    }
+    let _ = sink.take();
+    let mut told = |target| {
+        let equipment = tractor;
+        let answer = AiWorld::command(cx.world, npc, AiCommand::Tractor { equipment, target });
+        let requests = cx.world.take_server_requests();
+        game_logic::dock::server_requests(&mut cx, requests);
+        let told: Vec<_> = common(&sink.take())
+            .into_iter()
+            .filter_map(|(c, m)| match m {
+                CommonMessage::TractorObjects(t) => {
+                    Some((c, t.object_id, t.tractor_equip_id, t.target_ids))
+                }
+                _ => None,
+            })
+            .collect();
+        (answer, told)
+    };
+    assert_eq!(told(far), (-5, vec![]), "out of the tractor's reach");
+    let all = [1, 2, 3].map(|c| (c, npc_id, tractor, vec![near_id]));
+    assert_eq!(told(near), (0, all.to_vec()));
+}

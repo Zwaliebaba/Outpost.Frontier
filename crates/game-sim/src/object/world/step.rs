@@ -359,6 +359,14 @@ pub enum AiChange {
         /// `bActivate`.
         on: bool,
     },
+    /// `send_tractor_objects(0, Info)` of `EqObj::slot_40`: the tractor
+    /// took the object.
+    Tractor {
+        /// The tractor.
+        equip: crate::equip::SubObjId,
+        /// The object's id.
+        target: u32,
+    },
 }
 
 /// The server's parts of a system frame (decision record 0007, point 2,
