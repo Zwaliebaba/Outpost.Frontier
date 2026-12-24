@@ -3633,6 +3633,7 @@ where
         });
     reference_effects(app, link, world, &mut *weapons.fx);
     let player = link.receiver.login.connection_id;
+    link.receiver.lanes.forget_gone(&link.receiver.objects);
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
         .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);

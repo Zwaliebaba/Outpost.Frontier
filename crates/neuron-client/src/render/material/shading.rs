@@ -161,6 +161,33 @@ impl<B: Backend> Shading<B> {
         n
     }
 
+    /// How many vertex and index buffers have a number.
+    #[cfg(test)]
+    pub(crate) fn numbered_buffers(&self) -> (usize, usize) {
+        assert_eq!(self.vbs.len(), self.vb_numbers.len());
+        assert_eq!(self.ibs.len(), self.ib_numbers.len());
+        (self.vbs.len(), self.ibs.len())
+    }
+
+    /// Destroys the vertex buffer a number names, and the number with it
+    /// (PT311): the reference's callers hold the buffer itself.
+    pub fn destroy_vb(&mut self, number: u32) {
+        if let Some(buffer) = self.vbs.remove(&number) {
+            self.vb_numbers.remove(&buffer);
+            let _ = self.device.buffers.destroy_vb(buffer);
+        }
+    }
+
+    /// Destroys the index buffer a number names, and the number with it; a
+    /// number of another index source stays.
+    pub fn destroy_ib(&mut self, number: u32) {
+        if let Some(&source @ IndexSource::Buffer(buffer)) = self.ibs.get(&number) {
+            self.ibs.remove(&number);
+            self.ib_numbers.remove(&source);
+            let _ = self.device.buffers.destroy_ib(buffer);
+        }
+    }
+
     /// The vertex buffer a number names; 0 and unknown numbers name none.
     #[must_use]
     pub fn vb(&self, number: u32) -> Option<VbHandle> {

@@ -37,7 +37,7 @@
 //! arrival text is kept in [`TradeLanes::arrival_text`], which the client
 //! shows after the space frame (D1726).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use game_sim::object::{ObjHandle, World};
 use neuron_core::diag::{self, DumpFlags};
@@ -398,6 +398,18 @@ impl TradeLanes {
             if state.lane_effect && !lane(ship) {
                 state.lane_effect = false;
             }
+        }
+    }
+
+    /// Drops the lane state of the ships that are gone: the reference's is a
+    /// part of the ship's game object (PT311).
+    pub fn forget_gone(&mut self, objects: &ClientObjects) {
+        if !self.ships.is_empty() {
+            let there: BTreeSet<GameobjKey> = objects
+                .bucket(ClientObjectKind::Ship)
+                .map(|(key, _)| key)
+                .collect();
+            self.ships.retain(|key, _| there.contains(key));
         }
     }
 

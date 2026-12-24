@@ -168,6 +168,12 @@ impl VisitScan {
             .and_then(|id| world.radar_range(ship, id))
             .unwrap_or(DEFAULT_RADAR_RANGE);
         let range_sq = f64::from(radar) * f64::from(radar);
+        // The byte is the object's own, so it goes with it (PT311).
+        self.counted = objects
+            .bucket(ClientObjectKind::Ship)
+            .map(|(key, _)| key)
+            .filter(|key| self.counted.contains(key))
+            .collect();
         let ships: Vec<(GameobjKey, ObjHandle)> = objects
             .bucket(ClientObjectKind::Ship)
             .filter_map(|(k, c)| c.handle.map(|h| (k, h)))
@@ -324,5 +330,24 @@ mod tests {
         let mut visited = BTreeMap::new();
         let notices = scan.update(1.0, true, &mut world, &objects, Some(ship), &mut visited);
         assert!(notices.is_empty() && visited.is_empty());
+
+        // The "counted" byte of a ship goes with its object (PT311).
+        let mut objects = ClientObjects::default();
+        let keys = [12, 13].map(|id| {
+            objects.register(
+                crate::objects::ClientObject {
+                    id,
+                    kind: ClientObjectKind::Ship,
+                    archetype: ARCH,
+                    handle: None,
+                    remote_physics: false,
+                },
+                &world,
+            )
+        });
+        scan.counted.extend(keys);
+        objects.unregister(keys[0]);
+        scan.update(1.0, false, &mut world, &objects, Some(ship), &mut visited);
+        assert_eq!(scan.counted.iter().copied().collect::<Vec<_>>(), [keys[1]]);
     }
 }

@@ -32,6 +32,7 @@
 //! answers as an [`EyeHost`]) into the device's draw packets, its skinned
 //! vertices in a device vertex buffer.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 mod deform;
@@ -122,10 +123,13 @@ pub trait StackEngine {
     }
 }
 
-/// A `FDUMP` or log event the stack received.
+/// The most `FDUMP`s [`RenderStack::dumps`] keeps.
+const DUMPS_KEPT: usize = 1024;
+
+/// A `FDUMP` the stack received.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackDump {
-    /// The flags (`dump::NOTICE` and so on), or 0 for a log event.
+    /// The flags (`dump::NOTICE` and so on).
     pub flags: i32,
     /// The text.
     pub text: String,
@@ -158,8 +162,8 @@ pub struct RenderStack<B: Backend + 'static> {
     pub user_floats: UserFloatTable,
     /// `G_FlmEngineOuter` is set (the appearance published the engine).
     pub published: bool,
-    /// What the meshes and materials dumped.
-    pub dumps: Vec<StackDump>,
+    /// What the meshes and materials dumped last, at most [`DUMPS_KEPT`].
+    pub dumps: VecDeque<StackDump>,
     /// The face `QueryInstance(instance, IID_IMesh)` handed out last.
     face: Option<(Instance, MeshFace)>,
     /// The start of each index-buffer lock, by buffer number.
@@ -183,6 +187,14 @@ impl<B: Backend + 'static> std::fmt::Debug for RenderStack<B> {
 }
 
 impl<B: Backend + 'static> RenderStack<B> {
+    /// Keeps a dump, and lets the oldest go beyond [`DUMPS_KEPT`] (PT311).
+    fn keep_dump(&mut self, dump: StackDump) {
+        if self.dumps.len() == DUMPS_KEPT {
+            self.dumps.pop_front();
+        }
+        self.dumps.push_back(dump);
+    }
+
     /// The `high_detail_textures` performance option
     /// (`ApplyHighDetailTextures`, `perf_options.cpp`): material global
     /// records 0 (above 0.4) and 2 (above 0.3, the DcDtEt materials' emissive
@@ -235,7 +247,7 @@ impl<B: Backend + 'static> RenderStack<B> {
             engine,
             user_floats: UserFloatTable::default(),
             published: false,
-            dumps: Vec::new(),
+            dumps: VecDeque::new(),
             face: None,
             ib_locks: Vec::new(),
             particle_vb_lock: None,
@@ -891,9 +903,7 @@ impl<B: Backend + 'static> MeshServices for RenderStack<B> {
     }
 
     fn destroy_vb(&mut self, vertex_buffer: u32) {
-        if let Some(h) = self.shading.vb(vertex_buffer) {
-            let _ = self.shading.device.buffers.destroy_vb(h);
-        }
+        self.shading.destroy_vb(vertex_buffer);
     }
 
     fn select_ib(&mut self, index_buffer: u32, base_vertex: u32) -> i32 {
@@ -934,9 +944,7 @@ impl<B: Backend + 'static> MeshServices for RenderStack<B> {
     }
 
     fn destroy_ib(&mut self, index_buffer: u32) {
-        if let Some(IndexSource::Buffer(h)) = self.ib_source(index_buffer) {
-            let _ = self.shading.device.buffers.destroy_ib(h);
-        }
+        self.shading.destroy_ib(index_buffer);
     }
 
     fn copy_scratch_indices(&mut self, indices: &[u16]) -> u32 {
@@ -1063,19 +1071,14 @@ impl<B: Backend + 'static> MeshServices for RenderStack<B> {
     }
 
     fn dump(&mut self, flags: i32, file: &str, line: u32, message: &str) {
-        self.dumps.push(StackDump {
+        self.keep_dump(StackDump {
             flags,
             text: format!("{file}({line}) : {message}"),
         });
     }
 
-    fn log_event(&mut self, name: &str, value: f32, flags: u32) {
-        let _ = flags;
-        self.dumps.push(StackDump {
-            flags: 0,
-            text: format!("{name} {value}"),
-        });
-    }
+    /// `LogStream::LogEvent`, which is empty in the shipping build.
+    fn log_event(&mut self, _name: &str, _value: f32, _flags: u32) {}
 }
 
 impl<B: Backend + 'static> EyeHost for RenderStack<B> {
@@ -1277,7 +1280,7 @@ impl<B: Backend + 'static> AppearanceServices for StackAppearance<'_, B> {
     }
 
     fn dump(&mut self, flags: i32, text: &str) {
-        self.stack.dumps.push(StackDump {
+        self.stack.keep_dump(StackDump {
             flags,
             text: text.to_owned(),
         });
@@ -1394,9 +1397,7 @@ impl<B: Backend + 'static> ParticleDraw for RenderStack<B> {
     }
 
     fn destroy_vb(&mut self, vertex_buffer: u32) {
-        if let Some(h) = self.shading.vb(vertex_buffer) {
-            let _ = self.shading.device.buffers.destroy_vb(h);
-        }
+        self.shading.destroy_vb(vertex_buffer);
     }
 
     fn lock_vb(&mut self, vertex_buffer: u32, count: u32) -> Result<u32, i32> {
@@ -1532,6 +1533,34 @@ mod tests {
         shading.engine = Some(Box::new(Other));
         let batcher = MaterialBatcher::new(Box::new(ShadingFactory::new()), None);
         RenderStack::new(shading, batcher, VMeshRegistry::shared(), engine)
+    }
+
+    /// A buffer's number goes with it, so a library that is loaded again and
+    /// again leaves nothing behind (PT311).
+    #[test]
+    fn a_destroyed_buffers_number_is_forgotten() {
+        let mut s = stack(Box::new(Flat));
+        let kept = MeshServices::create_ib(&mut s, 3).expect("an index buffer");
+        for _ in 0..3 {
+            let vb = MeshServices::create_vb(&mut s, 0x112, 3).expect("a vertex buffer");
+            let ib = MeshServices::create_ib(&mut s, 3).expect("an index buffer");
+            assert!(s.shading.vb(vb).is_some() && s.shading.ib(ib).is_some());
+            MeshServices::destroy_vb(&mut s, vb);
+            MeshServices::destroy_ib(&mut s, ib);
+            assert!(s.shading.vb(vb).is_none() && s.shading.ib(ib).is_none());
+        }
+        assert_eq!(s.shading.numbered_buffers(), (0, 1));
+        assert!(s.shading.ib(kept).is_some());
+    }
+
+    #[test]
+    fn the_stack_keeps_its_last_dumps_only() {
+        let mut s = stack(Box::new(Flat));
+        for line in 0..DUMPS_KEPT as u32 + 2 {
+            MeshServices::dump(&mut s, 0, "a.cpp", line, "gone");
+        }
+        assert_eq!(s.dumps.len(), DUMPS_KEPT);
+        assert_eq!(s.dumps[0].text, "a.cpp(2) : gone");
     }
 
     #[test]
