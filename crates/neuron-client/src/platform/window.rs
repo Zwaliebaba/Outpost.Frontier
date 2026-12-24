@@ -595,9 +595,11 @@ impl Window {
         with_mouse(|m, p| m.frame_update_with(p, frame_ms, take));
     }
 
-    /// `MouseSetEnabled` from the game (after a display reset).
-    pub fn set_mouse_enabled(&self, enable: bool) {
-        with_mouse(|m, p| m.set_enabled(enable, p));
+    /// The mouse at the end of a display reset
+    /// ([`Mouse::after_display_reset`]), once the window has its layout.
+    pub fn mouse_after_reset(&self) {
+        apply_pending_mouse();
+        with_mouse(|m, p| m.after_display_reset(p));
     }
 
     /// The IME on this window, for the edit boxes' focus manager.

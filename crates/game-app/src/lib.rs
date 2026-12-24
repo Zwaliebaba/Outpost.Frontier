@@ -1046,6 +1046,9 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                     taken.width.cast_signed(),
                     taken.height.cast_signed(),
                 );
+                if let Some(w) = window.as_ref() {
+                    w.mouse_after_reset();
+                }
             }
             if std::mem::take(&mut cx.core.services.borrow_mut().destroy_window)
                 && let Some(w) = window.take()

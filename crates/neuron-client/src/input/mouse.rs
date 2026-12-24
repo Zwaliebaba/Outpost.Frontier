@@ -268,6 +268,8 @@ pub struct Mouse {
     moved: bool,
     events: VecDeque<MouseEvent>,
     input_active: bool,
+    /// `ClientAppIsActive`: what `WM_ACTIVATEAPP` last said; active before.
+    app_active: bool,
     x: i32,
     y: i32,
     z: i32,
@@ -298,6 +300,7 @@ impl Mouse {
             moved: false,
             events: VecDeque::new(),
             input_active: false,
+            app_active: true,
             x: 0,
             y: 0,
             z: 0,
@@ -336,7 +339,10 @@ impl Mouse {
         match message {
             MouseMessage::FocusGained => self.on_focus_gained(platform),
             MouseMessage::FocusLost => self.on_focus_lost(platform),
-            MouseMessage::ActivateApp(active) => self.set_enabled(active, platform),
+            MouseMessage::ActivateApp(active) => {
+                self.app_active = active;
+                self.set_enabled(active, platform);
+            }
             MouseMessage::MouseMove => self.on_mouse_move(platform),
         }
         // A move arrives with every pointer motion while released: only
@@ -391,6 +397,13 @@ impl Mouse {
         self.clamp_to_surface = fullscreen;
         self.set_active(true, platform);
         self.input_active = true;
+    }
+
+    /// The end of a display reset (`MouseSetEnabled(ClientAppIsActive(),
+    /// ..)`, `engine_init.cpp:637`): the cursor is brought into the new
+    /// surface, in a window to the system pointer (PT269).
+    pub fn after_display_reset(&mut self, platform: &mut dyn MousePlatform) {
+        self.set_enabled(self.app_active, platform);
     }
 
     /// `ClientInputIsActive`.
@@ -1156,6 +1169,35 @@ mod tests {
         assert!(mouse.is_active() && mouse.input_active());
         mouse.set_enabled(false, &mut p);
         assert!(!mouse.is_active() && !mouse.input_active());
+    }
+
+    /// PT269: a smaller mode leaves no cursor outside the picture, and a
+    /// window that is not in front does not take the mouse.
+    #[test]
+    fn a_display_reset_brings_the_cursor_into_the_new_surface() {
+        let full = |width, height| DisplayMode {
+            fullscreen: true,
+            ..windowed(width, height)
+        };
+        let mut p = focused();
+        let mut mouse = Mouse::new(500, full(1280, 960));
+        mouse.on_message(MouseMessage::ActivateApp(true), &mut p);
+        mouse.set_cursor(1200, 100);
+        mouse.set_display(full(800, 600));
+        assert_eq!(mouse.cursor(), (1200, 100, 0), "outside");
+        mouse.after_display_reset(&mut p);
+        assert_eq!(mouse.cursor(), (799, 100, 0));
+        assert!(mouse.is_active() && mouse.input_active());
+
+        mouse.on_message(MouseMessage::ActivateApp(false), &mut p);
+        mouse.after_display_reset(&mut p);
+        assert!(!mouse.is_active() && !mouse.input_active());
+
+        p.pointer = Some((40, 50));
+        let mut mouse = Mouse::new(500, windowed(1280, 960));
+        mouse.set_display(windowed(800, 600));
+        mouse.after_display_reset(&mut p);
+        assert_eq!(mouse.cursor(), (40, 50, 0), "the system pointer's place");
     }
 
     #[test]
