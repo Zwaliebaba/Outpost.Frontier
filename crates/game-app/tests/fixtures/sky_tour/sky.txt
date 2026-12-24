@@ -3,8 +3,12 @@
 # key is held over the second shot. From a save in space.
 # These scripts lie here and not in CppSource/OutpostFrontier/oracle/ because the caches of the C++
 # client's other runs take CppSource's hash.
+# The menu gets time to settle before the click, as in the other scripts: in the client's first two
+# frames its slide takes a frame more in the C++ client (24-bit arithmetic), and one frame there
+# shifted all that chance draws after it (run 51575902498).
 
 waitscreen menu 1 900
+wait 90
 click text:LOAD GAME
 waitscreen menu 18 300
 wait 60

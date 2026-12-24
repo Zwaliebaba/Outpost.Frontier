@@ -305,8 +305,20 @@ fn scene_records(dir: &Path, label: &str) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// A record without its `frame` and `instance`.
+fn content(line: &str) -> String {
+    let mut out = line.to_owned();
+    for key in ["frame", "instance"] {
+        if let Some(value) = raw(line, key) {
+            out = out.replacen(&format!("\"{key}\":{value}"), "", 1);
+        }
+    }
+    out
+}
+
 /// What the two clients' records of a dump share: each kind's number in the
-/// C++ client and in the port, and how many of them are the same.
+/// C++ client and in the port, and how many of them are the same but for the
+/// frame and the engine's instance, which only number them.
 fn records_line(cpp: &Path, port: &Path, label: &str) -> String {
     let (c, p) = (scene_records(cpp, label), scene_records(port, label));
     let kinds: BTreeSet<&String> = c.keys().chain(p.keys()).collect();
@@ -314,8 +326,12 @@ fn records_line(cpp: &Path, port: &Path, label: &str) -> String {
         .into_iter()
         .map(|k| {
             let (c, p) = (c.get(k), p.get(k));
-            let ours: BTreeSet<&String> = p.into_iter().flatten().collect();
-            let same = c.into_iter().flatten().filter(|l| ours.contains(l)).count();
+            let ours: BTreeSet<String> = p.into_iter().flatten().map(|l| content(l)).collect();
+            let same = c
+                .into_iter()
+                .flatten()
+                .filter(|l| ours.contains(&content(l)));
+            let same = same.count();
             format!(
                 "{k} {}/{} ({same} the same)",
                 c.map_or(0, Vec::len),

@@ -3,6 +3,7 @@
 # as sky.txt.
 
 waitscreen menu 1 900
+wait 90
 click text:LOAD GAME
 waitscreen menu 18 300
 wait 60
