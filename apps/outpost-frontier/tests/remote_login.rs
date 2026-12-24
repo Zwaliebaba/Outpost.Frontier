@@ -1757,6 +1757,11 @@ fn another_character_does_not_keep_the_firsts_map() {
         game.character_page();
         game.leave_character_page();
         game.until("logout", |g| g.players() == 0);
+        {
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            logic.logic.saves.files.finish();
+        }
         let mut files = 0;
         let accounts = server.join("Accts").join("MultiPlayer");
         for account in fs::read_dir(&accounts).unwrap().flatten() {
