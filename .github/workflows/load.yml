@@ -5,8 +5,8 @@ name: Server load
 on:
   # A pull request that changes the driver or the record runs the table, 1 to 128 pilots. By
   # hand on any branch that has this file: "Run workflow" on the Actions page, or
-  # `gh workflow run load.yml --ref <branch>`; an hour with every slot taken is pilots 128 and
-  # seconds 3600.
+  # `gh workflow run load.yml --ref <branch>`; an hour with every slot taken is pilots 128,
+  # seconds 3600 and slow none (a second hour with slow lines would pass the job's limit).
   pull_request:
     paths:
       - ".github/workflows/load.yml"
@@ -21,7 +21,8 @@ on:
         description: "Seconds of each run after the last pilot's launch"
         default: "150"
       slow:
-        description: "Bytes a second of four pilots' lines in one more run of the last size (empty: none)"
+        # GitHub takes an empty value as the default.
+        description: "Bytes a second of four pilots' lines in one more run of the last size, or none"
         default: "1500,3000,6000,12000"
 
 permissions:
@@ -39,7 +40,7 @@ jobs:
     env:
       PILOTS: ${{ inputs.pilots || '1 32 64 128' }}
       SECONDS_EACH: ${{ inputs.seconds || '150' }}
-      SLOW: ${{ github.event_name == 'pull_request' && '1500,3000,6000,12000' || inputs.slow }}
+      SLOW: ${{ github.event_name == 'pull_request' && '1500,3000,6000,12000' || inputs.slow != 'none' && inputs.slow || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
