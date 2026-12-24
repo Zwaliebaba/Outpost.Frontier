@@ -40,6 +40,7 @@ use game_app::objects::ClientObjectKind;
 use game_app::session::{LocalServerRequest, Session};
 use game_app::table_layouts::TableLayouts;
 use game_app::timing::ClientTiming;
+use game_logic::admin::{self, Command, HostControl};
 use game_logic::content::Instance;
 use game_logic::content::random_mission::runtime::MachineKind;
 use game_logic::host::ServerHost;
@@ -75,7 +76,8 @@ use neuron_core::catalog::{TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::net::transport::{
-    ConnectionId, LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
+    ConnectionId, DisconnectReason, LOOPBACK_CONNECTION, LoopbackTransport, Transport,
+    TransportEvent, loopback,
 };
 use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
@@ -3501,6 +3503,136 @@ fn a_character_outlives_its_server() {
                 at(game),
                 saved.2
             );
+        }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// What the console's commands ask of the host, as `OutpostServer` answers
+/// it.
+struct Control(Rc<RefCell<RemoteHost>>);
+
+impl HostControl for Control {
+    fn close(&mut self, client: u32) -> bool {
+        let mut host = self.0.borrow_mut();
+        host.disconnect(ConnectionId::new(client), DisconnectReason::Kicked)
+            .is_ok()
+    }
+
+    fn connection_count(&self) -> usize {
+        self.0.borrow().connection_count()
+    }
+
+    fn peer(&self, client: u32) -> Option<String> {
+        let host = self.0.borrow();
+        host.peer(ConnectionId::new(client))
+            .map(|p| p.address.to_string())
+    }
+
+    fn status_lines(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// The console's commands as the players on the server meet them: its lines
+/// to all, to a system and to one player in their chat, the message of the
+/// day on their character page, a kick and a ban with their boxes, and the
+/// way back in, which a ban closes until it is lifted.
+#[test]
+fn the_console_reaches_the_players() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-console-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("console", Remote::real(server.clone()), |game, _| {
+        let command = |game: &Game<'_, '_>, command: Command| {
+            let mut remote = game.remote.borrow_mut();
+            let remote = remote.as_mut().unwrap();
+            let mut control = Control(Rc::clone(&remote.host));
+            let logic = remote.logic.as_mut().unwrap();
+            admin::execute(&mut logic.cx(), &mut control, &command)
+        };
+        let join = |game: &mut Game<'_, '_>| {
+            game.frames(30);
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+        };
+        let news = |text: &str| Command::SetNews { text: text.into() };
+        // The boxes' texts, by their ids.
+        let mut texts = TextCatalog::new();
+        for id in [0x737, 0x742] {
+            texts.add_string(id, wide(&format!("{id:x}"))).unwrap();
+        }
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(texts));
+        game.ui().catalogs = Some(Rc::new(catalogs));
+
+        to_the_server_page(game);
+        command(game, news("Fly safe"));
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        let players = command(game, Command::Players);
+        assert!(players.len() == 1 && players[0].contains("Juni"));
+        let text = |t: &str| t.to_owned();
+        command(game, Command::ChatUniverse { text: text("one") });
+        let system = text("he01");
+        command(
+            game,
+            Command::ChatSystem {
+                system,
+                text: text("two"),
+            },
+        );
+        let character = text("Juni");
+        command(
+            game,
+            Command::ChatPlayer {
+                character,
+                text: text("three"),
+            },
+        );
+        command(game, news("Fly well"));
+        game.frames(30);
+        let shown = plain(&game.cx.core.chat.borrow().store.all.display);
+        let told = "CONSOLE: oneCONSOLE: twoCONSOLE: three";
+        assert!(shown.ends_with(told), "{shown}");
+
+        let account = {
+            let remote = game.remote.borrow();
+            let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+            let link = game.cx.core.link.as_ref().unwrap();
+            let slot = logic.players.get(link.receiver.login.connection_id);
+            String::from_utf16_lossy(&slot.unwrap().account_name)
+        };
+        let ban = |ban| Command::Ban {
+            name: account.clone(),
+            ban,
+        };
+        for banned in [false, true] {
+            let name = account.clone();
+            command(
+                game,
+                if banned {
+                    ban(true)
+                } else {
+                    Command::Kick { name }
+                },
+            );
+            assert_eq!(game.dismiss_error("end of the connection"), "737");
+            game.until("server page", Game::on_server_page);
+            join(game);
+            if banned {
+                assert_eq!(game.dismiss_error("refusal"), "742");
+                command(game, ban(false));
+                join(game);
+            }
+            let page = game.character_page();
+            let (names, motd) = game.characters(page);
+            assert_eq!(names, ["Juni"]);
+            assert!(motd.ends_with("Fly well"), "{motd:?}");
+            game.load_the_first();
         }
     });
     let _ = fs::remove_dir_all(server);
