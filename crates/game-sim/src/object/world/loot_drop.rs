@@ -126,7 +126,7 @@ impl World {
         self.explode_caused_hooked(
             system,
             &blast,
-            damage::CAUSE_EXPLOSION,
+            damage::CAUSE_COLLISION,
             inflictor,
             skip,
             explosion.impulse,
