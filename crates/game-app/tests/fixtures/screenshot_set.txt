@@ -177,6 +177,11 @@ jump-tunnel        port-jg1   jg1   jump-tunnel         D1425
 jump-tunnel-later  port-jg1   jg1   jump-tunnel-later   D1425
 jump-tunnel-in     port-jg1   jg1   jump-tunnel-in      D1425
 jump-arrival       port-jg1   jg1   jump-arrival        D1425
+# The jump to another place of the same system and back (jump_hole.txt, PT293).
+hole-tunnel-there  port-jh1   jh1   tunnel-there        new
+hole-there         port-jh1   jh1   there               new
+hole-tunnel-back   port-jh1   jh1   tunnel-back         new
+hole-back          port-jh1   jh1   back                new
 # The story's save points at the owner's options, reported until their first run is read: another
 # ship's landing at a ring in Mission 3, seen in the rear view (PT127), the jumps of Missions 5 and
 # 13 with the ship's own fire before them, from a place 2 km before the gate or hole that is not the

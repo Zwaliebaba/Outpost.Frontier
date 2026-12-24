@@ -148,7 +148,10 @@ the ship near the next place and removes enemies, and the ship cannot be shot
 down. So the tests show that no mission waits for what cannot come, not that
 a fight or a flight feels as in the original. They found what no comparison
 could, because no run gets that far: the story stopped at Mission 11's jump
-hole (PT293).
+hole (PT293; both clients jump through it in the run jh1 since), and at a
+launch after a landing in the middle of a fight in Mission 9 (PT324). Played
+again on 2026-12-24 with the NPC's mines (PT332), all missions pass; the last
+line of a run counts the mines and names who dropped them.
 
 ## Compared by reading: the commands each window takes
 
