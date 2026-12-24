@@ -1108,6 +1108,117 @@ fn a_cloud_hides_the_solars_in_it() {
     assert!(!world.scan_list(outside).contains(&hidden), "in the cloud");
 }
 
+/// PT283: `phantom_physics` (`PhyCollisionStateManager`): a ship flies
+/// through a jump hole and a gas pocket, and a shot still hits the pocket.
+#[test]
+fn a_ship_flies_through_jump_holes_and_gas_pockets() {
+    use game_sim::object::asteroid::AsteroidData;
+    // A multiplayer server leaves the ships' contacts to their clients.
+    let single = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let system = create_id(b"he01");
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let start = Vector::new(at.x, at.y, at.z + 400.0);
+    let make = |world: &mut World, what: &[u8]| -> ObjHandle {
+        if what == b"mine_oxygen" {
+            let rock = AsteroidData::default();
+            return world
+                .spawn_asteroid(system, create_id(what), 77, at, Matrix::IDENTITY, rock)
+                .expect("the gas pocket");
+        }
+        let solar = SolarSpawn {
+            archetype: create_id(what),
+            nickname: create_id(b"in_the_way"),
+            position: at,
+            orientation: Matrix::IDENTITY,
+            ..SolarSpawn::default()
+        };
+        world.spawn_solar(system, &solar).expect("the solar")
+    };
+    // (what, whether a ship passes)
+    for (what, passes) in [
+        (&b"jumphole"[..], true),
+        (b"mine_oxygen", true),
+        (b"space_factory01", false),
+    ] {
+        let Some(mut world) = support::world::world(single) else {
+            println!("outdir/ is missing: nothing in the way");
+            return;
+        };
+        world.load_system(system);
+        let thing = make(&mut world, what);
+        // A line that meets it: the queries find it as a solid body.
+        let key = thing.to_key();
+        let (from, hit) = (0..60u8)
+            .find_map(|i| {
+                let from = Vector::new(
+                    at.x + f32::from(i) * 5.0,
+                    at.y + f32::from(i % 7) * 5.0,
+                    at.z + 2000.0,
+                );
+                let to = Vector::new(from.x, from.y, at.z - 2000.0);
+                let hits = world
+                    .physics(system)
+                    .unwrap()
+                    .find_ray_collisions(from, to, 1);
+                let first = *hits.first()?;
+                (first.user_key == key).then_some((from, first.point))
+            })
+            .expect("a line through it");
+        let mut spawn = ShipSpawn::new(
+            create_id(b"he_fighter"),
+            create_id(b"li_p_he_fighter_loadout01"),
+            Vector::new(from.x, from.y, hit.z + 30.0),
+            Matrix::IDENTITY,
+        );
+        spawn.velocity = Vector::new(0.0, 0.0, -200.0);
+        let ship = world.spawn_ship(system, &spawn).expect("a ship");
+        world.command(ship, Command::SetThrottle(1.0));
+        let mut crashes = 0;
+        for _ in 0..90 {
+            world.step(system, 1.0 / 30.0);
+            crashes += world
+                .take_events()
+                .iter()
+                .filter(|e| matches!(e, WorldEvent::Collision { .. }))
+                .count();
+        }
+        let z = world.inspect(ship).map(|i| i.position.z);
+        println!(
+            "{}: {crashes} crashes, from {} at {} to {z:?}",
+            String::from_utf8_lossy(what),
+            spawn.position.z,
+            hit.z
+        );
+        assert_eq!(crashes == 0, passes);
+    }
+
+    let Some(mut world) = support::world::world(single) else {
+        return;
+    };
+    world.load_system(system);
+    let _ = make(&mut world, b"mine_oxygen");
+    let shooter = fighter(&mut world, system, start);
+    let guns = world.unguided_guns(shooter);
+    let mut hits = 0;
+    for tick in 0..90 {
+        if tick % 10 == 5 {
+            let guns = guns.clone();
+            world.command(shooter, Command::Fire { guns, target: at });
+        }
+        world.step(system, 1.0 / 30.0);
+        for e in world.take_events() {
+            if matches!(e, WorldEvent::MunitionHit { target, .. } if target == 77) {
+                hits += 1;
+            }
+        }
+    }
+    println!("{hits} hits on the pocket");
+    assert!(hits > 0);
+}
+
 /// PT280: an engine switched off ends its cruise and loses the charge
 /// (`CEEngine::Activate(false)` calls `EngageCruise(false, false)`).
 #[test]

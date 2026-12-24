@@ -452,7 +452,11 @@ impl PhysicsWorld {
 
     fn collidable(&self, h: BodyHandle) -> Option<&Body> {
         let body = self.bodies.get(h.0)?;
-        if !body.collisions_enabled || body.contacts_stopped || body.geometry.ledges.is_empty() {
+        if !body.collisions_enabled
+            || body.contacts_stopped
+            || body.phantom
+            || body.geometry.ledges.is_empty()
+        {
             return None;
         }
         Some(body)
