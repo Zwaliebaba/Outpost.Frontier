@@ -86,7 +86,7 @@ env:
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
-  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-dk1 port-sp3 port-ng1 port-mv1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
+  OUTPOST_PORT_RUNS: ${{ (github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'port-l1 port-wr1 port-e1 port-t1 port-f2 port-b1 port-m1 port-bp1 port-bp1o port-v1 port-j1 port-bk1 port-m01a port-m03 port-m06 port-neb1 port-neb2 port-neb3 port-neb4 port-rg1 port-rg2 port-mb1 port-mp1 port-la1 port-o1 port-o1c port-r1 port-sn1 port-ast1 port-dr1 port-jg1 port-dk1 port-sp3 port-ng1 port-mv1 port-ds1 port-lb1 port-h1 port-n1 port-c1 port-f1 port-fp1 port-k1 port-soak' || '' }}
 
 jobs:
   cpp-build:
@@ -323,6 +323,9 @@ jobs:
         #          accepted (D1211)
         #   nb2    navbar_rooms.txt after BaseFreeSave with the player docked at he01_08: the
         #          trader's desk there is 1.1 m above the deck (PT226)
+        #   ds1    dealer_states.txt after BaseFreeSave with 5000 credits and rank 5: the
+        #          dealers and the own inventory beside a ship with mounted guns, before and
+        #          after sales, purchases, a change of ship and a load (PT294), and the options pages
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -427,7 +430,7 @@ jobs:
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 wp1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1 dk1'
-            '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
+            '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 ds1 lb1'
           }
           $before = @{
             '1' = ''
@@ -905,8 +908,8 @@ jobs:
           # at the base, so the base's mission vendor makes its offers. No save is committed (O15).
           # With -Rep every [Player] house line takes that feeling, with -Money the money line
           # that amount and with -Rumors each id a heard rumour in [mPlayer] (bk1); -Base docks
-          # the player at another base of he01 (nb2).
-          function BaseFreeSave([string]$Rep = '', [string]$Money = '', [string[]]$Rumors = @(), [string]$Base = '') {
+          # the player at another base of he01 (nb2), -Rank makes the rank line that level (ds1).
+          function BaseFreeSave([string]$Rep = '', [string]$Money = '', [string[]]$Rumors = @(), [string]$Base = '', [string]$Rank = '') {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "BaseFreeSave: no account folder or base save"; return }
             $ship = @()
@@ -928,6 +931,7 @@ jobs:
               if ($section -eq 'Player' -and $Rep -and $l -match '^\s*house\s*=\s*[^,]+,\s*(\S+)') { "house = $Rep, $($Matches[1])"; continue }
               if ($section -eq 'Player' -and $Base -and $l -match '^\s*(base|last_base)\s*=') { "$($Matches[1]) = $Base"; continue }
               if ($section -eq 'Player' -and $Money -and $l -match '^\s*money\s*=') { "money = $Money"; continue }
+              if ($section -eq 'Player' -and $Rank -and $l -match '^\s*rank\s*=') { "rank = $Rank"; continue }
               $l
             }
             $lines += '[StoryInfo]'
@@ -940,7 +944,7 @@ jobs:
             Get-ChildItem $acctDir -Filter '*.fl' | Where-Object { $_.Name -ne 'Restart.fl' } | Remove-Item -Force
             $lines | Set-Content -Encoding ascii "$acctDir\AutoSave.fl"
             Write-Host "BaseFreeSave: $acctDir\AutoSave.fl ($(@(Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*rumor\s*=' }).Count) rumour lines)"
-            Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|ship_archetype|Mission|money|house)\s*=' } | Write-Host
+            Get-Content "$acctDir\AutoSave.fl" | Where-Object { $_ -match '^\s*(system|base|ship_archetype|Mission|money|rank|house)\s*=' } | Write-Host
           }
           BaseFreeSave
           $result += RunOracle 'mv1' 'mission_board.txt' 'none'
@@ -964,6 +968,13 @@ jobs:
           }
           BaseFreeSave '0.7' '20000' (BaseRumorIds 'he01_01_Base')
           $result += RunOracle 'bk1' 'bar_know.txt' 'none' 1200
+          # ds1: the dealers and the own inventory in the states a player meets them in
+          # (dealer_states.txt, PT294): beside mounted guns, before and after a sale, a purchase, a
+          # change of ship and a load, then every options page. Rank 5, as the ships on sale ask for
+          # up to rank 4, and 5000 credits, with which one of them is too expensive. Twenty minutes:
+          # about 9600 frames.
+          BaseFreeSave -Money '5000' -Rank '5'
+          $result += RunOracle 'ds1' 'dealer_states.txt' 'none' 1200
           # The HUD's comm receiver in a new game's opening (P5.7): NEW GAME as in s1, dumped at
           # frames 268, 280 and 300 around the first comm (frame 270). Last, so no earlier run's
           # saves change; the port's run starts from its user-start.
@@ -1575,7 +1586,7 @@ jobs:
             'port-m01b' = 70; 'port-m03' = 70; 'port-m04' = 72; 'port-m05' = 72; 'port-m06' = 72
             'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
-            'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
+            'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-ds1' = 300; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
             'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
