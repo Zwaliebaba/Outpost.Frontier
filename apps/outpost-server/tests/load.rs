@@ -19,7 +19,8 @@
 //! machines, and of a small one once a second, which shows a minute in which
 //! the machine itself was slow. It also writes `server.json` once the server runs (its
 //! address, fingerprint and both process ids), the server's own `server_load.jsonl`
-//! (`neuron_server::load`), `pilots.jsonl` (a line a second) and
+//! (`neuron_server::load`), `pilots.jsonl` (a line a second),
+//! `cuts.jsonl` (the lines the driver cut, on the same clock) and
 //! `server.log`. A file `stop` in the folder ends the run early.
 //!
 //! Runs before 2026-12-24 carry more load than their pilots should make:
@@ -181,6 +182,8 @@ struct Shared {
     turns: Mutex<Vec<f64>>,
     /// The slow lines: the slot and the bytes a second.
     slow: Mutex<Vec<(u32, u32)>>,
+    /// The lines cut without a goodbye: the slot and when.
+    cuts: Mutex<Vec<(u32, f32)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -593,10 +596,12 @@ impl<'a> Flyer<'a> {
     /// where it was.
     fn away(&mut self) {
         let tally = &self.shared.tally;
+        let slot = self.pilot.id;
         self.gone();
         tally.away.fetch_add(1, Ordering::Relaxed);
         let line = if self.part == Part::Drop {
             tally.drops.fetch_add(1, Ordering::Relaxed);
+            lock(&self.shared.cuts).push((slot, self.shared.time()));
             self.line.take().expect("its own line").cut();
             // The server notices after 15 s without an answer.
             std::thread::sleep(Duration::from_secs(20));
@@ -847,15 +852,32 @@ fn memory_of(process: u32) -> Option<(u64, u64)> {
     Some((next(0)?, next(3)?))
 }
 
-/// The server's private bytes, one figure a second from the last pilot's
-/// launch on: the most, and the rise a minute, the slope of the line that
-/// fits best. The first ten minutes, in which every system and model comes
-/// in, don't count for the slope when there are twice as many.
-fn memory(seconds: &[(f32, u64)]) -> String {
+/// The server's private memory over a run, in MiB.
+struct Memory {
+    most: f64,
+    /// The rise a minute, and the minutes it is taken from.
+    rise: f64,
+    minutes: f64,
+}
+
+impl std::fmt::Display for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "the server's private memory: {:.0} MiB at most, {:+.2} MiB a minute over the last \
+             {:.0} minutes",
+            self.most, self.rise, self.minutes
+        )
+    }
+}
+
+/// From the server's private bytes, one figure a second from the last
+/// pilot's launch on: the most, and the slope of the line that fits best.
+/// The first ten minutes, in which every system and model comes in, don't
+/// count for the slope when there are twice as many.
+fn memory(seconds: &[(f32, u64)]) -> Option<Memory> {
     const MIB: f64 = 1024.0 * 1024.0;
-    let Some(most) = seconds.iter().map(|m| m.1).max() else {
-        return String::new();
-    };
+    let most = seconds.iter().map(|m| m.1).max()?;
     let start = seconds[0].0;
     let warm: Vec<(f64, f64)> = seconds
         .iter()
@@ -869,13 +891,57 @@ fn memory(seconds: &[(f32, u64)]) -> String {
     );
     let across: f64 = warm.iter().map(|m| (m.0 - x) * (m.1 - y)).sum();
     let along: f64 = warm.iter().map(|m| (m.0 - x) * (m.0 - x)).sum();
-    let rise = if along > 0.0 { across / along } else { 0.0 };
-    format!(
-        "the server's private memory: {:.0} MiB at most, {rise:+.2} MiB a minute over the last \
-         {:.0} minutes\n",
-        most as f64 / MIB,
-        n / 60.0
-    )
+    Some(Memory {
+        most: most as f64 / MIB,
+        rise: if along > 0.0 { across / along } else { 0.0 },
+        minutes: n / 60.0,
+    })
+}
+
+/// The last ten minutes' mean work as a multiple of that of minutes 10 to
+/// 20, and the same of the machine's beats; for a run of 30 minutes and more.
+fn late_part(lines: &[&str], beats: &[(f32, f64)]) -> Option<[f64; 2]> {
+    const PART: usize = 600;
+    if lines.len() < 3 * PART || beats.len() < 3 * PART {
+        return None;
+    }
+    let mean = |of: &[(f32, f64)]| of.iter().map(|b| b.1).sum::<f64>() / of.len() as f64;
+    let (last, last_beat) = (lines.len() - PART, beats.len() - PART);
+    Some([
+        mean_work(&lines[last..]) / mean_work(&lines[PART..2 * PART]),
+        mean(&beats[last_beat..]) / mean(&beats[PART..2 * PART]),
+    ])
+}
+
+/// The proposed bounds of Gate G6.3, each with its figure. They are only
+/// told: nothing fails by them before the owner has agreed to them.
+fn bounds(work: f64, late: Option<[f64; 2]>, memory: Option<&Memory>, behind: f64) -> String {
+    let mut out = String::from("the proposed bounds, told and not judged:\n");
+    let mut row = |what: &str, figure: f64, unit: &str, bound: f64| {
+        let would = if figure <= bound { "pass" } else { "fail" };
+        let _ = writeln!(
+            out,
+            "{what}: {figure:.2}{unit}, at most {bound}{unit}: would {would}"
+        );
+    };
+    row("the mean work in ticks of the fixed flight", work, "", 5.5);
+    if let Some([work, beat]) = late {
+        // A machine that got slower itself is no fault of the server.
+        let what = format!(
+            "the last ten minutes' work against minutes 10 to 20 ({work:.2} times, the machine's \
+             own {beat:.2} times)"
+        );
+        row(&what, work / beat.max(1.0), "", 1.25);
+    }
+    if let Some(memory) = memory {
+        row("the most memory", memory.most, " MiB", 192.0);
+        if late.is_some() {
+            let what = "the memory's rise after the first ten minutes";
+            row(what, memory.rise, " MiB a minute", 0.25);
+        }
+    }
+    row("the longest a living line was behind", behind, " s", 5.0);
+    out
 }
 
 /// The machine while the pilots flew: the seconds' [`yardstick::Beat`]s, the
@@ -897,9 +963,47 @@ fn beats(seconds: &[(f32, f64)]) -> String {
     )
 }
 
+/// Whether the wait of `seconds` that the record tells of `slot` at `time` is
+/// of a line the driver cut: it began after the cut, and the server has not
+/// yet given the line up, which it does after 15 s without an answer. The
+/// record's clock starts at most a second before the driver's.
+fn of_a_cut(cuts: &[(u32, f32)], slot: u32, time: f64, seconds: f64) -> bool {
+    cuts.iter().any(|&(cut, at)| {
+        let at = f64::from(at);
+        cut == slot && time - seconds > at - 1.0 && time < at + 17.0
+    })
+}
+
+/// How long after each cut the record still tells of a wait of that line, in
+/// seconds and sorted: about when the server gave it up. A line on which
+/// nothing waited for a second is left out.
+fn kept(cuts: &[(u32, f32)], lines: &[&str]) -> Vec<f64> {
+    let waits = |l: &&str| (figure(l, "t"), behind(l));
+    let waits: Vec<_> = lines.iter().map(waits).collect();
+    let mut kept: Vec<f64> = cuts
+        .iter()
+        .filter_map(|cut| {
+            let last = waits.iter().rev().find(|(time, rows)| {
+                let mut rows = rows.iter();
+                rows.any(|r| of_a_cut(std::slice::from_ref(cut), r.0, *time, r.2))
+            });
+            last.map(|(time, _)| time - f64::from(cut.1))
+        })
+        .collect();
+    kept.sort_by(f64::total_cmp);
+    kept
+}
+
 /// The run in a few lines: the frames from `from`, the record's first line
-/// with all pilots in space, to `to`, and the queues of the whole run.
-fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String {
+/// with all pilots in space, to `to`, and the queues of the whole run. With
+/// it the most seconds a living line without a limit of its own was behind.
+fn summary(
+    record: &str,
+    from: usize,
+    to: usize,
+    slow: &[(u32, u32)],
+    cuts: &[(u32, f32)],
+) -> (String, f64) {
     let lines: Vec<&str> = record.lines().take(to).collect();
     let steady = lines.get(from..).unwrap_or_default();
     let sum = |key: &str| steady.iter().map(|l| figure(l, key)).sum::<f64>();
@@ -924,18 +1028,25 @@ fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String 
         most(&lines[..from.min(lines.len())], "worst"),
         sent / clients.max(1.0),
     );
-    // Who has waited: the slow lines each, then the worst of the others,
-    // among them the lines cut without a goodbye until the server drops
-    // them.
-    let rows: Vec<(u32, f64, f64)> = lines.iter().flat_map(|l| behind(l)).collect();
-    let worst = |of: &dyn Fn(u32) -> bool| {
-        let rows = rows.iter().filter(|(slot, ..)| of(*slot));
-        rows.fold((0, 0.0_f64, 0.0_f64), |(n, bytes, time), row| {
+    // Who has waited: the slow lines each, then the lines cut without a
+    // goodbye until the server gives them up, then the worst of the others.
+    // Only those are players who are behind.
+    let rows = lines.iter().flat_map(|l| {
+        let time = figure(l, "t");
+        behind(l).into_iter().map(move |row| {
+            let cut = of_a_cut(cuts, row.0, time, row.2);
+            (row, cut)
+        })
+    });
+    let rows: Vec<((u32, f64, f64), bool)> = rows.collect();
+    let worst = |of: &dyn Fn(u32, bool) -> bool| {
+        let rows = rows.iter().filter(|((slot, ..), cut)| of(*slot, *cut));
+        rows.fold((0, 0.0_f64, 0.0_f64), |(n, bytes, time), (row, _)| {
             (n + 1, bytes.max(row.1), time.max(row.2))
         })
     };
     for &(slot, rate) in slow {
-        let (seconds, bytes, time) = worst(&|s| s == slot);
+        let (seconds, bytes, time) = worst(&|s, _| s == slot);
         let _ = writeln!(
             out,
             "a line of {rate} bytes a second: behind by more than 1 s in {seconds} of {} s, at \
@@ -944,38 +1055,65 @@ fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String 
             bytes / 1000.0
         );
     }
-    let (seconds, bytes, time) = worst(&|s| slow.iter().all(|(slot, _)| *slot != s));
+    let slowed = |s: u32| slow.iter().any(|(slot, _)| *slot == s);
+    let (_, bytes, _) = worst(&|s, cut| cut && !slowed(s));
+    let kept = kept(cuts, &lines);
     let _ = writeln!(
         out,
-        "the other lines: {seconds} client seconds behind by more than 1 s, at worst {time:.1} s \
-         and {:.0} KB",
+        "{} lines cut without a goodbye, no players any more: the server kept them for {:.1} s in \
+         the middle, {:.1} s at worst, with {:.0} KB waiting at worst",
+        cuts.len(),
+        kept.get(kept.len() / 2).copied().unwrap_or(0.0),
+        kept.last().copied().unwrap_or(0.0),
         bytes / 1000.0
     );
-    out
+    let (seconds, bytes, time) = worst(&|s, cut| !cut && !slowed(s));
+    let _ = writeln!(
+        out,
+        "the other lines, all of them alive: {seconds} client seconds behind by more than 1 s, at \
+         worst {time:.1} s and {:.0} KB",
+        bytes / 1000.0
+    );
+    (out, time)
 }
 
 #[test]
 fn the_summary_reads_the_record() {
-    let line = |mean: f64, behind: &str| {
+    let line = |t: f64, mean: f64, behind: &str| {
         format!(
-            "{{\"rec\":\"load\",\"t\":1.0,\"frames\":10,\"late\":1,\"mean\":{mean},\"p99\":40.0,\
+            "{{\"rec\":\"load\",\"t\":{t:.1},\"frames\":10,\"late\":1,\"mean\":{mean},\"p99\":40.0,\
              \"worst\":50.0,\"clients\":4,\"waited\":2.0,\"behind\":[{behind}],\
              \"saturation\":0.0,\"sent\":8000}}\n"
         )
     };
     let record = [
-        line(99.0, ""),
-        line(10.0, "[2,4000,2.3]"),
-        line(20.0, "[2,9000,3.5],[4,500,1.2]"),
+        line(20.0, 99.0, ""),
+        line(21.0, 10.0, "[2,4000,2.3],[5,7000,9.0]"),
+        line(
+            22.0,
+            20.0,
+            "[2,9000,3.5],[4,500,1.2],[5,8000,10.0],[6,100,4.0]",
+        ),
     ];
+    let (text, living) = summary(
+        &record.concat(),
+        1,
+        3,
+        &[(2, 1500)],
+        // Slot 4's line was cut long ago and is another player's now, and
+        // slot 6 was behind before its line was cut.
+        &[(4, 2.0), (5, 8.0), (6, 20.0)],
+    );
     assert_eq!(
-        summary(&record.concat(), 1, 3, &[(2, 1500)]),
+        text,
         "4 clients, 2 s: a frame's work 15.0 ms in the mean, 40.0 ms for 99 % of a second's \
          (median), 50 ms at worst; 10.0 % late (over 33 ms); at worst 50 ms while they joined; 8 \
          KB/s sent, 2.0 a client\na line of 1500 bytes a second: behind by more than 1 s in 2 of \
-         3 s, at worst 3.5 s and 9 KB\nthe other lines: 1 client seconds behind by more than 1 s, \
-         at worst 1.2 s and 0 KB\n"
+         3 s, at worst 3.5 s and 9 KB\n3 lines cut without a goodbye, no players any more: the \
+         server kept them for 14.0 s in the middle, 14.0 s at worst, with 8 KB waiting at worst\nthe other lines, all of \
+         them alive: 2 client seconds behind by more than 1 s, at worst 4.0 s and 0 KB\n"
     );
+    assert!((living - 4.0).abs() < 1e-9);
     let text = record.concat();
     let mean = mean_work(&text.lines().skip(1).collect::<Vec<_>>());
     assert_eq!(
@@ -1020,11 +1158,11 @@ fn the_memory_line_tells_the_rise() {
         .map(|t| (50.0 + t as f32, 300 * MIB + grown(t)))
         .collect();
     assert_eq!(
-        memory(&seconds),
+        memory(&seconds).expect("figures").to_string(),
         "the server's private memory: 425 MiB at most, +0.50 MiB a minute over the last 50 \
          minutes\n"
     );
-    assert_eq!(memory(&[]), "");
+    assert!(memory(&[]).is_none());
     let (set, private) = memory_of(std::process::id()).expect("its own memory");
     assert!(set > MIB && private > MIB);
 }
@@ -1056,6 +1194,39 @@ fn a_long_run_is_told_in_parts() {
          end\n"
     );
     assert_eq!(parts(&lines[..1199], &beats, &memory), "");
+    assert_eq!(late_part(&lines, &beats), None);
+}
+
+#[test]
+fn the_bounds_are_told_with_their_figures() {
+    // Half an hour: the last ten minutes 1.5 times as dear on a machine that
+    // got 1.25 times as slow, the first ten the dearest.
+    let of = |t: usize, figures: [f64; 3]| figures[t / 600];
+    let record: Vec<String> = (0..1800)
+        .map(|t| format!("{{\"frames\":10,\"mean\":{}}}", of(t, [30.0, 10.0, 15.0])))
+        .collect();
+    let lines: Vec<&str> = record.iter().map(String::as_str).collect();
+    let beats: Vec<(f32, f64)> = (0..1800)
+        .map(|t| (t as f32, of(t, [4.0, 4.0, 5.0])))
+        .collect();
+    let late = late_part(&lines, &beats);
+    assert_eq!(late, Some([1.5, 1.25]));
+    let memory = Memory {
+        most: 200.0,
+        rise: 0.1,
+        minutes: 20.0,
+    };
+    assert_eq!(
+        bounds(4.0, late, Some(&memory), 6.0),
+        "the proposed bounds, told and not judged:\nthe mean work in ticks of the fixed flight: \
+         4.00, at most 5.5: would pass\nthe last ten minutes' work against minutes 10 to 20 (1.50 \
+         times, the machine's own 1.25 times): 1.20, at most 1.25: would pass\nthe most memory: \
+         200.00 MiB, at most 192 MiB: would fail\nthe memory's rise after the first ten minutes: \
+         0.10 MiB a minute, at most 0.25 MiB a minute: would pass\nthe longest a living line was \
+         behind: 6.00 s, at most 5 s: would fail\n"
+    );
+    let short = bounds(4.0, None, Some(&memory), 0.0);
+    assert!(!short.contains("ten minutes"), "{short}");
 }
 
 #[test]
@@ -1126,6 +1297,7 @@ fn the_server_carries_its_pilots() {
         launches: Mutex::new(Vec::new()),
         turns: Mutex::new(Vec::new()),
         slow: Mutex::new(Vec::new()),
+        cuts: Mutex::new(Vec::new()),
     });
     step("the pilots join and fly");
     let joined = Arc::new(AtomicU32::new(0));
@@ -1205,21 +1377,33 @@ fn the_server_carries_its_pilots() {
     println!("{}", pilots_line(&shared, 0, 0, &mut 0));
     let record = recorded();
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
+    let cuts = lock(&shared.cuts).clone();
+    let (run, living) = summary(
+        &record,
+        steady,
+        record.lines().count(),
+        &lock(&shared.slow),
+        &cuts,
+    );
     let mut text = format!(
         "{cores} cores, shared by the server and the pilots; the last pilot launched after \
-         {ramp:.0} s\n{}",
-        summary(&record, steady, record.lines().count(), &lock(&shared.slow))
+         {ramp:.0} s\n{run}"
     );
-    text += &memory(&server_memory);
+    let memory = memory(&server_memory);
+    text += &memory.as_ref().map(Memory::to_string).unwrap_or_default();
     text += &beats(&machine_beats);
     let steady_beats = machine_beats.partition_point(|b| b.0 < ramp);
-    text += &parts(
-        &record.lines().skip(steady).collect::<Vec<_>>(),
-        &machine_beats[steady_beats..],
-        &server_memory,
-    );
+    let flown: Vec<&str> = record.lines().skip(steady).collect();
+    text += &parts(&flown, &machine_beats[steady_beats..], &server_memory);
+    let late = late_part(&flown, &machine_beats[steady_beats..]);
     print!("{text}");
     std::fs::write(dir.join("summary.txt"), &text).expect("summary.txt");
+    // Which waits of the record are of lines the driver cut.
+    let cut_rows: String = cuts
+        .iter()
+        .map(|(slot, at)| format!("{{\"rec\":\"cut\",\"t\":{at:.1},\"slot\":{slot}}}\n"))
+        .collect();
+    std::fs::write(dir.join("cuts.jsonl"), cut_rows).expect("cuts.jsonl");
 
     step("the pilots leave and the server stops");
     shared.stop.store(true, Ordering::Relaxed);
@@ -1235,8 +1419,10 @@ fn the_server_carries_its_pilots() {
         // Once more at rest: a shared machine can change its speed in an
         // hour.
         let after = measure();
-        let mean = mean_work(&record.lines().skip(steady).collect::<Vec<_>>());
-        let lines = machine("before", before, mean) + &machine("after", after, mean);
+        let mean = mean_work(&flown);
+        let lines = machine("before", before, mean)
+            + &machine("after", after, mean)
+            + &bounds(mean / before[0], late, memory.as_ref(), living);
         print!("{lines}");
         text += &lines;
         std::fs::write(dir.join("summary.txt"), text).expect("summary.txt");
