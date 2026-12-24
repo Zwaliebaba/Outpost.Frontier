@@ -17,6 +17,22 @@
 //!   down.
 //!
 //! Triggers that only lead to `FAIL` are left alone.
+//!
+//! A mission is over when its success is there and the story has gone on to
+//! the next one. Then each save the server has written on the way is loaded
+//! once, and has to come up in the mission it was written in.
+//!
+//! The tests are long, so they are run by hand, a mission or all of them:
+//!
+//! ```text
+//! CARGO_PROFILE_TEST_OPT_LEVEL=2 CARGO_PROFILE_DEV_OPT_LEVEL=2 \
+//!   cargo test -p outpost-frontier --test hud_flight mission_07_is -- --ignored --nocapture
+//! ```
+//!
+//! For a look at one: `RT_FAST` leaves the loads of the saves out,
+//! `RT_FRAMES=<n>` is the budget, `RT_TRACE` and `RT_COMMS` print more,
+//! `RT_SAVES=<folder>` keeps the saves, `RT_LOAD=<save>` begins with one,
+//! and `RT_SKIP` cancels every scene that lets itself be.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -127,8 +143,15 @@ struct Hand {
     cruise: Option<Cruise>,
     /// A friend the way leads to, which stays where it is.
     stays: u32,
-    /// The nags followed.
-    nags: BTreeSet<u32>,
+    /// The nags followed, and when.
+    nags: BTreeMap<u32, u32>,
+    /// When the player last had a line on the comm, or one to come.
+    talked_at: u32,
+    /// The system each nag was first seen in: one that outlives a jump
+    /// means a place there.
+    nag_homes: BTreeMap<u32, u32>,
+    /// When an enemy was last destroyed.
+    killed: u32,
     /// The mission's ships, and the player's, at the last look.
     ships: BTreeMap<u32, String>,
     own: Option<u32>,
@@ -435,7 +458,7 @@ fn cruise(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript) {
     } else {
         along(Vector::ZERO, left, LEG / far)
     };
-    let pause = if far > 20_000.0 { 150 } else { 300 };
+    let pause = if far > 20_000.0 { 90 } else { 300 };
     hand.cruise = (!last).then_some(Cruise {
         next: hand.frame + pause,
         ..way
@@ -638,7 +661,7 @@ struct Nagged {
     stay: Vec<(Vector, f32)>,
 }
 
-fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
+fn nags_of(homes: &mut BTreeMap<u32, u32>, cx: &Cx<'_>, s: &MissionScript) -> Nagged {
     let mut out = Nagged {
         go: None,
         stay: Vec::new(),
@@ -648,7 +671,11 @@ fn nags_of(cx: &Cx<'_>, s: &MissionScript) -> Nagged {
     let Some((_, here, me)) = own_ship(cx) else {
         return out;
     };
+    homes.retain(|id, _| s.nags.contains_key(id));
     for (&id, nag) in s.nags.iter().filter(|(_, n)| !n.done && n.system == here) {
+        if *homes.entry(id).or_insert(here) != here {
+            continue;
+        }
         let nags::NagKind::Dist(d) = &nag.kind else {
             continue;
         };
@@ -738,6 +765,10 @@ enum Step {
     Dock(u32),
 }
 
+/// A step's rank among the others, the lowest first: its class, how often
+/// it was tried, how far it is, and its trigger's place in the list.
+type Rank = (u32, u32, u32, usize);
+
 /// The class of a step: what is done here first, then a launch, then a way
 /// out of the system.
 fn class(step: &Step, here: bool, far: u32, first: bool) -> u32 {
@@ -747,7 +778,8 @@ fn class(step: &Step, here: bool, far: u32, first: bool) -> u32 {
         Step::Kill(_) | Step::Fight(..) if here => 2,
         Step::Kill(_) | Step::Fight(..) => 5,
         // What the mission doesn't go on by can wait.
-        Step::Dock(_) | Step::Bring(..) | Step::Near(..) if !first => 5,
+        Step::Near(..) if !first => 3,
+        Step::Dock(_) | Step::Bring(..) if !first => 5,
         // A long way is no step on the way.
         Step::Near(..) | Step::Bring(..) if far > 100 => 3,
         Step::Client(Goal::Launch) => 3,
@@ -1034,7 +1066,7 @@ fn story_next(hand: &mut Hand, cx: &mut Cx<'_>) {
         hand.say(format!("STORY {now}"));
         hand.story = now;
     }
-    if hand.plays && hand.mission.is_empty() && wanted > 0.0 && hand.frame % 300 == 0 {
+    if hand.plays && hand.mission.is_empty() && wanted > 0.0 && hand.frame.is_multiple_of(300) {
         let cash = game_logic::api::player::inspect_cash(cx, player).unwrap_or(0);
         let asset = game_logic::api::player::asset_value(cx, player).unwrap_or(0.0);
         #[allow(clippy::cast_possible_truncation)]
@@ -1202,7 +1234,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         hand.stuck = Some(out);
     }
     if std::env::var_os("RT_TRACE").is_some()
-        && hand.frame % 60 == 0
+        && hand.frame.is_multiple_of(60)
         && let Some((own, system, at)) = own_ship(cx)
     {
         let h = cx.world.find(own).expect("the ship");
@@ -1216,7 +1248,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             hand.frame, at.x, at.y, at.z
         );
     }
-    if !hand.plays || hand.frame % 15 != 0 || hand.frame < hand.busy {
+    if !hand.plays || !hand.frame.is_multiple_of(15) || hand.frame < hand.busy {
         return;
     }
     if hand.cruise.is_some() {
@@ -1235,9 +1267,9 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     let quiet = hand.frame - hand.changed;
     let ways = ways(&s);
     // The next thing: by class, then the least tried, then the nearest.
-    let mut best: Option<((u32, u32, u32, usize), u32, Step)> = None;
+    let mut best: Option<(Rank, u32, Step)> = None;
     let mut waits = false;
-    let nagged = nags_of(cx, &s);
+    let nagged = nags_of(&mut hand.nag_homes, cx, &s);
     let mut going = None;
     let begun = |name: &str| {
         s.triggers
@@ -1259,10 +1291,10 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         let Some(c) = s.triggers.get(&id).and_then(|t| t.condition.clone()) else {
             continue;
         };
-        waits |= matches!(
-            c,
-            Condition::CommComplete(_) | Condition::Timer(_) | Condition::RtcDone(_)
-        );
+        // A clock that only warns or fails is none to wait for.
+        waits |= matches!(c, Condition::RtcDone(_))
+            || matches!(c, Condition::CommComplete(_)) && hand.frame - hand.talked_at < 120
+            || matches!(c, Condition::Timer(_)) && ways.succeed.contains(&id);
         let Some((step, here)) = step_for(cx, hand.room, &s, &c) else {
             continue;
         };
@@ -1282,17 +1314,16 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         };
         // From where it is, when the fight has gone too far from a friend.
         let away = |at: Vector| {
-            nagged
-                .tied
-                .iter()
-                .any(|(f, r)| length(minus(at, *f)) > r * 0.8)
+            let (ships, places) = (nagged.tied.iter(), nagged.stay.iter());
+            let mut near = ships.chain(places.filter(|(_, r)| *r > 100.0));
+            near.any(|(f, r)| length(minus(at, *f)) > r * 0.8)
         };
         let step = match step {
             Step::Fight(id, _) if to.is_some_and(away) => Step::Kill(id),
             step => step,
         };
         // Not out of the place a friend holds the player in.
-        let flies = !matches!(step, Step::Dock(_) | Step::Lane(..));
+        let flies = !matches!(step, Step::Dock(_) | Step::Kill(_));
         if flies
             && to.is_some_and(|to| {
                 nagged
@@ -1330,7 +1361,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             best = Some((rank, id, step));
         }
     }
-    if std::env::var_os("RT_TRACE").is_some() && hand.frame % 300 == 0 {
+    if std::env::var_os("RT_TRACE").is_some() && hand.frame.is_multiple_of(300) {
         println!(
             "{:>6} ? quiet {quiet} acted {} docking {} waits {waits} best {:?}",
             hand.frame,
@@ -1352,7 +1383,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         .iter()
         .any(|(t, until)| *t == "a nag" && begun(until));
     if let Some((nag, at, range, soon)) = nagged.go.filter(|_| !held)
-        && !hand.nags.contains(&nag)
+        && hand.nags.get(&nag).is_none_or(|at| hand.frame - at > 1500)
         && best
             .as_ref()
             .is_none_or(|b| b.0.0 >= if soon { 2 } else { 3 })
@@ -1389,8 +1420,8 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     let last = match step {
         _ if hand.docking => 1800,
         Step::Through(..) => 1,
-        Step::Kill(_) => 300,
-        Step::Fight(..) => 60,
+        Step::Kill(_) if hand.frame - hand.killed < 300 => return,
+        Step::Kill(_) | Step::Fight(..) => 60,
         _ => 60 + tries.min(5) * 120,
     };
     if quiet < patience || hand.frame - hand.acted < last {
@@ -1405,7 +1436,9 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         || if id == NAG { "a nag" } else { "the marker" }.into(),
         |t| text(&t.nickname),
     );
-    hand.nags.extend(going.filter(|_| id == NAG));
+    let frame = hand.frame;
+    hand.nags
+        .extend(going.filter(|_| id == NAG).map(|nag| (nag, frame)));
     *hand.tries.entry(id).or_default() += 1;
     hand.acted = hand.frame;
     hand.doing = id;
@@ -1418,6 +1451,11 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         Step::Bring(at, range, friend, stays) => {
             let Some((.., me)) = own_ship(cx) else { return };
             hand.say(format!("for `{trigger}`, a friend:"));
+            // To the friend first.
+            if length(minus(friend, me)) > 2500.0 {
+                go(hand, cx, &s, friend, 500.0, None);
+                return;
+            }
             // The friend goes there; the player keeps its place beside it.
             let d = minus(friend, at);
             let l = length(d).max(1.0);
@@ -1451,6 +1489,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         Step::Kill(foe) => {
             let own = own_ship(cx).map_or(0, |o| o.0);
             hand.say(format!("FORCE for `{trigger}`: {foe:#x} destroyed"));
+            hand.killed = hand.frame;
             if let Some(h) = cx.world.find(foe) {
                 game_logic::world::destroy_object(cx, h, 1, own);
             }
@@ -1486,7 +1525,7 @@ type Client<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
 
 /// The client's side, after a frame: the goal done by script lines.
 fn client(hand: &mut Hand, cx: &mut Client<'_>) {
-    if hand.frame < hand.busy || hand.frame % 15 != 0 || hand.cruise.is_some() {
+    if hand.frame < hand.busy || !hand.frame.is_multiple_of(15) {
         return;
     }
     let room = cx.core.location.current_room;
@@ -1503,9 +1542,13 @@ fn client(hand: &mut Hand, cx: &mut Client<'_>) {
         run_lines(hand, cx, format!("clickat {name}\n"));
         return;
     }
+    // On the way to a place nothing else is done.
+    if hand.cruise.is_some() {
+        return;
+    }
     // `RT_SKIP`: a player who has no patience with scenes.
     if std::env::var_os("RT_SKIP").is_some()
-        && hand.frame % 60 == 0
+        && hand.frame.is_multiple_of(60)
         && cx.core.events.borrow().gf_script.letterboxed
     {
         run_lines(hand, cx, "command USER_CANCEL\n".into());
@@ -1804,6 +1847,10 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 }
                 recorded = oracle.mission.len();
             }
+            let link = cx.core.link.as_ref();
+            if link.is_some_and(|l| !l.receiver.player.comm.player.records.is_empty()) {
+                hand.talked_at = hand.frame;
+            }
             if std::env::var_os("RT_COMMS").is_some() {
                 let comm = comm_summary(&mut cx);
                 let comm = comm.split("; other").next().unwrap_or_default().to_owned();
@@ -1812,7 +1859,7 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                     last_comm = comm;
                 }
             }
-            if hand.frame % 30 == 0 {
+            if hand.frame.is_multiple_of(30) {
                 for entry in fs::read_dir(&accounts).expect("the saves").flatten() {
                     let name = entry.file_name().to_string_lossy().into_owned();
                     let bytes = fs::read(entry.path()).unwrap_or_default();
@@ -1917,6 +1964,7 @@ fn play(p: &Play) -> Option<Hand> {
     );
     // Each save of the run, loaded once (`RT_FAST` leaves it out).
     let fast = std::env::var_os("RT_FAST").is_some();
+    let mut wrong = Vec::new();
     for save in hand.saves.iter().filter(|_| !fast) {
         let user = dir.join("again");
         let _ = fs::remove_dir_all(&user);
@@ -1944,7 +1992,12 @@ fn play(p: &Play) -> Option<Hand> {
             again.names()
         );
         println!("   saved with {:?}", save.active);
+        // The same mission, and it waits for something.
+        if mission != save.mission || !mission.is_empty() && again.active.is_empty() {
+            wrong.push(format!("{} of frame {}", save.name, save.frame));
+        }
     }
+    assert!(wrong.is_empty(), "loaded otherwise than saved: {wrong:?}");
     let _ = fs::remove_dir_all(&dir);
     Some(hand)
 }
@@ -1973,6 +2026,7 @@ fn ends_well_after(
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_01a_is_played_to_its_end() {
     ends_well(
         "Mission_01a",
@@ -1986,6 +2040,7 @@ fn mission_01a_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_01b_is_played_to_its_end() {
     ends_well(
         "Mission_01b",
@@ -1999,6 +2054,7 @@ fn mission_01b_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_02_is_played_to_its_end() {
     ends_well(
         "Mission_02",
@@ -2012,6 +2068,7 @@ fn mission_02_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_03_is_played_to_its_end() {
     ends_well_after(
         "Mission_03",
@@ -2022,11 +2079,17 @@ fn mission_03_is_played_to_its_end() {
             base: "he01_01_Base",
         },
         // The patrol's scene to its end: the patrol jumps out (PT257).
-        &[("bse_ca_offer", "patrol_gone")],
+        &[
+            ("bse_ca_offer", "patrol_gone"),
+            ("give_obj_to_dock_on_ca_minor", "patrol_gone"),
+            ("dialog_at_ca_minor", "patrol_gone"),
+            ("dialog_toward_ca_minor", "patrol_gone"),
+        ],
     );
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_04_is_played_to_its_end() {
     ends_well(
         "Mission_04",
@@ -2040,6 +2103,7 @@ fn mission_04_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_05_is_played_to_its_end() {
     ends_well(
         "Mission_05",
@@ -2053,6 +2117,7 @@ fn mission_05_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_06_is_played_to_its_end() {
     ends_well(
         "Mission_06",
@@ -2066,6 +2131,7 @@ fn mission_06_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_07_is_played_to_its_end() {
     ends_well(
         "Mission_07",
@@ -2079,6 +2145,7 @@ fn mission_07_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_08_is_played_to_its_end() {
     ends_well(
         "Mission_08",
@@ -2093,6 +2160,7 @@ fn mission_08_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_09_is_played_to_its_end() {
     ends_well_after(
         "Mission_09",
@@ -2112,22 +2180,10 @@ fn mission_09_is_played_to_its_end() {
     );
 }
 
+/// Missions 10 and 11: the second starts in the room that the first one's
+/// last scene brings the player to.
 #[test]
-fn mission_10_is_played_to_its_end() {
-    ends_well(
-        "Mission_10",
-        31,
-        1,
-        MissionStart::Base {
-            system: "or06",
-            base: "or06_01_Base",
-        },
-    );
-}
-
-/// Mission 11 starts in the room that Mission 10's last scene brings the
-/// player to.
-#[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_11_is_played_to_its_end() {
     ends_well(
         "Mission_10",
@@ -2141,6 +2197,7 @@ fn mission_11_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_12_is_played_to_its_end() {
     ends_well_after(
         "Mission_12",
@@ -2170,6 +2227,7 @@ fn mission_12_is_played_to_its_end() {
 }
 
 #[test]
+#[ignore = "plays a whole mission of the story, minutes long; run by hand"]
 fn mission_13_is_played_to_its_end() {
     ends_well(
         "Mission_13",

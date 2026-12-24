@@ -247,9 +247,19 @@ What the statement cannot claim, so that nobody reads it into the tables:
   and 13 they play one point each, with damage to the player switched off.
   The mission scripts are read alike in both (`mission_scripts`), but the
   whole story has not been played in both clients.
+  In the port alone it has: `hud_flight/mission_play.rs` plays every mission
+  from its start to its success through the whole client and loads every
+  save written on the way. Its hand answers by clicks and commands, puts
+  the ship near the next place and removes enemies. So it shows that no
+  mission waits for what cannot come, not that a fight or a flight feels
+  as in the original.
 - **Other surfaces.** The runs draw 1024x768 in a window; one run of
   1600x900 is prepared (ws1). Full screen and other sizes are read, or
   tested against the port's own rules.
+- **What the port stops at and the original does not.** The asserts and
+  expectations of the client were read for what an object the server has
+  taken away can reach within a frame: one is left, an effect's freeze
+  without its object (D1404), and there the original ends too.
 - **Real devices.** The scripts post commands and set the cursor; they do not
   move a mouse or press a key on hardware. The pictures come from the
   runner's video adapter, not from a player's graphics card.
