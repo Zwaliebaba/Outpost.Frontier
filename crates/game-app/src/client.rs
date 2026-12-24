@@ -791,6 +791,10 @@ pub struct ClientCore<'a, C: Clock> {
     rand_state: neuron_core::rng::SharedCrtState,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// `G_WeaponGroups`' current group between two connections: the
+    /// reference has one object for the program's run, whose groups the
+    /// server fills anew but whose current group nothing resets.
+    weapon_group: i32,
     /// The interface's string tables, for each new receiver
     /// ([`ClientReceiver::catalogs`]).
     text_catalogs: Option<Rc<neuron_core::catalog::TextCatalogs>>,
@@ -984,6 +988,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_state,
                 iclient_log: None,
+                weapon_group: 0,
                 text_catalogs,
                 chat,
                 chat_character: None,
@@ -1011,6 +1016,7 @@ impl<C: Clock> ClientCore<'_, C> {
     fn new_receiver(&self) -> ClientReceiver {
         let mut receiver = ClientReceiver::new(false);
         receiver.objects.rand.link(&self.rand_state);
+        receiver.player.weapon_groups.current = self.weapon_group;
         receiver
     }
 
@@ -1657,6 +1663,7 @@ impl<C: Clock> ClientCore<'_, C> {
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
+            self.weapon_group = link.receiver.player.weapon_groups.current;
             for (name, n) in &link.receiver.unported {
                 *self.unported_kept.0.entry(name).or_default() += n;
             }
