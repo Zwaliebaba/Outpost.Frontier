@@ -11,12 +11,9 @@
 //! (`room_runtime`), with their props' engine instances when the host has
 //! an engine ([`ClientLocationHost::engine`]: the client's engine lends
 //! its instance calls beside the UI and the sound). The base's solar and
-//! the visit flags are the controller's, through its server. Not yet the
-//! host's: the rest of the room's runtime, what the room's
-//! scene sequences do to the rest of the client (`room_scenes`,
-//! `script_sequence`, divergences D1705 and D1706), and the navigation
-//! bar's rooms (`OnLocationEntered`). They are P5.9's next increments;
-//! until then those calls do nothing.
+//! the visit flags are the controller's, through its server. The rooms'
+//! scene sequences are `room_scenes`'s and `script_sequence`'s
+//! (divergences D1705 and D1706).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -15,8 +15,8 @@
 //! - [`ObjectView`]: where an object's pose, radius, type and vibe are
 //!   read. In single player the shared [`World`] is the view (record 0002:
 //!   the client adds its own state beside the server's object rather than a
-//!   second object), through the handle the create message found. The
-//!   multiplayer view (the client's own simulation) is P5.10's.
+//!   second object), through the handle the create message found. On a
+//!   remote server it is the client's own world (P6.1).
 //!
 //! The game objects' own state (engine instances, effects, the remote
 //! physics simulation) is P5.4b's; [`ClientObject::remote_physics`] only

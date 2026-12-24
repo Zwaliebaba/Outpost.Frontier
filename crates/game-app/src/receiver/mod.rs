@@ -307,10 +307,10 @@ pub struct PlayerState {
     /// frame.
     pub ship_note: Option<PlayerShipNote>,
     /// The pose `SendServerLaunch` beams the ship to (a launch into open
-    /// space; the dock's launch sequence is not ported): the ship's id, the
-    /// position and the orientation. The receiver has no mutable world, so
-    /// the owner applies it ([`crate::space_state::apply_launch_placement`])
-    /// when the delivery returns.
+    /// space; from a dock the launch sequence flies it out): the ship's id,
+    /// the position and the orientation. The owner applies it
+    /// ([`crate::space_state::apply_launch_placement`]) when the delivery
+    /// returns.
     pub launch_placement: Option<(u32, neuron_core::math::Vector, neuron_core::math::Matrix)>,
     /// The game session flags (`AssignGameSessionFlags`, the interface
     /// state's first dword).
@@ -4006,8 +4006,8 @@ fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
 /// as the player's star system. The client steps the physics of that
 /// system once in space, so a base the player lands at in another system
 /// than the one it started in (NEW GAME's opening, then Manhattan) moves
-/// it there (PT9). Without the world's universe (multiplayer, P5.10) the
-/// system stays.
+/// it there (PT9). For a base the client's universe lacks the system
+/// stays (D2042).
 pub fn set_player_base(
     record: &mut game_sim::protocol::to_client::CharacterRecord,
     base: u32,
