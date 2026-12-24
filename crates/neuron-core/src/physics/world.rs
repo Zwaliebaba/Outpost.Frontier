@@ -393,6 +393,21 @@ pub struct PhysicsWorld {
     /// The oracle's `psiunit` notes (PT10), while
     /// [`PhysicsWorld::set_psi_notes`] has them on.
     psi_notes: Option<Vec<PsiUnitNote>>,
+    /// The oracle's `solid` and `contact` notes (D87), while
+    /// [`PhysicsWorld::set_body_notes`] has them on.
+    body_notes: Option<Vec<BodyNote>>,
+}
+
+/// What the oracle's `solid` and `contact` records read (D87), in the order
+/// it happened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BodyNote {
+    /// A body's collisions went on or off
+    /// ([`PhysicsWorld::set_collision_state`]): its object's key and its
+    /// position.
+    Collisions { key: u64, on: bool, pos: Vector },
+    /// A contact between two bodies that the step reports.
+    Contact(super::CollisionEvent),
 }
 
 /// One simulation unit's PSI as the oracle's `psiunit` record reads it
@@ -479,6 +494,7 @@ impl PhysicsWorld {
             unit_core_trace: Vec::new(),
             psi: None,
             psi_notes: None,
+            body_notes: None,
         }
     }
 
@@ -495,6 +511,24 @@ impl PhysicsWorld {
     /// The `psiunit` notes since the last call, in the order the units ran.
     pub fn take_psi_notes(&mut self) -> Vec<PsiUnitNote> {
         self.psi_notes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Turns the oracle's `solid` and `contact` notes on (keeping those not
+    /// yet taken) or off.
+    pub fn set_body_notes(&mut self, on: bool) {
+        match (on, self.body_notes.is_some()) {
+            (true, false) => self.body_notes = Some(Vec::new()),
+            (false, _) => self.body_notes = None,
+            _ => {}
+        }
+    }
+
+    /// The `solid` and `contact` notes since the last call, in order.
+    pub fn take_body_notes(&mut self) -> Vec<BodyNote> {
+        self.body_notes
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -1037,6 +1071,17 @@ impl PhysicsWorld {
     /// the OV tree, do not find it ([`PhysicsWorld::in_queries`]). On also
     /// ends [`PhysicsWorld::stop_contacts`].
     pub fn set_collision_state(&mut self, h: BodyHandle, enable: bool) {
+        if self.body_notes.is_some()
+            && let Some(body) = self.body(h)
+            && body.collisions_enabled != enable
+        {
+            let note = BodyNote::Collisions {
+                key: body.user_key,
+                on: enable,
+                pos: self.transform(h).map_or(Vector::ZERO, |(p, _)| p),
+            };
+            self.body_notes.iter_mut().for_each(|n| n.push(note));
+        }
         if let Some(body) = self.bodies.get_mut(h.0) {
             body.collisions_enabled = enable;
             if enable {

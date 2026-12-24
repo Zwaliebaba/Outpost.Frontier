@@ -26,6 +26,9 @@
 //                               (OnSimUnitPsi)
 //   IVP/ivp_physics/ivp_core.cpp IVP_Core::push_core_linear / _angular_ws / _angular_cs
 //                               (OnCorePush)
+//   Common/common_phycollisionstate.cpp  PhyCollisionStateManager::enable_collisions, update,
+//                               mindist_entered_volume and mindist_left_volume (OnSolid)
+//   Common/common_physicalsystem.cpp  PhysicalSystem::event_pre_collision (OnContact)
 //
 // The definitions and the readers below are in Common/oracle_sim_hooks.cpp.
 
@@ -141,6 +144,31 @@ enum EOracleSimAffect
     OracleSimAffectStopTradeLane = 26 // stop_tradelane
 };
 
+// What PhyCollisionStateManager did when it calls OnSolid.
+enum EOracleSimSolid
+{
+    OracleSimSolidEnable = 0,  // enable_collisions(true, ..) on a body whose collisions were off
+    OracleSimSolidDisable = 1, // enable_collisions(false, ..) on a body whose collisions were on
+    OracleSimSolidWait = 2,    // the first update that left the body a phantom: something is still inside
+    OracleSimSolidConvert = 3, // update made the phantom an object again
+    OracleSimSolidEnter = 4,   // a mindist entered the phantom
+    OracleSimSolidLeave = 5    // a mindist left it
+};
+
+// One OnSolid call: the state after it.
+struct FOracleSimSolid
+{
+    CObject const* Object;  // the manager's object
+    CObject const* Other;   // Enter and Leave: the mindist's other object, null without a client
+    int What;               // an EOracleSimSolid
+    int Count;              // IntruderCount
+    bool bPhantom;          // the body has a phantom controller
+    bool bPhantomPhysics;   // the archetype's phantom_physics (CollisionType)
+    int Convex;             // the body's surface is one convex ledge (get_single_convex), -1 without one
+    int OtherConvex;        // Enter and Leave: the same of the other body, else -1
+    int Recursive;          // Enter and Leave: IVP_Ledge_Mindist::is_recursive, else -1
+};
+
 struct FOracleSimHooks
 {
     // Non-zero: Server_StepSystems steps this one system and no other, and StarSystem_Update
@@ -210,6 +238,13 @@ struct FOracleSimHooks
                                        int Depth);
     // The deliveries in progress (FOracleSimDeliverScope).
     int DeliverDepth;
+    // D87 (the solidtrace command, design/reference-build.md section 8): every change of a
+    // body's phantom state, and every contact PhysicalSystem::event_pre_collision reports to
+    // the game (both objects have a client), before a projectile's collisions go off.
+    void(__cdecl* OnSolid)(FOracleSimSolid const& Solid);
+    void(__cdecl* OnContact)(CObject const* ObjectA, CObject const* ObjectB, unsigned int PartIdA,
+                             unsigned int PartIdB, Vector const& Point, Vector const& Normal,
+                             Vector const& RelativeVelocity);
 };
 
 COMMON_API extern FOracleSimHooks GOracleSimHooks;

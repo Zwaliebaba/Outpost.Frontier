@@ -491,6 +491,48 @@ pub struct OracleScript {
     /// The simulation units' PSIs the previous frame's physics ran
     /// ([`Self::set_psi_units`]).
     psi_units: Vec<PsiUnit>,
+    /// The first and last frame whose physics the `solid` and `contact`
+    /// records cover (D87), `(0, 0)` for none.
+    body_frames: (u32, u32),
+    /// What the previous frame's physics noted ([`Self::set_body_rows`]).
+    body_rows: Vec<BodyRow>,
+}
+
+/// One object of a [`BodyRow`]: its class, id and archetype; -1, 0 and 0
+/// for one that is gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyObject {
+    pub class: i32,
+    pub id: u32,
+    pub arch: u32,
+}
+
+/// A `solid` or a `contact` record (D87).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyRow {
+    pub system: u32,
+    pub kind: BodyRowKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BodyRowKind {
+    /// The object's collisions went on or off, and where it was.
+    Solid {
+        object: BodyObject,
+        on: bool,
+        pos: [f32; 3],
+    },
+    /// Two objects met: with which part each, where, the normal and A's
+    /// velocity relative to B's.
+    Contact {
+        a: BodyObject,
+        a_part: u32,
+        b: BodyObject,
+        b_part: u32,
+        point: [f32; 3],
+        normal: [f32; 3],
+        vel: [f32; 3],
+    },
 }
 
 /// One simulation unit's PSI as a `psiunit` record reads it (PT10): its
@@ -757,6 +799,8 @@ impl OracleScript {
             debris_until: 0,
             psi_frames: (0, 0),
             psi_units: Vec::new(),
+            body_frames: (0, 0),
+            body_rows: Vec::new(),
             debris_views: Vec::new(),
             players_watch: None,
             players_view: None,
@@ -1051,6 +1095,67 @@ impl OracleScript {
                 .float_array("tllm", &u.last_long_motion)
                 .float_array("now", &u.now)
                 .float_array("pos", &u.pos);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// Whether the physics of the frames about to run is noted for `solid`
+    /// and `contact` records.
+    #[must_use]
+    pub fn watching_bodies(&self) -> bool {
+        self.body_frames.1 != 0 && self.frame <= self.body_frames.1
+    }
+
+    /// The previous frame's collision states and contacts, in order.
+    pub fn set_body_rows(&mut self, rows: Vec<BodyRow>) {
+        self.body_rows = rows;
+    }
+
+    /// `OracleSolid` and `OracleContact` (D87): one `solid` or `contact`
+    /// record per note of the previous frame's physics, labelled with that
+    /// frame, in `ai.jsonl`.
+    fn note_bodies(&mut self) {
+        fn object(j: &mut OracleJson, prefix: &str, o: BodyObject) {
+            j.int(&format!("{prefix}class"), o.class)
+                .uint(&format!("{prefix}id"), o.id)
+                .uint(&format!("{prefix}arch"), o.arch);
+        }
+        let rows = std::mem::take(&mut self.body_rows);
+        let frame = self.frame.wrapping_sub(1);
+        let (from, until) = self.body_frames;
+        if until == 0 || frame < from || frame > until {
+            return;
+        }
+        for row in rows {
+            let mut j = OracleJson::new();
+            j.uint("frame", frame);
+            match row.kind {
+                BodyRowKind::Solid { object: o, on, pos } => {
+                    j.str("rec", "solid")
+                        .str("what", if on { "enable" } else { "disable" });
+                    object(&mut j, "", o);
+                    j.float_array("pos", &pos);
+                }
+                BodyRowKind::Contact {
+                    a,
+                    a_part,
+                    b,
+                    b_part,
+                    point,
+                    normal,
+                    vel,
+                } => {
+                    j.str("rec", "contact");
+                    object(&mut j, "a", a);
+                    j.uint("apart", a_part);
+                    object(&mut j, "b", b);
+                    j.uint("bpart", b_part)
+                        .float_array("point", &point)
+                        .float_array("normal", &normal)
+                        .float_array("vel", &vel);
+                }
+            }
+            j.uint("system", row.system);
             self.ai.push(j.finish());
         }
     }
@@ -1592,6 +1697,12 @@ impl OracleScript {
                 let frames = parse_unsigned(rest).ok_or("usage: psitrace <frames>")?;
                 self.psi_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
             }
+            // D87: the bodies' collision states and contacts of the next
+            // `frames` frames.
+            "solidtrace" => {
+                let frames = parse_unsigned(rest).ok_or("usage: solidtrace <frames>")?;
+                self.body_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             // D1425: the client seeds its `rand` after the frame's lines.
             "srand" => {
@@ -1839,6 +1950,7 @@ impl OracleScript {
         self.note_debris_views();
         self.note_players();
         self.note_psi_units();
+        self.note_bodies();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -2282,6 +2394,60 @@ mod tests {
         );
         assert!(s.ai()[3].starts_with(r#"{"frame":3,"#));
         assert!(!s.watching_psi());
+    }
+
+    /// D87: `solidtrace <frames>` records the bodies whose collisions go on
+    /// or off and the contacts of the next frames' physics.
+    #[test]
+    fn solidtrace_records_the_states_and_contacts_of_its_frames() {
+        let mut s = OracleScript::start("solidtrace 1\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        let piece = BodyObject {
+            class: 1,
+            id: 0,
+            arch: 9,
+        };
+        let ship = BodyObject {
+            class: 0x503,
+            id: 17,
+            arch: 8,
+        };
+        assert!(!s.watching_bodies());
+        s.frame_tick(&mut host);
+        assert!(s.watching_bodies());
+        for _ in 0..3 {
+            s.set_body_rows(vec![
+                BodyRow {
+                    system: 5,
+                    kind: BodyRowKind::Solid {
+                        object: piece,
+                        on: true,
+                        pos: [1.0, 0.0, 0.0],
+                    },
+                },
+                BodyRow {
+                    system: 5,
+                    kind: BodyRowKind::Contact {
+                        a: piece,
+                        a_part: 3,
+                        b: ship,
+                        b_part: 4,
+                        point: [0.0; 3],
+                        normal: [0.0, 1.0, 0.0],
+                        vel: [0.0, 0.0, -2.0],
+                    },
+                },
+            ]);
+            s.frame_tick(&mut host);
+        }
+        assert_eq!(
+            s.ai(),
+            [
+                r#"{"frame":2,"rec":"solid","what":"enable","class":1,"id":0,"arch":9,"pos":["3f800000","00000000","00000000"],"system":5}"#,
+                r#"{"frame":2,"rec":"contact","aclass":1,"aid":0,"aarch":9,"apart":3,"bclass":1283,"bid":17,"barch":8,"bpart":4,"point":["00000000","00000000","00000000"],"normal":["00000000","3f800000","00000000"],"vel":["00000000","00000000","c0000000"],"system":5}"#,
+            ]
+        );
+        assert!(!s.watching_bodies());
     }
 
     /// PT81: `cursor <x> <y>` reaches the host; `shipview player` watches

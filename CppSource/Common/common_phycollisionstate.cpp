@@ -34,6 +34,7 @@
 #include "../IVP/ivp_physics/ivp_surman_polygon.h" // PhySys::PhySurfaceManager's base
 #include "../IVP/ivp_collision/ivp_ray_solver.h"   // PhySys::RaySolver_MaskedSurface's base
 #include "../IVP/ivp_collision/ivp_sphere_query.h" // PhysicalSystem::FindSphereCollisions (06350740)
+#include "oracle_sim_hooks.h" // Oracle instrumentation (D87, solidtrace)
 
 #include <assert.h>
 #include <float.h>   // FLT_MAX (PhySys::GetClosestPhantomIntruderPos, the field)
@@ -65,6 +66,32 @@ namespace
 {
     // (PhyCollisionStateManager::mindist_left_volume, module storage).
     const char kPhyCollisionStateManagerSource[] = "Common\\PhyCollisionStateManager.cpp";
+
+    // Oracle instrumentation (D87, solidtrace): whether a body's surface is one convex ledge.
+    int PhySys_OracleConvex(IVP_Real_Object const* Body)
+    {
+        if (Body == nullptr || Body->surface_manager == nullptr)
+            return -1;
+        return Body->surface_manager->get_single_convex() != nullptr ? 1 : 0;
+    }
+
+    // Oracle instrumentation (D87, solidtrace): the state of Object's body after What.
+    void PhySys_OracleSolid(CObject const* Object, int What, unsigned Count, unsigned char Type)
+    {
+        if (GOracleSimHooks.OnSolid == nullptr)
+            return;
+        IVP_Real_Object const* const Body = Object->BodyPtr;
+        FOracleSimSolid Solid = {};
+        Solid.Object = Object;
+        Solid.What = What;
+        Solid.Count = static_cast<int>(Count);
+        Solid.bPhantom = Body != nullptr && Body->first_child != nullptr;
+        Solid.bPhantomPhysics = Type != 0;
+        Solid.Convex = PhySys_OracleConvex(Body);
+        Solid.OtherConvex = -1;
+        Solid.Recursive = -1;
+        GOracleSimHooks.OnSolid(Solid);
+    }
 }
 
 // ============================================================================
@@ -142,6 +169,7 @@ void PhySys::PhyCollisionStateManager::enable_collisions(bool bEnable, bool bImm
             Body->enable_collision_detection(false);   // the routine(0)
             IntruderCount = 0;
             IntruderTime = 0.0f;                       // (dword 0)
+            PhySys_OracleSolid(OwnerObject, OracleSimSolidDisable, IntruderCount, CollisionType);
         }
         return;
     }
@@ -163,6 +191,7 @@ void PhySys::PhyCollisionStateManager::enable_collisions(bool bEnable, bool bImm
             return;
         // OwnerObject->BodyPtr re-read, the routine(1).
         OwnerObject->BodyPtr->enable_collision_detection(true);
+        PhySys_OracleSolid(OwnerObject, OracleSimSolidEnable, IntruderCount, CollisionType);
         return;
     }
 
@@ -187,6 +216,8 @@ void PhySys::PhyCollisionStateManager::enable_collisions(bool bEnable, bool bImm
     // OwnerObject->BodyPtr re-read, the routine(1).
     OwnerObject->BodyPtr->enable_collision_detection(true);
 
+    PhySys_OracleSolid(OwnerObject, OracleSimSolidEnable, IntruderCount, CollisionType);
+
     // re-read the body; with a phantom, a non-phantom archetype,
     // detection enabled and nobody inside, the phantom is turned back into an object again
     // (the routine) and IntruderTime = 0 (IntruderCount is already 0).
@@ -201,6 +232,7 @@ void PhySys::PhyCollisionStateManager::enable_collisions(bool bEnable, bool bImm
         return;
     BodyAfter->convert_phantom_to_object();
     IntruderTime = 0.0f;
+    PhySys_OracleSolid(OwnerObject, OracleSimSolidConvert, IntruderCount, CollisionType);
 }
 
 bool PhySys::PhyCollisionStateManager::get_desired_collision_state() const
@@ -241,9 +273,13 @@ void PhySys::PhyCollisionStateManager::update(float Dt)
     {
         Body->convert_phantom_to_object();    // the routine
         IntruderTime = 0.0f;                  // (dword 0)
+        PhySys_OracleSolid(OwnerObject, OracleSimSolidConvert, IntruderCount, CollisionType);
         return;
     }
+    bool const bFirstWait = IntruderTime == 0.0f; // Oracle instrumentation (D87, solidtrace)
     IntruderTime += Dt;                       // FLD / FADD / FSTP float
+    if (bFirstWait)
+        PhySys_OracleSolid(OwnerObject, OracleSimSolidWait, IntruderCount, CollisionType);
 }
 
 namespace
@@ -276,6 +312,28 @@ namespace
         int8_t const OtherLocation = (int8_t)Other->flags;
         return OtherLocation != 0x10 && OtherLocation != 9;
     }
+
+    // Oracle instrumentation (D87, solidtrace): a mindist that entered or left the phantom of
+    // Owner's body. The mindist manager hands the phantoms IVP_Ledge_Mindists only
+    // (IVP_AddMindistToPhantoms and IVP_RemoveMindistFromPhantoms).
+    void PhySys_OracleMindist(CObject const* Owner, int What, IVP_Real_Object const* Other,
+                              IVP_Mindist_Base* MindistBase, unsigned Count, unsigned char Type)
+    {
+        if (GOracleSimHooks.OnSolid == nullptr)
+            return;
+        IVP_Real_Object const* const Body = Owner->BodyPtr;
+        FOracleSimSolid Solid = {};
+        Solid.Object = Owner;
+        Solid.Other = (CObject const*)Other->client_data;
+        Solid.What = What;
+        Solid.Count = static_cast<int>(Count);
+        Solid.bPhantom = Body != nullptr && Body->first_child != nullptr;
+        Solid.bPhantomPhysics = Type != 0;
+        Solid.Convex = PhySys_OracleConvex(Body);
+        Solid.OtherConvex = PhySys_OracleConvex(Other);
+        Solid.Recursive = static_cast<IVP_Ledge_Mindist*>(MindistBase)->is_recursive();
+        GOracleSimHooks.OnSolid(Solid);
+    }
 }
 
 // (thiscall, RET 8).
@@ -285,7 +343,10 @@ void PhySys::PhyCollisionStateManager::mindist_entered_volume(IVP_Controller_Pha
     PhySys_GetMindistObjects(MindistBase, Pair);
     IVP_Real_Object* const Other = PhySys_SelectOther(Pair, OwnerObject);
     if (PhySys_CountsAsIntruder(OwnerObject, Other))
+    {
         ++IntruderCount;
+        PhySys_OracleMindist(OwnerObject, OracleSimSolidEnter, Other, MindistBase, IntruderCount, CollisionType);
+    }
 }
 
 // (thiscall, RET 8).
@@ -301,6 +362,7 @@ void PhySys::PhyCollisionStateManager::mindist_left_volume(IVP_Controller_Phanto
     if ((int)IntruderCount < 0)
         FDUMP(0x100001, "%s(%d) : *** ERROR: %s", kPhyCollisionStateManagerSource, 0x11d,
               "Negative intruder count!");
+    PhySys_OracleMindist(OwnerObject, OracleSimSolidLeave, Other, MindistBase, IntruderCount, CollisionType);
 }
 
 void PhySys::PhyCollisionStateManager::phantom_is_going_to_be_deleted_event(IVP_Controller_Phantom* PhantomCtrl)

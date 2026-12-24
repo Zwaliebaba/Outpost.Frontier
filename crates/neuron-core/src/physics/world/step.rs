@@ -816,7 +816,7 @@ impl PhysicsWorld {
             let (Some(ka), Some(kb)) = (self.user_key(impact.a), self.user_key(impact.b)) else {
                 return;
             };
-            self.collisions.push(CollisionEvent {
+            let event = CollisionEvent {
                 object_a: ka,
                 object_b: kb,
                 part_id_a: impact.part_a,
@@ -824,7 +824,11 @@ impl PhysicsWorld {
                 point: Vector::from_words(impact.point),
                 surface_normal: Vector::from_words(impact.normal.map(|c| -c)),
                 relative_velocity: Vector::from_words(relative_velocity),
-            });
+            };
+            self.collisions.push(event);
+            if let Some(notes) = self.body_notes.as_mut() {
+                notes.push(super::BodyNote::Contact(event));
+            }
         }
         for h in [impact.a, impact.b] {
             if single(self, h) {

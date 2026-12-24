@@ -96,6 +96,9 @@ objview explosion-1410
 wait 20
 dump explosion-1430
 objview explosion-1430
+# D87: which debris is solid at once, and every contact, of f1431 to f1630
+# (solid and contact records); a command takes no frame.
+solidtrace 200
 wait 10
 dump explosion-1440
 objview explosion-1440
