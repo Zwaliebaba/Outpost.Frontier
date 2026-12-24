@@ -643,9 +643,10 @@ fn marked(s: &MissionScript) -> Option<(u32, Vector)> {
     })
 }
 
-/// The place a nag is about, in the player's system.
+/// The place a nag is about, in the player's system: none once its object is
+/// gone, when the nag is silent and its own position the origin.
 fn nagged(cx: &Cx<'_>, d: &nags::NagDist) -> Option<Vector> {
-    if d.position_mode {
+    if d.target & ID_MASK == 0 {
         return Some(d.position);
     }
     let (_, here, _) = own_ship(cx)?;
