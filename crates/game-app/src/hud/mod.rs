@@ -1611,8 +1611,9 @@ pub fn status_latches(ui: &mut Ui) -> Option<status::StatusLatches> {
 /// every registration of the handler erased, its cancel entries removed),
 /// then `~WinControl`, which destroys and deletes every child and
 /// unregisters the window. `~HUD_Receiver` (a plain `Win3D`) first deletes
-/// its low-detail comm button's tree (`Win3DDeleteTree`), since `~Win3D`
-/// destroys its children without deleting them. The static texture is
+/// its low-detail comm button's tree (`Win3DDeleteTree`) and channel A's
+/// caption's (`~FCommChannel`), since `~Win3D` destroys its children
+/// without deleting them. The static texture is
 /// never loaded and the shape database never read in the port
 /// (`G_HudStaticTexture`, `G_HudShapeDB.Clear`): nothing to release.
 pub fn shutdown(
@@ -1630,11 +1631,11 @@ pub fn shutdown(
             events.unregister_all(window);
             events.remove_cancel(window, 0);
         }
-        if let Some(button) = ui
+        let own = ui
             .widget::<receiver::HudReceiver>(window)
-            .and_then(|r| r.low_end_comm_button)
-        {
-            ui.delete_tree(button);
+            .map(|r| [r.low_end_comm_button, r.caption]);
+        for child in own.into_iter().flatten().flatten() {
+            ui.delete_tree(child);
         }
         ui.delete(window);
     }
