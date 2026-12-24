@@ -4487,6 +4487,16 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     run.script.frame(),
                 ));
             }
+            // The sources the last frame started (`OracleOnSourceStart` writes
+            // each as it is asked).
+            self.interface.with_sound(&mut |s| {
+                let frame = run.script.frame();
+                run.sources.extend(
+                    s.take_source_starts()
+                        .iter()
+                        .map(|start| crate::oracle::audio::source_start(frame, start)),
+                );
+            });
             // The fade as the earlier frames left it (`OracleFade`).
             let fade = &core.cinema.fade;
             run.script.set_fade(fade.level, fade.target, fade.colour);

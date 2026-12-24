@@ -170,6 +170,20 @@ impl InstanceFrame {
     }
 }
 
+/// A source asked to start an archetype it didn't hold
+/// ([`ClientSound::take_source_starts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceStart {
+    /// The archetype's identity ([`ArchRef::identity`]).
+    pub arch: u32,
+    /// The source has a place.
+    pub spatial: bool,
+    /// The source loops.
+    pub looping: bool,
+    /// The start offset.
+    pub offset: i32,
+}
+
 /// The game's instance frames first, then another set of attachments.
 struct Framed<'a> {
     frames: &'a std::collections::BTreeMap<i32, InstanceFrame>,
@@ -268,6 +282,8 @@ pub struct ClientSound {
     /// sources follow, by instance; they come before the engine's
     /// attachments.
     instance_frames: std::collections::BTreeMap<i32, InstanceFrame>,
+    /// The starts kept for the oracle, once it asks for them.
+    source_starts: Option<Vec<SourceStart>>,
 }
 
 /// The `audio_*` masters in decibels.
@@ -396,6 +412,7 @@ impl ClientSound {
             background_music: None,
             background_ambient: None,
             instance_frames: std::collections::BTreeMap::new(),
+            source_starts: None,
         }
     }
 
@@ -819,6 +836,7 @@ impl ClientSound {
         arch: ArchRef,
         extra: i32,
     ) -> bool {
+        self.note_start(env, key, arch, extra);
         if !env.device.started() {
             return false;
         }
@@ -860,6 +878,42 @@ impl ClientSound {
         self.playing.push(key.0);
         self.refresh(env, key.0, env.attachments);
         true
+    }
+
+    /// The sources' starts since the last call, for the oracle's
+    /// `sources.jsonl`; the first call begins to keep them.
+    pub fn take_source_starts(&mut self) -> Vec<SourceStart> {
+        std::mem::take(self.source_starts.get_or_insert_default())
+    }
+
+    /// Keeps a start that [`Self::take_source_starts`] is to give, unless
+    /// the source was last asked for the same archetype: on a machine
+    /// without sound every start fails and is asked again.
+    fn note_start(&mut self, env: &mut SoundEnv<'_>, key: SourceKey, arch: ArchRef, extra: i32) {
+        if self.source_starts.is_none() {
+            return;
+        }
+        let linked = match arch {
+            ArchRef::Sound(id) => {
+                let Self { sounds, slots, .. } = self;
+                sounds.linked(id, &mut Wavs { env, slots })
+            }
+            ArchRef::Voice { .. } => Some(arch.identity()),
+        };
+        let source = self.slot(key.0);
+        if linked.is_none() || source.asked == linked {
+            return;
+        }
+        source.asked = linked;
+        let start = SourceStart {
+            arch: arch.identity(),
+            spatial: source.spatial.is_some(),
+            looping: source.flags & source_flags::LOOP != 0,
+            offset: extra,
+        };
+        if let Some(starts) = &mut self.source_starts {
+            starts.push(start);
+        }
     }
 
     /// `PlayClientSoundArch`: a source for `arch` (positioned when the key

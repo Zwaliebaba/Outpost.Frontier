@@ -119,6 +119,7 @@ fn oracle(script: &str) -> OracleRun {
         keymap: Vec::new(),
         layout: Vec::new(),
         audio: crate::oracle::audio::AudioLog::new(),
+        sources: Vec::new(),
         effects: Vec::new(),
         rand: Vec::new(),
         mission: Vec::new(),

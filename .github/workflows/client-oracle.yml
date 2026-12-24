@@ -81,6 +81,8 @@ env:
   # mode's held keys (P6.3). Main and a manual run take every
   # line of port_runs.txt. The shard step and the tests port_runs_data and mission_runs_data
   # skip a run not named.
+  # port-sun1 (the sun's effects, D1428) and port-nb2 (a trader's raised floor, PT226) run on
+  # main and on a manual run only.
   # port-o1c (PT10, about 25 minutes of one shard) shows Mission 1A's lane cut and the ambush on
   # a branch; port-o1b (about 45) and port-o1d (about 50) run on main and on a manual run only, so
   # a PT10 branch that needs them asks the conductor for a dispatch.
@@ -225,7 +227,7 @@ jobs:
         # Decision O54 (4): the C++ client's outputs change only with CppSource and the oracle
         # scripts (both under CppSource), so a run whose sources an earlier run already ran takes
         # its outputs. Raise the v-number when the step "Run the oracle scripts" changes; the
-        # owner's options file (bp1o's, la1's, rg1's, rg2's, ast1's and dr1's PerfOptions.ini, D1435) is an input of the runs too.
+        # owner's options file (bp1o's, la1's, rg1's, rg2's, sun1's, ast1's and dr1's PerfOptions.ini, D1435) is an input of the runs too.
         # One cache a group.
         id: cpp-runs
         uses: actions/cache/restore@v4
@@ -290,6 +292,9 @@ jobs:
         #   rg1    nebula_edge.txt after SpaceSave has put the player in or03 above the ring of the
         #          planet Aso, at the owner's options: a planet's ring (D1730)
         #   rg2    the same in that ring: its dust
+        #   sun1   nebula_edge.txt after SpaceSave has put the player in open space 31 km from dm04's
+        #          sun, facing it, at the owner's options: its corona, spines and lens flare (D1428),
+        #          a planet behind its glow and the ship before it (PT239)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
@@ -312,6 +317,8 @@ jobs:
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
+        #   nb2    navbar_rooms.txt after BaseFreeSave with the player docked at he01_08: the
+        #          trader's desk there is 1.1 m above the deck (PT226)
         #   k1     cargo_screens.txt, after CargoSave has given the base's save (as v1 left it)
         #          the new player's ship and five units of commodity_water: the inventory's
         #          commodities and a commodity's trade routes, then a save the account
@@ -413,7 +420,7 @@ jobs:
           # outside the group's set is skipped, and so is a recipe that only one skipped run uses.
           $group = $env:ORACLE_GROUP
           $owned = @{
-            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 k1 c1'
+            '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1'
             '4' = 'wr1 sn1 ast1 dr1 neb4 jg1 sp3 sp5 sp7 sp13 mv1 bk1 lb1'
@@ -626,6 +633,17 @@ jobs:
           # The ring's dust: the player in the ring, midway between its edges.
           SpaceSave '-38204,-2958,-37071' 'or03'
           $result += RunOracle 'rg2' 'nebula_edge.txt' 'none'
+          # D1428's sun effects: SpaceSave with the player in dm04, 31 km from its sun (at the
+          # origin) and above it, so that the sun stands low and left of the ship. The planet
+          # dm04_01 (radius 3000, at -9515,0,-33063) lies behind the sun and inside its glow, clear
+          # of the disc, and the ship's left wing before the glow: what of a sun covers what (PT239)
+          # shows in the same shots. No zone that makes traffic is within 4 km, so no ship comes
+          # near (in ve02, whose planet Wight lies as well, one shot at the player). The runner's
+          # own options leave SunEffect at 0, which draws no corona, no spines and no lens flare;
+          # the owner's have it at 1. In group 1, as group 4 already carries the later runs (wr1,
+          # jg1, sp3 to sp13 and others).
+          SpaceSave '4000,8000,30000' 'dm04'
+          $result += RunOracle 'sun1' 'nebula_edge.txt' 'none'
           $script:perfFile = $null
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new
           # player's ship and equipment from the run folder's newplayer.fl, as SpaceSave adds
@@ -872,8 +890,9 @@ jobs:
           # FreeSave writes it) and the new player's ship and equipment from newplayer.fl, docked
           # at the base, so the base's mission vendor makes its offers. No save is committed (O15).
           # With -Rep every [Player] house line takes that feeling, with -Money the money line
-          # that amount and with -Rumors each id a heard rumour in [mPlayer] (bk1).
-          function BaseFreeSave([string]$Rep = '', [string]$Money = '', [string[]]$Rumors = @()) {
+          # that amount and with -Rumors each id a heard rumour in [mPlayer] (bk1); -Base docks
+          # the player at another base of he01 (nb2).
+          function BaseFreeSave([string]$Rep = '', [string]$Money = '', [string[]]$Rumors = @(), [string]$Base = '') {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "BaseFreeSave: no account folder or base save"; return }
             $ship = @()
@@ -893,6 +912,7 @@ jobs:
               if ($section -eq 'mPlayer' -and $l -match '^\s*\[') { $l; foreach ($id in $Rumors) { "rumor = $id, 1" }; continue }
               if ($section -eq 'Player' -and $l -match '^\s*(ship_archetype|equip|cargo)\s*=') { continue }
               if ($section -eq 'Player' -and $Rep -and $l -match '^\s*house\s*=\s*[^,]+,\s*(\S+)') { "house = $Rep, $($Matches[1])"; continue }
+              if ($section -eq 'Player' -and $Base -and $l -match '^\s*(base|last_base)\s*=') { "$($Matches[1]) = $Base"; continue }
               if ($section -eq 'Player' -and $Money -and $l -match '^\s*money\s*=') { "money = $Money"; continue }
               $l
             }
@@ -939,6 +959,13 @@ jobs:
           # change; ten minutes, as the launch and 900 frames of space come after the base's.
           MissionSave 'Mission_01b' 4 -Ship
           $result += RunOracle 'lb1' 'launch_complete.txt' 'none' 600
+          # A trader's desk above the deck's floor (PT226): nb1's script at he01_08, whose trader's
+          # room stands the player 1.1 m up. Last, so no earlier run's saves change; in group 1,
+          # as group 4 has eight runs more than its measured time.
+          if (Want 'nb2') {
+            BaseFreeSave -Base 'he01_08_Base'
+            $result += RunOracle 'nb2' 'navbar_rooms.txt' 'none'
+          }
           Get-ChildItem "$env:LOCALAPPDATA\CrashDumps", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like '*OutpostFrontier*' } | ForEach-Object { Write-Host "WER: $($_.FullName)" }
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\oracle-out" | Out-Null
@@ -1535,8 +1562,8 @@ jobs:
             'port-m07' = 72; 'port-m08' = 72; 'port-m09' = 72; 'port-m10' = 72; 'port-m11' = 72
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-t1' = 35; 'port-f2' = 32
-            'port-h1' = 31; 'port-nb1' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-dr1' = 28; 'port-jg1' = 60; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

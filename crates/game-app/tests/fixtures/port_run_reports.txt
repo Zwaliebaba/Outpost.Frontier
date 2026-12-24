@@ -58,6 +58,10 @@ port-neb3  nebula_edge.txt        neb3  nebula-edge-later  nebula-edge,nebula-ed
 port-rg1   nebula_edge.txt        rg1   nebula-edge-later  nebula-edge,nebula-edge-later  fade
 # port-rg2 the same, in that ring.
 port-rg2   nebula_edge.txt        rg2   nebula-edge-later  nebula-edge,nebula-edge-later  fade
+# D1428 (stream C, 2026-12-24): port-sun1 the same, before dm04's sun.
+port-sun1  nebula_edge.txt        sun1  nebula-edge-later  nebula-edge,nebula-edge-later  fade
+# PT226 (stream C, 2026-12-24): port-nb2 to the end of navbar_rooms.txt, at he01_08's trader.
+port-nb2   navbar_rooms.txt       nb2   commodity-room-later  base,commodity-fading,commodity-room,commodity-room-later  fade
 # PT97 (stream C, 2026-12-22): port-ast1 to the end of asteroid_shot.txt: the shot, the rock's
 # splash (each dump's fxobj and pfxdraw), and what the client sends.
 port-ast1  asteroid_shot.txt      ast1  rock-hit-later  space,rock-hit,rock-hit-later  iclient,fade

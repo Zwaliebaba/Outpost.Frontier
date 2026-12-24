@@ -118,6 +118,15 @@ planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # since run 51055555925 (0.344 %), with the HUD steady (#974).
 ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
+# dm04's sun from 31 km in open space, at the owner's options: its corona, spines and lens flare
+# (D1428), a planet behind its glow and the ship before it (PT239). Reported until its first run is
+# read; the HUD's small text differs in both (D1731).
+sun-ahead     port-sun1  sun1  nebula-edge        D1731
+sun-ahead-later port-sun1 sun1 nebula-edge-later  D1731
+# The player at he01_08's trader, whose floor is 1.1 m above the deck's (PT226: 1.1 m too low
+# before). Reported until its first run is read.
+raised-desk   port-nb2   nb2   commodity-room     D1731
+raised-desk-later port-nb2 nb2 commodity-room-later D1731
 # A shot's splash on a rock of he01's Badlands field (PT97). What differs is the HUD's small text, the
 # contacts and the weapon list, which is drawn thinner (D1731's cause; 0.619 and 0.676 % in run
 # 51369150819); the tiles that differ most hold nothing but that text.
