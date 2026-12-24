@@ -1560,6 +1560,58 @@ fn envmap_engine() -> Option<(Engine<RecordingBackend>, neuron_client::engine::M
     Some((engine, ship))
 }
 
+/// PT300: `cv_glass` is in the civil and in the utility ships' library,
+/// with other colours. The library loaded first gives it to both, for as
+/// long as any of the two is loaded; a model gives its files back when it
+/// goes.
+#[test]
+fn the_first_library_gives_a_material_two_have() {
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    // The colour the utility library gives the glass; the civil one's.
+    let (utility, civil) = ([0.329, 0.467, 0.533], [0.655, 0.529, 0.318]);
+    let glass = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        let has = |colour: [f32; 3]| {
+            draws.iter().any(|d| {
+                let lit = d.constants.lighting.as_ref();
+                lit.is_some_and(|l| {
+                    let c = l.material.diffuse();
+                    (0..3).all(|i| (c[i] - colour[i]).abs() < 0.001)
+                })
+            })
+        };
+        (has(utility), has(civil))
+    };
+    let civil_ship = |engine: &mut Engine<RecordingBackend>| {
+        let made = engine.create_model_with_materials(
+            b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp",
+            &[b"SHIPS\\CIVILIAN\\cv_ships.mat".to_vec()],
+        );
+        made.expect("the ship")
+    };
+    assert_eq!(glass(&mut engine), (false, true), "alone");
+    engine.destroy_model(ship);
+    let miner = engine
+        .create_model_with_materials(
+            b"SHIPS\\UTILITY\\MINING\\mining.cmp",
+            &[b"SHIPS\\UTILITY\\utility_ships.mat".to_vec()],
+        )
+        .expect("the miner");
+    engine.set_model_visible(miner, false);
+    let ship = civil_ship(&mut engine);
+    assert_eq!(glass(&mut engine), (true, false), "after the miner");
+    engine.destroy_model(miner);
+    assert_eq!(glass(&mut engine), (true, false), "the ship keeps it");
+    engine.destroy_model(ship);
+    civil_ship(&mut engine);
+    assert_eq!(glass(&mut engine), (false, true), "loaded anew");
+}
+
 /// The draws of a frame that put a texture on the second stage.
 fn second_stage_draws(draws: &[String]) -> usize {
     draws.iter().filter(|d| !d.ends_with(", None]")).count()

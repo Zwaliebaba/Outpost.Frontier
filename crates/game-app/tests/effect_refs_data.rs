@@ -37,6 +37,9 @@ fn outdir() -> PathBuf {
 struct Files {
     loaded: Vec<String>,
     references: i32,
+    /// The material and model files held, with their counts, in the order
+    /// they loaded.
+    materials: Vec<(String, u32)>,
 }
 
 impl ParticleHost for Files {
@@ -55,6 +58,23 @@ impl ParticleHost for Files {
     fn release_vis(&mut self, _: &ParticleVis) {
         self.references -= 1;
     }
+    fn reference_material_file(&mut self, path: &[u8]) -> bool {
+        let file = file_name(path);
+        match self.materials.iter_mut().find(|m| m.0 == file) {
+            Some(m) => m.1 += 1,
+            None => self.materials.push((file, 1)),
+        }
+        true
+    }
+    fn release_material_file(&mut self, path: &[u8]) {
+        let file = file_name(path);
+        let at = self.materials.iter().position(|m| m.0 == file);
+        let at = at.unwrap_or_else(|| panic!("{file} is not held"));
+        self.materials[at].1 -= 1;
+        if self.materials[at].1 == 0 {
+            self.materials.remove(at);
+        }
+    }
     fn dispatch(&mut self, _: FxHandle, _: u32) {}
     fn finished(&mut self, _: FxHandle, _: u32) -> bool {
         true
@@ -66,6 +86,11 @@ impl ParticleHost for Files {
     fn update(&mut self, _: FxHandle, _: f32) {}
     fn draw(&mut self, _: FxHandle) {}
     fn report(&mut self, _: String) {}
+}
+
+fn file_name(path: &[u8]) -> String {
+    let path = String::from_utf8_lossy(path).to_ascii_lowercase();
+    path.rsplit('\\').next().unwrap_or_default().to_owned()
 }
 
 struct Client {
@@ -128,6 +153,15 @@ impl Client {
         };
         self.refs.follow(&mut self.objects, &cx, &mut self.files);
     }
+
+    fn follow_fields(&mut self) {
+        let cx = RefsCx {
+            world: &self.world,
+            data: &self.data,
+        };
+        let objects = &mut self.objects;
+        self.refs.follow_fields(&[], objects, &cx, &mut self.files);
+    }
 }
 
 #[test]
@@ -179,4 +213,62 @@ fn a_ship_loads_its_effect_files_as_it_is_made() {
     c.objects.unregister(again).expect("registered");
     c.follow();
     assert_eq!(c.files.references, kept, "each reference is given back");
+}
+
+/// PT300: the archetypes' material files load as the objects are made, the
+/// system's `[Archetype]` entries' before them, and go with the last object
+/// of the world that uses them. What the next system uses too stays over its
+/// entry.
+#[test]
+fn a_ship_loads_its_material_files_as_it_is_made() {
+    use game_app::star_system::{Preload, PreloadKind};
+    let Some(mut c) = Client::new() else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let lifter = |c: &mut Client, preloads: &[Preload]| {
+        let cx = RefsCx {
+            world: &c.world,
+            data: &c.data,
+        };
+        c.refs
+            .enter_system(preloads, &[], &mut c.objects, &cx, &mut c.files);
+    };
+    let at = |c: &Client, name: &str| c.files.materials.iter().position(|m| m.0 == name);
+    let preload = Preload::Archetype {
+        kind: PreloadKind::Ship,
+        id: create_id(b"ge_lifter"),
+    };
+    let player = c.ship(b"ge_fighter", b"", 0.0);
+    lifter(&mut c, std::slice::from_ref(&preload));
+    let utility = at(&c, "utility_ships.mat").expect("the entry's");
+    let civil = at(&c, "cv_ships.mat").expect("the ship's");
+    assert!(utility < civil, "{:?}", c.files.materials);
+    assert!(civil < at(&c, "cv_starflier.cmp").expect("its model"));
+
+    // The next system: a miner of the last one is gone, its entry is not.
+    lifter(&mut c, std::slice::from_ref(&preload));
+    assert_eq!(at(&c, "utility_ships.mat"), Some(utility), "kept");
+    lifter(&mut c, &[]);
+    assert_eq!(at(&c, "utility_ships.mat"), None);
+    assert!(at(&c, "cv_ships.mat").is_some());
+
+    // The client's record goes, the world's ship is still there; then both.
+    let handle = c.objects.get(player).and_then(|o| o.handle).expect("ship");
+    c.objects.unregister(player).expect("registered");
+    c.follow_fields();
+    assert!(at(&c, "cv_ships.mat").is_some());
+    c.world.destroy(handle, 0);
+    c.world.reap();
+    c.follow_fields();
+    assert_eq!(c.files.materials, [], "nothing uses them");
+    assert_eq!(c.files.references, 0);
+
+    // What is left goes with the space state.
+    c.ship(b"ge_fighter", b"msn_playerloadout", 0.0);
+    lifter(&mut c, &[preload]);
+    assert!(!c.files.materials.is_empty());
+    c.refs.release_all(&c.data.effects, &mut c.files);
+    assert_eq!(c.files.materials, []);
+    assert_eq!(c.files.references, 0);
 }

@@ -4553,25 +4553,31 @@ pub fn reference_effects<T>(
     world: &World,
     fx: &mut dyn crate::fx_host::FxHost,
 ) {
-    preload_effects(app, link, world, fx, &[]);
+    let cx = crate::effect_refs::RefsCx {
+        world,
+        data: &app.weapon_data,
+    };
+    app.effect_refs.follow(&mut link.receiver.objects, &cx, fx);
 }
 
 /// A system's entry (`StarSysLoadIni`): the companions of the archetypes
-/// `preloads` names load, then its solars' and the ship's
-/// ([`reference_effects`]).
-pub fn preload_effects<T>(
+/// `preloads` names load, its asteroid fields', then its solars' and the
+/// ship's ([`crate::effect_refs::EffectRefs::enter_system`]).
+pub fn load_system_files<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &World,
     fx: &mut dyn crate::fx_host::FxHost,
     preloads: &[crate::star_system::Preload],
+    fields: &[crate::environment::billboards::ClientAsteroidField],
 ) {
     let cx = crate::effect_refs::RefsCx {
         world,
         data: &app.weapon_data,
     };
-    app.effect_refs.preload(preloads, &cx, fx);
-    app.effect_refs.follow(&mut link.receiver.objects, &cx, fx);
+    let objects = &mut link.receiver.objects;
+    app.effect_refs
+        .enter_system(preloads, fields, objects, &cx, fx);
 }
 
 /// The doors that moved since the last call, heard by the client's ships
@@ -4813,12 +4819,13 @@ where
     star_sys_leave(app, &mut weapons);
     app.system = system;
     app.entry_exteriors = entry_exteriors(fields);
-    preload_effects(
+    load_system_files(
         app,
         link,
         session.world(),
         &mut *weapons.fx,
         &fields.preloads,
+        &fields.fields,
     );
     sweep_weapons(app, link, session, weapons, 0.0);
     true
