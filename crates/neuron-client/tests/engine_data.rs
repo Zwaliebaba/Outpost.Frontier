@@ -1571,7 +1571,7 @@ fn the_first_library_gives_a_material_two_have() {
         return;
     };
     // The colour the utility library gives the glass; the civil one's.
-    let (utility, civil) = ([0.329, 0.467, 0.533], [0.655, 0.529, 0.318]);
+    let (utility, civil) = ([0.329, 0.467, 0.533], [0.6549, 0.5294, 0.3176]);
     let glass = |engine: &mut Engine<RecordingBackend>| {
         let before = engine.device().backend.draws.len();
         engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
