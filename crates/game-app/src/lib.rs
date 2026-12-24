@@ -863,8 +863,6 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     .unwrap_or_default();
                 cx.core.mouse_buttons = buttons;
                 let mut ime = w.ime();
-                // What the window said during an entry's waits (D1312).
-                let waited = cx.core.entry_wait.take_events();
                 cx.core.publish_script_events();
                 // What the window said during an entry's waits (D1312).
                 let waited = cx.core.entry_wait.take_events();
