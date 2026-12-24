@@ -450,13 +450,17 @@ impl PhysicsWorld {
 
     // ---- contacts (the port's solver, decision O19) --------------------
 
+    /// A body that can give a contact: present, and no phantom itself.
     fn collidable(&self, h: BodyHandle) -> Option<&Body> {
+        self.present(h).filter(|body| !body.phantom)
+    }
+
+    /// A body with mindists, which a phantom reports: a solid one or a
+    /// phantom itself (`IVP_AddMindistToPhantoms` tells the phantoms of both
+    /// sides).
+    fn present(&self, h: BodyHandle) -> Option<&Body> {
         let body = self.bodies.get(h.0)?;
-        if !body.collisions_enabled
-            || body.contacts_stopped
-            || body.phantom
-            || body.geometry.ledges.is_empty()
-        {
+        if !body.collisions_enabled || body.contacts_stopped || body.geometry.ledges.is_empty() {
             return None;
         }
         Some(body)
@@ -1011,7 +1015,7 @@ impl PhysicsWorld {
         if p.attached == Some(h) {
             return false;
         }
-        let Some(body) = self.collidable(h) else {
+        let Some(body) = self.present(h) else {
             return false;
         };
         if !names_collide(&p.name, &body.name) {
@@ -1121,7 +1125,7 @@ impl PhysicsWorld {
                 p.pending
                     .iter()
                     .copied()
-                    .filter(|h| self.collidable(*h).is_some())
+                    .filter(|h| self.present(*h).is_some())
                     .collect()
             } else {
                 Vec::new()
