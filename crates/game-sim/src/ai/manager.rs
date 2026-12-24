@@ -1428,7 +1428,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
 
     /// The player's docking probe of the tick (`Opaque168`,
     /// `DockingPortFlag`, `DockingPortStatus`).
-    fn player_docking_probe(&mut self, world: &mut W, ship: W::Handle, status: i32) {
+    pub(super) fn player_docking_probe(&mut self, world: &mut W, ship: W::Handle, status: i32) {
         if status == 2 || status == 3 {
             let fallback = self.state.f120;
             self.set_current_behavior(world, ship, fallback, true, None);
@@ -1455,20 +1455,24 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             dock_target
         } else if current == ids::FORMATION {
             proximity = true;
-            // Single player: the dock target of the formation block's current
-            // leader's own manager, when it runs its dock behaviour.
-            // Multiplayer asks the leader for its target when its behaviour
-            // is the dock's; the dedicated server's world answers no
-            // manager, so none.
+            // The formation block's current leader. Single player: the dock
+            // target of its own manager, when it runs its dock behaviour.
+            // Multiplayer: its target, when its behaviour is the dock's (an
+            // object without a manager answers with the behaviour its
+            // server last reported; PT253).
+            let leader = self
+                .state
+                .sys
+                .formation
+                .current_leader(&*world)
+                .and_then(|id| world.handle_of(id));
             if world.single_player() {
-                self.state
-                    .sys
-                    .formation
-                    .current_leader(&*world)
-                    .and_then(|id| world.handle_of(id))
-                    .and_then(|h| world.manager_dock_target_of(h))
+                leader.and_then(|h| world.manager_dock_target_of(h))
             } else {
-                None
+                leader
+                    .and_then(|h| world.inspect(h))
+                    .filter(|l| l.behavior_id == ids::DOCK)
+                    .and_then(|l| l.target)
             }
         } else {
             None
