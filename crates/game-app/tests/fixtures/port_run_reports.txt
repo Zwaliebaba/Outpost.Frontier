@@ -99,3 +99,5 @@ port-ds1   dealer_states.txt      ds1  jobs-last  base,own-weapons,own-equipment
 #
 # PT221 (stream D, 2026-12-24): port-ws1's calls to the end of wide_screen.txt, a 1600x900 surface.
 port-ws1   wide_screen.txt        ws1   wide-map-universe  -  iclient
+# P7.0 (stream C, 2026-12-24): port-fc1 to the end of flight_commands.txt, the flight commands.
+port-fc1   flight_commands.txt    fc1   chase  space,afterburner,afterburner-empty,cruise-charging,cruise,drift,turret,turret-rolled,chase  iclient,audio,fade
