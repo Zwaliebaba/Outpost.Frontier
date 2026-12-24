@@ -108,6 +108,45 @@ These judge the port alone and need nothing of the C++: the two real clients
 of Gate G6.2 (`g62.yml`), the soaks (`soak_data`), the frame times, the
 walk-mode run, and the tests with values worked out by hand.
 
+## Compared by reading: the commands each window takes
+
+No comparison run presses every key, so the handlers were compared class by
+class on 2026-12-24 (stream D): the message ids each `OnEvent` of the C++
+registers for and answers, against the port's. The ids are hexadecimal, the
+places of `keymap/nicknames.rs` (63 is `USER_NAV_MAP`). Once `CppSource/`
+goes, this table and the tests of the rows it names are what is left of it.
+
+| Class (C++) | Message ids it takes | In the port |
+|---|---|---|
+| `HUD_Core` | 6D (minimize HUD) | added (PT212) |
+| `HUD_Status` | 5E, 6D (sent by `HUD_Core`), 3A-3E, 56, 57, 6F, 8F-A0, A1-AA, AB-B6, B7-BA, BC-BE, C0, C1, 0F | present |
+| `HudTarget` | 5F, 6D (sent by `HUD_Core`), 21-26, 54, 58, 59, 8A, 8B, BB, C9, CA, CC | present (the panel's own invite and trade buttons: added, PT211) |
+| `HUD_Maneuvers` | 74, 76-7B, 7E-80, C6, 45, 81-88, 43, 44, 04, 0F | present |
+| `HUD_ContactList` | 1D, 1E | present |
+| `HudTargetableObjects` | 06 (posts select target, 1C) | present |
+| `NN_MainButton` | 63, 65-6B, 6E, 10 (cancel stack) | present |
+| `FHudCamera`, first and third person | 5C, 2A-2F, C7, C8 | present |
+| `FThirdPersonCamera` | 3F (level camera) | not ported: `keymap.ini` and the options have no key for it and nothing posts it |
+| `FTurretCamera` | 32-36 | present |
+| `FSpaceAppEventFace` | 0F, 31, 38, 39, BF; registered without an arm: C3, C4 | present, the same two without an arm |
+| `FWin3DInputHandler` | 01, 02, 04-0D | present |
+| `FGameflowHotspotHandler` | 05, 06 | present |
+| `FMainCommandHandler` | exit, pause, reset, screen shot; full screen registered and not taken | present, the same |
+| `FChatCommandHandler` | 5D | present |
+| `ChatTextInputDisplay` | 14, else the edit box's | present |
+| `RichTextEditWin`, `UITextEdit` | 01, 02, 0F | present |
+| `FGfScriptManager`, `FRoomRuntime` | 0F (skip a scene, a camera's way) | present; the room's: added (PT215) |
+| `NeuroNetNavMap` | 0F in the briefing | present |
+| `NnPause` | 0F, 11, 14 | present |
+| `NnExit`, `NnConfirm` | 0F, 12, 11, 13 | present |
+| `NnPrompt` | 13, 0F, 12 | present |
+| `NnError`, `NnNetworkOperation` | 0F, 11 | present |
+| `NnLoadSave`, `NnOfferDialog`, `NnScanner`, `NnCommodityByBase` | 0F | present |
+| `NnNews`, `NnRepair`, `NnMissionVendor`, `NnShipTrader` | 10 (cancel stack) | present |
+| `NnTrade` | takes any, registers for none | nothing to port |
+| `TypeSelect` and the menu's column | 0F | present |
+| Pages: single player's list, server, account, character, new character | 0F | present |
+
 ## What P7.4 has to settle
 
 - The live job needs two C++ builds from the tag: `Oracle.exe` with its
