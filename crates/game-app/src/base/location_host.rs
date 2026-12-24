@@ -3167,17 +3167,7 @@ impl NavBarCalls for NavCalls<'_> {
         }) else {
             return;
         };
-        let mut c = player.borrow_mut();
-        if let Some(body) = c.lod.body {
-            self.bodies.set_pose(
-                body,
-                Some(setpoint.frame.pos),
-                Some(setpoint.frame.orient),
-                None,
-                None,
-            );
-        }
-        c.height = setpoint.frame.pos[1];
+        self.bodies.place_at(&player, &setpoint.frame);
     }
     fn track_camera(&mut self, name: &[u8]) -> bool {
         let Some(r) = self.runtime.as_deref_mut() else {

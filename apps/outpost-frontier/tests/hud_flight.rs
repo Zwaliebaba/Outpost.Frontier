@@ -2379,13 +2379,6 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
-        let star = &cx.core.story_star;
-        if star.history_generation != story_generation {
-            story_generation = star.history_generation;
-            if let Some(newest) = star.history.front() {
-                story_log.push((cx.core.frame, newest.mad_lib_id));
-            }
-        }
         if let Some(app) = states.space_app() {
             let ship = cx.core.link.as_ref().is_some_and(|l| {
                 l.receiver
@@ -2485,6 +2478,15 @@ fn run_client_script(
             &mut Viewer,
         );
         states.after_draw_current(&mut cx);
+        // The log at the frame's end: `UpdateSpaceState` opens it for the
+        // lost ship after the draw.
+        let star = &cx.core.story_star;
+        if star.history_generation != story_generation {
+            story_generation = star.history_generation;
+            if let Some(newest) = star.history.front() {
+                story_log.push((cx.core.frame, newest.mad_lib_id));
+            }
+        }
         enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
@@ -2734,6 +2736,12 @@ struct ProbeOut {
     trails: TrailCount,
     /// The switches to another system made after a frame's draw.
     switches: usize,
+    /// After each frame in space: whether the player's ship jumps, and the
+    /// NeuroNet's screen flag. After the run: the flag again.
+    jump_flag: (Vec<(bool, bool)>, bool),
+    /// The windows a key opened while the ship jumped: a panel of the
+    /// NeuroNet bar, the pause menu.
+    opened_in_jump: (bool, bool),
     /// The lines of the tractor's beam in each frame that had one.
     beams: Vec<usize>,
     /// The jettison run's frames from the first with the cargo aboard.
@@ -2939,6 +2947,8 @@ fn fly_probe_with(
             bullets: BulletCount::default(),
             trails: TrailCount::default(),
             switches: 0,
+            jump_flag: (Vec::new(), false),
+            opened_in_jump: (false, false),
             beams: Vec::new(),
             holds: Vec::new(),
             landing: Vec::new(),
@@ -2966,6 +2976,8 @@ fn fly_probe_with(
     let mut bullets = BulletCount::default();
     let mut trails = TrailCount::default();
     let mut switches = 0;
+    let mut jump_flag = Vec::new();
+    let mut opened_in_jump = (false, false);
     let mut beams = Vec::new();
     let mut holds = Vec::new();
     let mut landing = Vec::new();
@@ -3229,6 +3241,21 @@ fn fly_probe_with(
             trails.count(app, f);
             let drawn = &app.effects.tractor_beams;
             beams.extend(drawn.first().map(|b| b.lines.len()));
+            let jumps = cx.core.link.as_ref().is_some_and(|l| {
+                let r = &l.receiver;
+                r.jumps.jumping(r.player.character_id)
+            });
+            jump_flag.push((jumps, cx.core.nn_screen_up));
+            let bar = cx.core.nn_main_button;
+            if jumps && let Some(ui) = cx.interface.ui_mut() {
+                opened_in_jump.0 |= game_app::neuronet::main_button::has_active_panel(ui, bar);
+                opened_in_jump.1 |= ui.find_by_name(b"NN_Pause").is_some();
+            }
+            // The flag as a mission message leaves it that is closed in the
+            // jump (`NnMissionMessageDestroy`).
+            if name == HOLE_RUN && jumps && jump_flag.iter().filter(|j| j.0).count() == 30 {
+                cx.core.nn_screen_up = false;
+            }
         }
         // The listener is where the camera the state ticked the mixer with
         // is: space's active camera, a base's room camera (PT73).
@@ -3659,6 +3686,8 @@ fn fly_probe_with(
         bullets,
         trails,
         switches,
+        jump_flag: (jump_flag, cx.core.nn_screen_up),
+        opened_in_jump,
         beams,
         holds,
         landing,
@@ -5259,9 +5288,10 @@ fn a_flight_without_a_background_keeps_the_last_ones_stars() {
 }
 
 /// Jumps through each of `docks` in turn from a save in he01 at `pos`,
-/// without a story mission and with every gate open; [`ProbeOut`] at the
-/// end.
-fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
+/// without a story mission and with every gate open; `keys` are the
+/// presses, five frames long, as a frame after the arrival in space and a
+/// command. [`ProbeOut`] at the end.
+fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)], keys: &[(u32, u32)]) -> ProbeOut {
     let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
     let made = if outdir().join("data").is_dir() {
         let made = launch_user(&dir);
@@ -5300,7 +5330,16 @@ fn jump_through(name: &str, pos: [i32; 3], docks: &[(&str, u32)]) -> ProbeOut {
         &script,
         made.as_deref(),
         &|_| FRAME_SECONDS,
-        &|_, _| Vec::new(),
+        &|f, from| {
+            let at = from.map_or(0, |from| f - from);
+            let pressed = keys.iter().flat_map(|&(frame, command)| {
+                [(frame, command, true), (frame + 5, command, false)]
+            });
+            pressed
+                .filter(|k| k.0 == at)
+                .map(|(_, command, down)| ProbeInput::Key(command, down))
+                .collect()
+        },
         None,
         RAND_SEED,
         9000,
@@ -5317,6 +5356,9 @@ fn saved<'a>(save: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim())
 }
 
+/// The jump through a hole, in which a mission message closes.
+const HOLE_RUN: &str = "m01-rt-hole";
+
 /// Two jumps without a companion: through the gate to he03 and, from
 /// there, through its gate back to he01. The server's autosave at the
 /// second arrival has the player in he01, and the ship is on the ring
@@ -5327,6 +5369,7 @@ fn a_gate_takes_the_player_there_and_back() {
         "m01-rt-gates",
         [-13278, 0, -80576],
         &[("he01_to_he03", 1800), ("he03_to_he01", 2400)],
+        &[],
     );
     if !outdir().join("data").is_dir() {
         return;
@@ -5334,6 +5377,12 @@ fn a_gate_takes_the_player_there_and_back() {
     assert_eq!(saved(&out.autosave, "system"), Some("he01"));
     // Each switch waited for the draw of the frame that asked for it.
     assert_eq!(out.switches, 2);
+    // PT204: the NeuroNet's screen flag is up while the ship jumps, and
+    // only then.
+    let (flag, _) = &out.jump_flag;
+    assert!(flag.iter().all(|&(jumps, up)| jumps == up), "{flag:?}");
+    let begun = flag.windows(2).filter(|w| !w[0].1 && w[1].1).count();
+    assert_eq!(begun, 2);
     // The tunnel puts the ship at its place before the frame's physics step,
     // whose engine then pushes: 48000 N on 100 t for a 30th of a second is
     // 16 m/s (PT206; the reference's `shipview` in jump_gate.txt).
@@ -5358,14 +5407,20 @@ fn a_gate_takes_the_player_there_and_back() {
 #[test]
 fn a_jump_hole_takes_the_player_to_the_next_system() {
     let out = jump_through(
-        "m01-rt-hole",
+        HOLE_RUN,
         [-55281, 0, -60828],
         &[("he01_to_he03_hole", 800)],
+        &[],
     );
     if !outdir().join("data").is_dir() {
         return;
     }
     assert_eq!(saved(&out.autosave, "system"), Some("he03"));
+    // PT204: the jump raises the NeuroNet's screen flag once. The message
+    // that closes in the jump takes it down for good, as in the reference.
+    let up = out.jump_flag.0.iter().filter(|j| j.1).count();
+    let jumps = out.jump_flag.0.iter().filter(|j| j.0).count();
+    assert_eq!(up, 30, "of {jumps} frames of the jump");
     // The system the jump reached is a visited one (PT185), which its star
     // on the universe map waits for: the autosave has it before any base.
     let he03 = neuron_core::id::create_id(b"he03");
@@ -5381,6 +5436,28 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
     let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// PT204: space left in the middle of a jump takes the NeuroNet's screen
+/// flag down (`space_state.cpp:1248`), so the next menu or base has it
+/// down; and in the jump no key opens a page or the pause menu.
+#[test]
+fn a_jump_left_halfway_takes_the_screen_flag_down() {
+    let out = jump_through(
+        "m01-rt-hole-left",
+        [-55281, 0, -60828],
+        &[("he01_to_he03_hole", 560)],
+        &[(500, 0x63), (540, 0x66), (600, 0x14)],
+    );
+    if !outdir().join("data").is_dir() {
+        return;
+    }
+    // The map's key, the inventory's and the pause key. The hidden cursor
+    // alone stops the first two, and the flag the third.
+    assert_eq!(out.opened_in_jump, (false, false));
+    let (flag, after) = out.jump_flag;
+    assert_eq!(flag.last(), Some(&(true, true)));
+    assert!(!after);
 }
 
 /// Where [`mission_user`]'s player is: docked at `he01_01_Base` or another

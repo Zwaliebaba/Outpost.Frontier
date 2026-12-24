@@ -209,6 +209,56 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
     assert_eq!(port, cpp, "the rocks' and clouds' draws at system entry");
 }
 
+/// PT216: he01's sun (at the origin) from around Pittsburgh's debris field,
+/// an ellipsoid about (47675, 0, -63380). `StarZoneOcclusionFactor` asks
+/// `ZONE::Intersect` of the field's zone alone: the sun is hidden from
+/// beyond the field, from within it, and from the planet, whose zone the
+/// field excludes; not above the sun, where no field is.
+#[test]
+fn an_asteroid_field_hides_the_sun() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    let system = create_id(b"he01");
+    game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system)
+        .expect("he01's file");
+    let hidden = |fields: &EntryFields, x: f32, y: f32, z: f32| {
+        let camera = neuron_core::math::Vector::new(x, y, z);
+        let sun = neuron_core::math::Vector::ZERO;
+        game_app::space_state::zone_hides_sun(&world, &[], fields, camera, sun)
+    };
+    assert!(
+        hidden(&fields, 95350.0, 0.0, -126_760.0),
+        "beyond the field"
+    );
+    assert!(hidden(&fields, 47675.0, 0.0, -63380.0), "within the field");
+    let planet = create_id(b"Zone_he01_005_Planet_he01_02");
+    let planet = world.data().universe.zones[&planet].pos;
+    let excluded = (planet.x, planet.y, planet.z);
+    assert_eq!(excluded, (54080.0, 0.0, -74878.0), "the excluded zone");
+    assert!(
+        hidden(&fields, planet.x, planet.y, planet.z),
+        "at the planet, which the field excludes"
+    );
+    assert!(!hidden(&fields, 0.0, 20000.0, 0.0), "above the sun");
+    fields.fields.clear();
+    assert!(!hidden(&fields, 95350.0, 0.0, -126_760.0), "without fields");
+}
+
 /// neb1's camera inside he01's Badlands asteroid fields (run 50426260583,
 /// the C++ client's renderer trace at frame 500): the camera at
 /// (-7460.0, 17.23, 63040.4), looking down -z with a horizontal half angle
