@@ -19,6 +19,7 @@ use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
 use game_app::boot_interface;
+use game_app::chat::state::Chat;
 use game_app::client::{ClientContext, ClientRequest, client_states};
 use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
 use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
@@ -4336,6 +4337,188 @@ fn a_faction_turns_on_the_player_and_shoots() {
         let own = launch(game);
         assert_eq!(hull(game, own), (Some(1.0), Some(1.0)));
         assert!(!ships(game, own).is_empty());
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// One of several clients, whose games' lifetimes differ.
+trait Player {
+    fn step(&mut self);
+    fn say(&mut self, line: &str);
+    fn chat(&self) -> Rc<RefCell<Chat>>;
+    /// The groups of the ships, by the client's world.
+    fn groups_of(&self, ships: &[u32]) -> Vec<u32>;
+    fn follow(&mut self, ship: u32);
+    fn fly_to(&mut self, object: u32);
+    /// What the own ship does, and where the ships are.
+    fn flight(&self, ships: &[u32]) -> (Option<i32>, Vec<Vector>);
+}
+
+impl Player for Game<'_, '_> {
+    fn step(&mut self) {
+        self.tick();
+    }
+
+    fn say(&mut self, line: &str) {
+        self.type_line(line);
+    }
+
+    fn chat(&self) -> Rc<RefCell<Chat>> {
+        Rc::clone(&self.cx.core.chat)
+    }
+
+    fn groups_of(&self, ships: &[u32]) -> Vec<u32> {
+        let world = self.cx.core.session.as_ref().unwrap().world_ref();
+        let ship = |&id: &u32| world.get(world.find(id)?)?.as_ship();
+        let groups = ships.iter().filter_map(ship).map(|s| s.group_id);
+        groups.collect()
+    }
+
+    fn follow(&mut self, ship: u32) {
+        self.order(ship, "USER_MANEUVER_FORMATION");
+    }
+
+    fn fly_to(&mut self, object: u32) {
+        self.order(object, "USER_MANEUVER_GOTO");
+    }
+
+    fn flight(&self, ships: &[u32]) -> (Option<i32>, Vec<Vector>) {
+        let world = self.cx.core.session.as_ref().unwrap().world_ref();
+        let ship = |&id: &u32| Some(world.get(world.find(id)?)?.engine.position);
+        (self.behavior(), ships.iter().filter_map(ship).collect())
+    }
+}
+
+/// Three players and a group: Bob declines Ann's first invitation and takes
+/// the second, then invites Cid himself. All three fly in one formation
+/// behind Ann and talk to the group; Ann, who began it, leaves, and the
+/// others stay together until Bob's connection ends, which leaves Cid
+/// alone and free to join Ann again.
+#[test]
+fn three_players_form_a_group_and_part() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    /// `BEHAVIOR_FORMATION`.
+    const FORMATION: i32 = 10;
+    let server = std::env::temp_dir().join(format!("outpost-three-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", Rc::clone(&shared), |bob, _| {
+            enter(bob, "Bob");
+            run_on("cid", Rc::clone(&shared), |cid, _| {
+                enter(cid, "Cid");
+                let ships = [ann.ship(), bob.ship(), cid.ship()];
+                let mut games: [&mut dyn Player; 3] = [ann, bob, cid];
+                let chats = [0, 1, 2].map(|i: usize| games[i].chat());
+                let group = |i: usize| {
+                    let chat = chats[i].borrow();
+                    let names = chat.group.iter();
+                    let names = names.map(|&p| plain(chat.table.name(p).unwrap()));
+                    let mut names: Vec<String> = names.collect();
+                    names.sort();
+                    names.concat()
+                };
+                let groups = || [0, 1, 2].map(group);
+                let last = |i: usize| plain(&chats[i].borrow().store.all.display);
+                let wait = |games: &mut [&mut dyn Player; 3], count: u32| {
+                    for _ in 0..count {
+                        shared.borrow_mut().as_mut().unwrap().pump();
+                        for game in &mut *games {
+                            game.step();
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                shared.borrow_mut().as_mut().unwrap().in_step = true;
+                wait(&mut games, 200);
+                let names = ["Ann", "Bob", "Cid"];
+                let invite = |games: &mut [&mut dyn Player; 3], from: usize, to: usize, answer| {
+                    games[from].say(&format!("/invite {}", names[to]));
+                    wait(games, 30);
+                    let asked = |count| assert_eq!(chats[to].borrow().requests.len(), count);
+                    asked(1);
+                    assert!(chats[to].borrow_mut().answer_request(answer));
+                    wait(games, 30);
+                    asked(0);
+                };
+                invite(&mut games, 0, 1, false);
+                assert_eq!(groups(), ["", "", ""], "declined");
+                invite(&mut games, 0, 1, true);
+                assert_eq!(groups(), ["Bob", "Ann", ""]);
+                invite(&mut games, 1, 2, true);
+                assert_eq!(groups(), ["BobCid", "AnnCid", "AnnBob"]);
+                let same = |games: &[&mut dyn Player; 3], together: [bool; 3]| {
+                    for game in games {
+                        let now = game.groups_of(&ships);
+                        assert_eq!([0, 1, 2].map(|i| now[i] != 0), together, "{now:?}");
+                    }
+                };
+                same(&games, [true; 3]);
+                games[2].say("/g all here");
+                wait(&mut games, 30);
+                for i in 0..3 {
+                    assert!(last(i).ends_with("Cid: all here"), "{}", last(i));
+                }
+
+                games[1].follow(ships[0]);
+                games[2].follow(ships[0]);
+                wait(&mut games, 600);
+                games[0].fly_to(create_id(b"he01_Trade_Lane_Ring_146"));
+                wait(&mut games, 600);
+                for (i, game) in games.iter().enumerate() {
+                    let (does, at) = game.flight(&ships);
+                    assert_eq!(does == Some(FORMATION), i > 0, "{does:?}");
+                    let far = |a: usize, b: usize| {
+                        let (a, b) = (at[a], at[b]);
+                        let [x, y, z] = [a.x - b.x, a.y - b.y, a.z - b.z];
+                        (x * x + y * y + z * z).sqrt()
+                    };
+                    let apart = [far(0, 1), far(0, 2), far(1, 2)];
+                    assert!(apart.iter().all(|d| (20.0..120.0).contains(d)), "{apart:?}");
+                }
+
+                chats[0].borrow_mut().leave_group();
+                wait(&mut games, 30);
+                assert_eq!(groups(), ["", "Cid", "Bob"]);
+                same(&games, [false, true, true]);
+                games[2].say("/g two here");
+                wait(&mut games, 30);
+                for (i, hears) in [false, true, true].into_iter().enumerate() {
+                    assert_eq!(last(i).ends_with("Cid: two here"), hears, "{}", last(i));
+                }
+
+                {
+                    let mut remote = shared.borrow_mut();
+                    let remote = remote.as_mut().unwrap();
+                    let mut control = Control(Rc::clone(&remote.host));
+                    let players = remote.logic.as_mut().unwrap();
+                    let bob = players.logic.players.active_ids().nth(1).unwrap();
+                    let kick = Command::KickClient { client: bob };
+                    admin::execute(&mut players.cx(), &mut control, &kick);
+                }
+                wait(&mut games, 60);
+                assert_eq!((group(0), group(2)), (String::new(), String::new()));
+                invite(&mut games, 0, 2, true);
+                assert_eq!([group(0), group(2)], ["Cid", "Ann"]);
+                let now = games[2].groups_of(&[ships[0], ships[2]]);
+                assert!(now[0] != 0 && now[0] == now[1], "{now:?}");
+            });
+        });
     });
     let _ = fs::remove_dir_all(server);
 }
