@@ -245,6 +245,9 @@ ds-options-controls-2       port-ds1 ds1 options-controls-2       D1731
 ds-options-video            port-ds1 ds1 options-video            D1731
 ds-options-audio            port-ds1 ds1 options-audio            D1731
 ds-options-again            port-ds1 ds1 options-again            D1731
+ds-jobs                     port-ds1 ds1 jobs                     D1731
+ds-jobs-second              port-ds1 ds1 jobs-second              D1731
+ds-jobs-last                port-ds1 ds1 jobs-last                D1731
 # A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
 # bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
 wide-menu           port-ws1  ws1  wide-menu            new

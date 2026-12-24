@@ -1,8 +1,8 @@
 # Oracle script (P0.5, P5.10, PT294): the dealers and the own inventory in the states a player
 # meets them in, beside a ship with mounted guns, before and after a sale, a purchase, a change of
-# ship and a load, and opened a second time; then every page of the options. The other scripts open
-# the dealers with the new game's save, which has no ship, so nothing was mounted beside one in any
-# run, and show the first page of the options only.
+# ship and a load, and opened a second time; then every page of the options and the bar's job board.
+# The other scripts open the dealers with the new game's save, which has no ship, so nothing was
+# mounted beside one in any run, and show the first page of the options only.
 # Run ds1, from the save the workflow's BaseFreeSave gives: no story mission, the new player's ship
 # (two guns, a shield, a countermeasure dropper), 5000 credits, with which one ship on sale is too
 # expensive, and rank 5, as the ships ask for up to rank 4.
@@ -220,7 +220,8 @@ command USER_CANCEL
 wait 120
 
 # The options from the pause menu: a general option changed and the change cancelled, then every
-# page (the controls with their second group) and the first one again.
+# page (the controls with their second group) and the first one again, closed with its button, as
+# Esc does nothing there.
 command USER_PAUSE
 wait 120
 clickat PauseButtonBox3
@@ -247,8 +248,22 @@ dump options-audio
 clickat interfaceButton
 wait 120
 dump options-again
-command USER_CANCEL
+clickat PreferencesCloseButton
 wait 120
 dump options-closed
+
+# The job board of the bar with another offer than the first chosen: the second, then the last of
+# the five rows.
+clickat ButtonControl2
+wait 330
+clickat RoomControl2
+wait 180
+dump jobs
+clickat MissionVendorSummaryBox1
+wait 30
+dump jobs-second
+clickat MissionVendorSummaryBox4
+wait 30
+dump jobs-last
 
 quit
