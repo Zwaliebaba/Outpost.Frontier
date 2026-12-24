@@ -513,8 +513,11 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             }
             let fallback = self.state.f120;
             self.set_current_behavior(world, ship, fallback, false, None);
-            // `SetFollowLeader(nullptr)` on the gun convergence block: not
-            // ported (the system manager).
+            let own_id = world.inspect(ship).map_or(0, |v| v.id);
+            self.state
+                .sys
+                .formation
+                .set_follow_leader(world, ship, own_id, None);
             return true;
         }
         if self.state.directive[1] == 1 && dir[0] == 1 {
@@ -1432,7 +1435,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
 
     /// The player's docking probe of the tick (`Opaque168`,
     /// `DockingPortFlag`, `DockingPortStatus`).
-    fn player_docking_probe(&mut self, world: &mut W, ship: W::Handle, status: i32) {
+    pub(super) fn player_docking_probe(&mut self, world: &mut W, ship: W::Handle, status: i32) {
         if status == 2 || status == 3 {
             let fallback = self.state.f120;
             self.set_current_behavior(world, ship, fallback, true, None);
@@ -1461,18 +1464,18 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             proximity = true;
             // Single player: the dock target of the formation block's current
             // leader's own manager, when it runs its dock behaviour.
-            // Multiplayer asks the leader for its target when its behaviour
-            // is the dock's; the dedicated server's world answers no
-            // manager, so none.
+            // Otherwise the leader's target, when its behaviour id is the
+            // dock's (`common_behaviormanager.cpp:1733`), which a remote
+            // client has from the leader's updates (PT225).
+            let leader = self.state.sys.formation.current_leader(&*world);
+            let leader = leader.and_then(|id| world.handle_of(id));
             if world.single_player() {
-                self.state
-                    .sys
-                    .formation
-                    .current_leader(&*world)
-                    .and_then(|id| world.handle_of(id))
-                    .and_then(|h| world.manager_dock_target_of(h))
+                leader.and_then(|h| world.manager_dock_target_of(h))
             } else {
-                None
+                leader
+                    .and_then(|h| world.inspect(h))
+                    .filter(|v| v.behavior_id == ids::DOCK)
+                    .and_then(|v| v.target)
             }
         } else {
             None

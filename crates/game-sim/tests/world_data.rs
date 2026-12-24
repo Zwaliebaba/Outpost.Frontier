@@ -3066,6 +3066,173 @@ fn a_docking_leaders_target_is_seen_through_its_manager() {
     assert_eq!(world.manager_dock_target_of(idle), None);
 }
 
+/// he01 with its solars and a player's fighter that has a manager.
+fn he01_with_a_pilot(at: Vector) -> Option<(World, ObjHandle)> {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to fly to");
+        return None;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    world.load_system_solars(system);
+    let ship = fighter(&mut world, system, at);
+    assert!(world.ensure_behavior_manager(ship));
+    Some((world, ship))
+}
+
+/// What the manoeuvre bar hears of a behaviour with `target` as the target.
+fn asked(
+    world: &mut World,
+    ship: ObjHandle,
+    target: ObjHandle,
+    behavior: i32,
+) -> game_sim::ai::behavior::EvaluateResult {
+    world.command(ship, Command::SetTarget(Some(target), 0));
+    world
+        .with_behavior_manager(ship, |m, w| m.external_player_evaluate(w, ship, behavior))
+        .expect("a manager")
+}
+
+/// Turns the shield of a lane ring off or on.
+fn ring_shield(world: &mut World, ring: ObjHandle, online: bool) {
+    let eq = world.get_mut(ring).and_then(|o| o.equipped.as_deref_mut());
+    let eq = eq.expect("a ring's items");
+    let slot = eq.equipment.find_first(types::SHIELD).expect("a shield");
+    let EquipKind::Shield(s) = &mut eq.equipment.get_mut(slot).unwrap().kind else {
+        panic!("no shield");
+    };
+    s.online = online;
+    // Down, it stays down until it is turned on again.
+    s.hit_pts = if online { s.max_hit_pts } else { 0.0 };
+    s.offline_end_time = if online { 0.0 } else { 1e9 };
+}
+
+/// PT219: a planet or moon is docked at through the ring that docks at its
+/// base (`FindObjectDockingAtBase`), one without a base not at all.
+#[test]
+fn a_planet_is_docked_at_through_its_ring() {
+    use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, ids};
+    use game_sim::ai::intercept::find_object_docking_at_base;
+    let (system, at) = (create_id(b"he01"), Vector::new(-33267.0, 0.0, -25000.0));
+    let Some((mut world, ship)) = he01_with_a_pilot(at) else {
+        return;
+    };
+    for (planet, ring) in [
+        (&b"he01_01"[..], &b"Dock_Ring_he01_01"[..]),
+        (b"he01_02", b"he01_02_dock_ring"),
+    ] {
+        let planet_id = create_id(planet);
+        let planet = world.find(planet_id).expect("the planet");
+        let ring = world.find(create_id(ring)).expect("its ring");
+        assert_eq!(find_object_docking_at_base(&world, planet), Some(ring));
+        let answer = asked(&mut world, ship, planet, ids::DOCK);
+        assert_eq!(answer, EvaluateResult::Blocked);
+        let dock = DockOp {
+            dock_object: planet_id,
+            ..DockOp::default()
+        };
+        // An order of its own ship: a second one would wait for the first.
+        let ship = fighter(&mut world, system, at);
+        assert!(world.ensure_behavior_manager(ship));
+        assert_eq!(world.submit_directive(ship, &DirectiveOp::Dock(dock)), 1);
+        let ring_id = world.get(ring).unwrap().simple.id;
+        let m = world.behavior_manager(ship).unwrap();
+        let dock = m.behavior(ids::DOCK).unwrap();
+        assert_eq!(dock.dock_target(), Some(ring_id));
+    }
+}
+
+/// PT220: a lane ring with its shield down is out of order for the dock
+/// behaviour: it is not offered, and a ship on its way there stops and
+/// waits.
+#[test]
+fn a_ring_with_its_shield_down_takes_no_ship() {
+    use game_sim::ai::behavior::{DirectiveOp, DockOp, EvaluateResult, ids};
+    let system = create_id(b"he01");
+    let Some((mut world, ship)) = he01_with_a_pilot(Vector::ZERO) else {
+        return;
+    };
+    let ring_id = create_id(b"he01_Trade_Lane_Ring_30");
+    let ring = world.find(ring_id).expect("Ring_30 is loaded");
+    assert_eq!(
+        asked(&mut world, ship, ring, ids::DOCK),
+        EvaluateResult::Blocked
+    );
+    ring_shield(&mut world, ring, false);
+    assert_eq!(
+        asked(&mut world, ship, ring, ids::DOCK),
+        EvaluateResult::Skip
+    );
+    ring_shield(&mut world, ring, true);
+
+    let at = world.inspect(ring).unwrap().position;
+    let trader = fighter(&mut world, system, Vector::new(at.x + 3000.0, at.y, at.z));
+    let graph = world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", game_sim::ai::state_graph::GraphType::Leader);
+    world.submit_state(trader, graph, None);
+    let dock = DockOp {
+        dock_object: ring_id,
+        ..DockOp::default()
+    };
+    world.submit_directive(trader, &DirectiveOp::Dock(dock));
+    let fly = |world: &mut World, frames: usize| {
+        for _ in 0..frames {
+            world.step(system, 1.0 / 30.0);
+        }
+        let ship = world.inspect(trader).unwrap();
+        let v = ship.velocity;
+        (ship.position.x - at.x, v.x.hypot(v.y).hypot(v.z))
+    };
+    // It comes near the ring first (`GotoBehavior` flies that part).
+    ring_shield(&mut world, ring, false);
+    let (left, speed) = fly(&mut world, 700);
+    assert!(
+        (800.0..1000.0).contains(&left) && speed < 0.1,
+        "{left} {speed}"
+    );
+    ring_shield(&mut world, ring, true);
+    let (near, speed) = fly(&mut world, 100);
+    assert!(near < left - 200.0 && speed > 70.0, "{near} {speed}");
+}
+
+/// PT223, PT224: in a trade lane neither a Go To nor a formation is offered;
+/// a charging cruise engine is no lane.
+#[test]
+fn a_ship_in_a_lane_is_offered_no_go_to_and_no_formation() {
+    use game_sim::ai::behavior::{EvaluateResult, ids};
+    let system = create_id(b"he01");
+    let Some((mut world, ship)) = he01_with_a_pilot(Vector::new(15000.0, 3000.0, -25000.0)) else {
+        return;
+    };
+    let ring = world.find(create_id(b"he01_Trade_Lane_Ring_30")).unwrap();
+    let friend = fighter(&mut world, system, Vector::new(15300.0, 3000.0, -25000.0));
+    let both = |world: &mut World| {
+        (
+            asked(world, ship, ring, ids::GOTO),
+            asked(world, ship, friend, ids::FORMATION),
+        )
+    };
+    let offered = (EvaluateResult::Blocked, EvaluateResult::Blocked);
+    assert_eq!(both(&mut world), offered);
+    let eq = world.get_mut(ship).and_then(|o| o.equipped.as_deref_mut());
+    let eq = &mut eq.unwrap().equipment;
+    let slot = eq.find_first(types::ENGINE).expect("an engine");
+    let EquipKind::Engine(engine) = &mut eq.get_mut(slot).unwrap().kind else {
+        panic!("no engine");
+    };
+    engine.cruise_active = true;
+    let view = world.ai_view(ship).unwrap();
+    assert_eq!(view.cruise, Some((true, true)), "it charges");
+    assert_eq!(both(&mut world), offered);
+    world.use_tradelane(ship, true);
+    assert_eq!(
+        both(&mut world),
+        (EvaluateResult::Skip, EvaluateResult::Skip)
+    );
+}
+
 /// A station's bay door is a free part whose golem the dock animation moves
 /// (`CEqObj::update_docking_animations`' `EvalPlayback` and `AnimDB::Add`,
 /// D182): opening he01_08's (largestation1) first berth slides the

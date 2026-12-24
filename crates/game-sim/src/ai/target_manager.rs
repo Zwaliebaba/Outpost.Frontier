@@ -838,7 +838,7 @@ impl TargetManager {
                     slots.push((*h, v.clone()));
                 }
             }
-            if v.type_flags & 0xfdff != 0 && v.hit_points.0 == 0.0 {
+            if v.type_flags & 0xfdff != 0 && v.status() == 0.0 {
                 continue;
             }
             if job.allow_player_targeting == 0 && v.is_player {

@@ -584,6 +584,128 @@ fn a_ship_whose_place_is_gone_chooses_no_target() {
     assert_eq!(choose(&mut world, zone(77, 100.0, 1)), None);
 }
 
+/// PT220: a lane ring with its shield down reads status 0, so an NPC lets it
+/// be, whatever its hull has left.
+#[test]
+fn a_ring_with_its_shield_down_is_no_target() {
+    let mut world = OneShip::new();
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut choose = |ring_status: f32| {
+        world.others = vec![ObjectView {
+            id: 9,
+            class: class::SOLAR,
+            type_flags: 0x80,
+            position: Vector::new(10.0, 0.0, 0.0),
+            center: Vector::new(10.0, 0.0, 0.0),
+            hit_points: (1000.0, 1000.0),
+            ring_status: Some(ring_status),
+            ..ObjectView::default()
+        }];
+        world.ship.target = None;
+        let state = &mut m.state;
+        state.sys.targets.reset();
+        state.sys.targeting = super::target_manager::TargetManager::default();
+        let p = state.personality;
+        state.sys.update_attack_target_override(
+            &mut world,
+            7,
+            &p,
+            false,
+            [0; 3],
+            &mut state.pathfind,
+        );
+        world.ship.target
+    };
+    assert_eq!(choose(1.0), Some(9));
+    assert_eq!(choose(0.0), None);
+}
+
+/// A cancelled directive drops the follow leader too
+/// (`set_current_directive`, `common_behaviormanager.cpp:570`), also when
+/// the follow behaviour has lost its own.
+#[test]
+fn a_cancelled_order_drops_the_follow_leader() {
+    let mut world = OneShip::new();
+    world.others = vec![ObjectView {
+        id: 9,
+        class: class::SHIP,
+        type_flags: 0x1_0000,
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    }];
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let formation = &mut m.state.sys.formation;
+    formation.set_follow_leader(&mut world, 7, 7, Some(9));
+    formation.leader_suppressed = true;
+    m.set_current_directive(&mut world, 7, [0; 3], None);
+    assert_eq!(m.state.sys.formation.follow_leader, None);
+    assert!(!m.state.sys.formation.leader_suppressed);
+}
+
+/// `FaceBehavior`'s slot 21: a target that docks or leaves the system is let
+/// go of.
+#[test]
+fn a_ship_stops_facing_a_target_that_left() {
+    use super::behavior::{DockEvent, ids};
+    use super::face::FaceBehavior;
+    let mut world = OneShip::new();
+    let mut m = BehaviorManager::new(&mut world, 7);
+    m.state.behavior = ids::FACE;
+    let mut watched_after = |ship: u32| {
+        let face = m.behavior_mut(ids::FACE).and_then(|b| b.as_any_mut());
+        let face = face.and_then(|b| b.downcast_mut::<FaceBehavior>());
+        face.expect("the face behaviour").watcher_30 = Some(9);
+        let event = DockEvent {
+            ship,
+            ..DockEvent::default()
+        };
+        m.dock_event(&mut world, 7, &event);
+        let face = m.behavior_mut(ids::FACE).and_then(|b| b.as_any_mut());
+        face.and_then(|b| b.downcast_mut::<FaceBehavior>())
+            .and_then(|f| f.watcher_30)
+    };
+    assert_eq!(watched_after(8), Some(9));
+    assert_eq!(watched_after(9), None);
+}
+
+/// PT225: outside single player a player in formation reads the docking of
+/// its leader from the leader itself: its behaviour id and its target,
+/// within 1000 m of the player.
+#[test]
+fn a_docking_leader_is_seen_in_multiplayer() {
+    use super::behavior::ids;
+    let mut world = OneShip::new();
+    world.ship.is_player = true;
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut status = |behavior: i32, distance: f32, kind: u32| {
+        world.others = vec![
+            ObjectView {
+                id: 9,
+                class: class::SHIP,
+                type_flags: 0x1_0000,
+                behavior_id: behavior,
+                target: Some(10),
+                ..ObjectView::default()
+            },
+            ObjectView {
+                id: 10,
+                class: class::SOLAR,
+                type_flags: kind,
+                position: Vector::new(distance, 0.0, 0.0),
+                ..ObjectView::default()
+            },
+        ];
+        m.state.behavior = ids::FORMATION;
+        m.state.sys.formation.formation_leader = Some(9);
+        m.player_docking_probe(&mut world, 7, 1);
+        m.state.docking_port_status
+    };
+    assert_eq!(status(ids::DOCK, 900.0, 0x20), 1);
+    assert_eq!(status(ids::DOCK, 900.0, 0x80), 2);
+    assert_eq!(status(ids::DOCK, 1100.0, 0x20), 0);
+    assert_eq!(status(ids::GOTO, 900.0, 0x20), 0);
+}
+
 /// Slot 11 (PT180): a Go To leaves the mouse the player's ship
 /// (`IBehaviorManager`+0x168).
 #[test]

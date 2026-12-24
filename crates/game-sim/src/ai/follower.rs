@@ -792,7 +792,7 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FollowBehavior {
         let Some(target) = cx.target_view() else {
             return EvaluateResult::Skip;
         };
-        if cx.own().and_then(|v| v.cruise).is_some_and(|c| c.1) {
+        if cx.world.using_tradelane(cx.ship) {
             return EvaluateResult::Skip;
         }
         if object_type_or_zero(Some(&target)) & 0x7f_0000 != 0 {
@@ -1076,7 +1076,7 @@ impl<W: AiEnv + ?Sized> Behavior<W> for FormationBehavior {
         let (Some(own), Some(target)) = (cx.own(), cx.target_view()) else {
             return EvaluateResult::Skip;
         };
-        if own.cruise.is_some_and(|c| c.1) {
+        if cx.world.using_tradelane(cx.ship) {
             return EvaluateResult::Skip;
         }
         // `FollowerPlayerShipOrNull` and `bIsPlayer` (+0x2bd); a ship's

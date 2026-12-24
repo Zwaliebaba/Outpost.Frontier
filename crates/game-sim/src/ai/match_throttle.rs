@@ -6,8 +6,8 @@
 //! The state is the C++ object's own fields; the `BaseIdea` plumbing is
 //! the [`NavCx`] each call takes, as for [`super::move_idea::MoveIdea`].
 //! The system manager's `Timers.IsTimer4Active()` is a `bool` argument of
-//! [`MatchThrottle2Idea::update`]; the [`Idea`] implementation passes
-//! false (the timer table is not ported).
+//! [`MatchThrottle2Idea::update`], which its behaviours pass; the
+//! [`Idea`] implementation, which no behaviour runs, passes false.
 
 use neuron_core::math::Vector;
 

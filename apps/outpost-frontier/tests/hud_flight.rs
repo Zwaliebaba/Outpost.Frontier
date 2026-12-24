@@ -5783,6 +5783,26 @@ fn the_base_scene_of_mission_1b_returns_the_camera() {
     );
 }
 
+/// PT219: with Manhattan itself as the target the Dock order is taken, and
+/// the ship flies to the planet's docking ring and lands.
+#[test]
+fn the_player_docks_at_a_planet() {
+    // 1200 m before the ring, which is 4229 m before the planet's centre.
+    let start = MissionStart::Space {
+        system: "he01",
+        pos: [-33267, 0, -27610],
+        rotate: [0, 0, 0],
+    };
+    let script = "wait 60\nselect he01_01\nwait 5\n\
+                  command USER_MANEUVER_DOCK\nwait 900\n";
+    let triggers = ["keep_door_open"];
+    let edit = |save: &str| save.to_owned();
+    let run = fly_scene("m01-planet", (7, 2), &start, &triggers, &edit, script, 0);
+    let Some(out) = run else { return };
+    assert_eq!(out.lands.len(), 1, "{:?}", out.lands);
+    assert_eq!(out.base, neuron_core::id::create_id(b"he01_01_base"));
+}
+
 /// `Act_SetVibeOfferBaseHack` (Mission 2's `keep_door_open`): Manhattan's
 /// docking ring takes the player in whatever its people think of them; a
 /// player they hate is turned away without it.

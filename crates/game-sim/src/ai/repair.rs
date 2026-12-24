@@ -168,10 +168,7 @@ fn use_one<W: AiWorld + ?Sized>(world: &mut W, ship: W::Handle, equipment: u16) 
 /// `HullHelper::GetRatio`: `get_status(Health)`, which a negative ratio
 /// leaves at 0; 1 when it fails.
 fn hull_ratio<W: AiWorld + ?Sized>(world: &W, ship: W::Handle) -> f32 {
-    world.inspect(ship).map_or(1.0, |v| {
-        let ratio = r(e(v.hit_points.0) / e(v.hit_points.1));
-        if ratio < 0.0 { 0.0 } else { ratio }
-    })
+    world.inspect(ship).map_or(1.0, |v| v.status())
 }
 
 /// `ShieldHelper::GetRatio`: `get_shield_status(Health, bActive)`. A ship
