@@ -4522,3 +4522,146 @@ fn three_players_form_a_group_and_part() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// The two heavier guided weapons, from a ship that carries both: Ann's
+/// torpedo takes Bob's shield; her cruise disruptor ends his cruise and
+/// keeps his engine from another for five seconds. On a server without
+/// fights between players it only flies. The server and both clients
+/// agree on each.
+#[test]
+fn a_torpedo_hits_and_a_disruptor_ends_a_cruise() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    const TORPEDO: &str = "USER_LAUNCH_TORPEDOS";
+    const DISRUPTOR: &str = "USER_LAUNCH_CRUISE_DISRUPTORS";
+    let server = std::env::temp_dir().join(format!("outpost-torpedo-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        {
+            let link = ann.cx.core.link.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            let mut remote = ann.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let strings = logic.world.strings_mut();
+            let [one, two, hold] = ["HpTorpedo01", "HpTorpedo02", "BAY"]
+                .map(|name| strings.alloc(name.as_bytes(), false));
+            // The one ship with two of these mounts.
+            let ship = create_id(b"or_elite_msn01");
+            game_logic::player::set_ship_arch(&mut logic.cx(), id, ship);
+            for (name, at, count) in [
+                ("torpedo01_mark01", one, 1),
+                ("cruise_disruptor01_mark01", two, 1),
+                ("torpedo01_mark01_ammo", hold, 5),
+                ("cruise_disruptor01_mark01_ammo", hold, 5),
+            ] {
+                let arch = create_id(name.as_bytes());
+                let mounted = u8::from(at != hold);
+                let cx = &mut logic.cx();
+                game_logic::player::add_equipment(
+                    cx, id, arch, at, count, 1.0, mounted, false, true,
+                );
+            }
+        }
+        ann.frames(30);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 300);
+            let b = bob.ship();
+            // Bob's hull, shield, cruise and the time since it began, and
+            // the munitions in flight; `None` while the server and the
+            // clients differ (by more than a frame of the shield and the
+            // time).
+            let state = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let look = |w: &World| {
+                    let ship = w.get(w.find(b).unwrap()).unwrap();
+                    let mut equipment = ship.as_equipped().unwrap().equipment.iter();
+                    let engine = equipment.find_map(|e| match &e.kind {
+                        EquipKind::Engine(e) => Some((e.cruise_active, e.cruise_charge_elapsed)),
+                        _ => None,
+                    });
+                    let (cruise, since) = engine.unwrap();
+                    let objects = w.objects_in(create_id(b"he01")).into_iter();
+                    let guided = objects
+                        .filter_map(|h| w.get(h))
+                        .filter(|o| o.kind == ObjectKind::Guided);
+                    let hull = ship.simple.relative_health();
+                    let (_, shield, _) = shield_of(w, b);
+                    ((hull, cruise, guided.count()), shield, since)
+                };
+                let remote = ann.remote.borrow();
+                let served = look(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+                let sessions = [&ann.cx.core.session, &bob.cx.core.session];
+                let same = sessions.into_iter().all(|session| {
+                    let own = look(session.as_ref().unwrap().world_ref());
+                    let near = (own.1 - served.1).abs() < 1.5 && (own.2 - served.2).abs() < 0.1;
+                    own.0 == served.0 && near
+                });
+                same.then_some(served)
+            };
+            let place = Vector::new(15000.0, 3000.0, -25000.0);
+            let flying = |a: &Game<'_, '_>, b: &Game<'_, '_>, count| {
+                state(a, b).is_some_and(|s| s.0.2 == count)
+            };
+            ann.ui().cursor = (512, 384);
+            for (pvp, weapon) in [(true, TORPEDO), (true, DISRUPTOR), (false, DISRUPTOR)] {
+                {
+                    let mut remote = ann.remote.borrow_mut();
+                    let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                    logic.logic.server_world.forbid_pvp = !pvp;
+                }
+                put(ann, place, Vector::ZERO);
+                let ahead = Vector::new(place.x, place.y, place.z - 200.0);
+                put(bob, ahead, Vector::ZERO);
+                wait(ann, bob, 60);
+                let list = ann.ui().find_by_name(contact_list::NAME).unwrap();
+                let list = ann.ui().widget_mut::<contact_list::HudContactList>(list);
+                list.unwrap().pending_select = Some(b);
+                if weapon == DISRUPTOR {
+                    bob.press("USER_CRUISE");
+                    wait(ann, bob, 160);
+                }
+                wait(ann, bob, 10);
+                let before = state(ann, bob).expect("one state");
+                assert_eq!(before.0.1, weapon == DISRUPTOR, "the cruise");
+                ann.press(weapon);
+                both(ann, bob, "munition", 30, |a, b| flying(a, b, 1));
+                both(ann, bob, "blast", 400, |a, b| flying(a, b, 0));
+                wait(ann, bob, 5);
+                let ((_, cruise, _), shield, since) = state(ann, bob).expect("one state");
+                if weapon == TORPEDO {
+                    assert!(before.1 - shield > 500.0, "{shield}");
+                } else {
+                    assert_eq!(cruise, !pvp);
+                    assert_eq!(since < -4.0, pvp, "{since}");
+                }
+            }
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
