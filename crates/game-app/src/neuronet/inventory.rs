@@ -2801,7 +2801,9 @@ impl NnInventory {
     ) {
         let ship = self.ship_arch_id;
         let damage = damaged.then(|| Rc::clone(&self.input.ship_damage));
-        self.with_ship_view(ui, |view| *view = ShipHardpoints::default());
+        // `Reset` and `LoadShip` leave the hardpoint list, which only
+        // `BuildHardpointList` makes.
+        self.with_ship_view(ui, |view| view.reload(ShipHardpoints::default()));
         if let Some(view) = self
             .ship_view
             .and_then(|v| ui.widget_mut::<ShipViewControl>(v))
@@ -2816,7 +2818,7 @@ impl NnInventory {
         self.ship_loadout.clear();
         if model.ship_arch_id == ship {
             self.with_ship_view(ui, |view| {
-                *view = model.view();
+                view.reload(model.view());
                 view.load_equipment(attached_hardpoints(loadout));
             });
             // `ShipView->LoadShip(ship, true, flag)` and `LoadEquipment(source)`.
@@ -3255,7 +3257,7 @@ impl NnInventory {
     /// server and pays) and the partner's `+0x4e5` cleared and `+0x3b8`
     /// set. The equipment dealer's good goes onto the partner's hint
     /// hardpoint (with the mount sound, the "mounted" voice and, for a gun
-    /// needing no ammunition, weapon group 0), into the bay mounted (a
+    /// needing no ammunition, weapon group 0), into the bay mounted (the
     /// single cargo-bay item with nothing of its class equipped, "mounted")
     /// or into the hold ("loaded_into_cargo_hold"); the other dealers' into
     /// the hold with no voice. The good's ammunition package follows.
@@ -6795,6 +6797,7 @@ pub fn restore_player_ship_view(ui: &mut Ui, dealer: NodeId) {
         if let Some(hull) = &package {
             p.load_ship_from(ui, &rows, &hull.model, true);
         }
+        let _ = p.with_ship_view(ui, ShipHardpoints::build_list);
         p.transfer_equipment_from_dealer(ui, pid);
         p.update(ui, pid);
     });
@@ -8068,6 +8071,26 @@ mod tests {
         window.load_ship(&mut ui);
         let _ = window.with_ship_view(&mut ui, ShipHardpoints::build_list);
         (ui, window)
+    }
+
+    /// PT294: the view's hardpoint list is made with the window
+    /// (`BuildHardpointList`), and the loads of the ship that follow (a
+    /// dealer's opening, a sale) leave it.
+    #[test]
+    fn a_ship_loaded_again_keeps_its_hardpoint_rows() {
+        let (mut ui, mut window) = armed_window(12.0);
+        let rows = |ui: &Ui, window: &NnInventory| {
+            let view = ui.widget::<ShipViewControl>(window.ship_view.unwrap());
+            view.unwrap().hardpoints.list().to_vec()
+        };
+        let made = rows(&ui, &window);
+        assert_eq!(made.len(), 2);
+        window.load_ship(&mut ui);
+        assert_eq!(rows(&ui, &window), made);
+        window.mode = 0;
+        window.selected_index = 0;
+        let item = window.selected_loadout_item(&ui);
+        assert_eq!(item.map(|i| i.id), Some(1), "the mounted gun's row");
     }
 
     fn card_requests(ui: &mut Ui) -> Vec<(u32, bool)> {
