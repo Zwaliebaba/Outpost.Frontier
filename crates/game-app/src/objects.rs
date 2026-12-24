@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::environment::fields::{FieldOptions, SpaceNebula, find_nebula};
 use crate::equip_light::LightSeed;
 use game_sim::data::spatial::{self, BspPartition};
 use game_sim::data::zone::query::Sphere;
@@ -670,6 +671,17 @@ impl ClientPartition {
     }
 }
 
+/// A ship's clock after a look (`Slot1b8`'s end): the period taken off on
+/// the x87 while it is still above it, then stored.
+#[allow(clippy::cast_possible_truncation)]
+fn clock_after(clock: f32, period: f32) -> f32 {
+    let (mut left, period) = (f64::from(clock), f64::from(period));
+    while left > period {
+        left -= period;
+    }
+    left as f32
+}
+
 /// The buckets `ClientObjDb_UpdateAll` walks before the solars.
 const UPDATED_FIRST: [ClientObjectKind; 5] = [
     ClientObjectKind::Ship,
@@ -716,6 +728,51 @@ pub struct ClientObjects {
     pub light_seeds: BTreeMap<GameobjKey, Vec<LightSeed>>,
     /// The objects `Slot15c(true)` marked ([`ClientObjects::mark_done`]).
     done: std::collections::BTreeSet<GameobjKey>,
+    /// The objects registered, and those gone, since the space state last
+    /// took them ([`crate::effect_refs`]).
+    made: Vec<Made>,
+    gone: Vec<GameobjKey>,
+    /// The nebula each object that can have one keeps
+    /// ([`ClientObjects::own_nebula`]).
+    own_nebulae: BTreeMap<GameobjKey, OwnNebula>,
+    /// The last [`ClientObjects::construct_ship`]'s draw, the clock the next
+    /// ship registered starts at.
+    ship_clock: f32,
+}
+
+/// `FClientGameobj`'s `DrawStateA`, `DrawStateB` and `Field_0x34`: the
+/// nebula the object was last found in, its depth in it, and the clock of
+/// the next look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OwnNebula {
+    /// Its place in the system's list.
+    nebula: Option<usize>,
+    /// `StarSysFindNebula`'s factor.
+    depth: f32,
+    /// `Field_0x34`.
+    clock: f32,
+    /// Where an object that looks once stood as it was made, until the
+    /// next [`ClientObjects::update_nebulae`] keeps the answer: the port
+    /// makes a system's solars before its nebulae.
+    made_at: Option<Vector>,
+}
+
+/// What an object's making has [`crate::effect_refs`] reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// A registered object.
+    Object(GameobjKey),
+    /// A debris piece's own explosion.
+    DebrisExplosion(GameobjKey, u32),
+}
+
+impl Made {
+    /// The object made.
+    pub(crate) fn key(self) -> GameobjKey {
+        match self {
+            Made::Object(key) | Made::DebrisExplosion(key, _) => key,
+        }
+    }
 }
 
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
@@ -774,13 +831,108 @@ impl AttitudeCache {
 impl ClientObjects {
     /// `FClientShipGameobj::FClientShipGameobj`'s draw: its `+0x34` is
     /// `rand() / 32768` (`client_gameobj.cpp`), drawn as each client ship is
-    /// constructed. Nothing ported reads the field yet; the draw keeps the
-    /// shared sequence in step (D1421).
+    /// constructed: the clock its first look for a nebula starts at
+    /// ([`ClientObjects::update_nebulae`]), which the next ship registered
+    /// takes. The draw is in the shared sequence (D1421).
     #[track_caller]
-    pub fn construct_ship(&mut self) -> f32 {
+    pub fn construct_ship(&mut self) {
         #[allow(clippy::cast_possible_truncation)]
         let field = (f64::from(self.rand.rand()) * 3.051_757_812_5e-5) as f32;
-        field
+        self.ship_clock = field;
+    }
+
+    /// `Slot18c`: the nebula the object keeps, as its place in `nebulae`,
+    /// and the object's depth in it; none and 0 for an object that never
+    /// looks (an asteroid, a bullet) or has not looked yet.
+    #[must_use]
+    pub fn own_nebula(
+        &self,
+        key: GameobjKey,
+        nebulae: &[SpaceNebula],
+        options: FieldOptions,
+    ) -> (Option<usize>, f32) {
+        match self.own_nebulae.get(&key) {
+            Some(own) => match own.made_at {
+                Some(at) => find_nebula(nebulae, options, at.to_words(), None),
+                None => (own.nebula, own.depth),
+            },
+            None => (None, 0.0),
+        }
+    }
+
+    /// The objects' slot 110 (`Slot1b8`) in `ClientObjDb_UpdateAll`. A ship
+    /// looks for its nebula each time its clock passes 1 s, the player's
+    /// ship 0.5 s, or 0.1 s while it is partly in one, the nebula it kept
+    /// asked first; `in_tunnel` (jump states 2 and 3) leaves it none. A
+    /// missile, a mine or a counter-measure looks once, in its first
+    /// update. A solar, loot or debris looked where it was made. An object
+    /// marked done is not updated (`Slot158`).
+    pub fn update_nebulae(
+        &mut self,
+        view: &dyn ObjectView,
+        nebulae: &[SpaceNebula],
+        options: FieldOptions,
+        player: Option<GameobjKey>,
+        in_tunnel: &dyn Fn(u32) -> bool,
+        dt: f32,
+    ) {
+        let mut own_nebulae = std::mem::take(&mut self.own_nebulae);
+        for (&key, own) in &mut own_nebulae {
+            if let Some(at) = own.made_at.take() {
+                (own.nebula, own.depth) = find_nebula(nebulae, options, at.to_words(), None);
+                continue;
+            }
+            let Some(object) = self.get(key).filter(|_| !self.is_done(key)) else {
+                continue;
+            };
+            let position = || view.pose(object).map(|p| p.position.to_words());
+            match object.kind {
+                ClientObjectKind::Ship => {
+                    own.clock += dt;
+                    if in_tunnel(object.id) {
+                        (own.nebula, own.depth) = (None, 0.0);
+                        continue;
+                    }
+                    let period: f32 = if player != Some(key) {
+                        1.0
+                    } else if own.depth > 0.0 && own.depth < 1.0 {
+                        0.1
+                    } else {
+                        0.5
+                    };
+                    if own.clock > period
+                        && let Some(at) = position()
+                    {
+                        (own.nebula, own.depth) = find_nebula(nebulae, options, at, own.nebula);
+                        own.clock = clock_after(own.clock, period);
+                    }
+                }
+                ClientObjectKind::Guided
+                | ClientObjectKind::Mine
+                | ClientObjectKind::CounterMeasure
+                    if own.clock == 0.0 =>
+                {
+                    if let Some(at) = position() {
+                        (own.nebula, own.depth) = find_nebula(nebulae, options, at, None);
+                        own.clock = 1.0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.own_nebulae = own_nebulae;
+    }
+
+    /// `Slot190`, which `StarSysLeave` calls on the player's ship: the
+    /// nebula it kept is forgotten and its clock set to 10 s, so it looks
+    /// again in its first update in the next system.
+    pub fn forget_nebula(&mut self, key: GameobjKey) {
+        if let Some(own) = self.own_nebulae.get_mut(&key) {
+            *own = OwnNebula {
+                clock: 10.0,
+                ..OwnNebula::default()
+            };
+        }
     }
 
     /// `EquippedObjCreateEquipFx`'s light wrappers for a newly created ship
@@ -886,8 +1038,58 @@ impl ClientObjects {
                 }
             }
         }
+        // The nebula the object keeps: a ship's clock starts at its
+        // constructor's draw, a solar (`Slot170`, its section's load), loot
+        // and debris (their set-up) look here and now.
+        match object.kind {
+            ClientObjectKind::Ship => {
+                let clock = std::mem::take(&mut self.ship_clock);
+                self.own_nebulae.insert(
+                    key,
+                    OwnNebula {
+                        clock,
+                        ..OwnNebula::default()
+                    },
+                );
+            }
+            ClientObjectKind::Solar | ClientObjectKind::Loot | ClientObjectKind::Object => {
+                let made_at = view.pose(&object).map(|p| p.position);
+                self.own_nebulae.insert(
+                    key,
+                    OwnNebula {
+                        made_at,
+                        ..OwnNebula::default()
+                    },
+                );
+            }
+            ClientObjectKind::Guided
+            | ClientObjectKind::Mine
+            | ClientObjectKind::CounterMeasure => {
+                self.own_nebulae.insert(key, OwnNebula::default());
+            }
+            ClientObjectKind::Beam
+            | ClientObjectKind::Asteroid
+            | ClientObjectKind::DynamicAsteroid => {}
+        }
         self.buckets[object.kind.index()].push((key, object));
+        self.made.push(Made::Object(key));
         key
+    }
+
+    /// A debris piece's own explosion (`FClientDebrisGameobj::Init`), which
+    /// it references.
+    pub(crate) fn note_debris_explosion(&mut self, key: GameobjKey, explosion: u32) {
+        self.made.push(Made::DebrisExplosion(key, explosion));
+    }
+
+    /// The objects registered since the last call, in order.
+    pub(crate) fn take_made(&mut self) -> Vec<Made> {
+        std::mem::take(&mut self.made)
+    }
+
+    /// The objects gone since the last call.
+    pub(crate) fn take_gone(&mut self) -> Vec<GameobjKey> {
+        std::mem::take(&mut self.gone)
     }
 
     /// `ClientObjDb_Unregister`: the object unlinked from its bucket, and a
@@ -896,8 +1098,10 @@ impl ClientObjects {
     pub fn unregister(&mut self, key: GameobjKey) -> Option<ClientObject> {
         let (bucket, at) = self.locate(key)?;
         let (_, object) = self.buckets[bucket].remove(at);
+        self.gone.push(key);
         self.attitude_cache.forget(key);
         self.light_seeds.remove(&key);
+        self.own_nebulae.remove(&key);
         self.done.remove(&key);
         if object.kind == ClientObjectKind::Solar {
             if let Some(at) = self.large_solars.iter().position(|&k| k == key) {
@@ -1193,10 +1397,13 @@ impl ClientObjects {
     /// the large-solar list emptied and the partition freed.
     pub fn clear_except(&mut self, keep: &[GameobjKey]) {
         for list in &mut self.buckets {
+            let gone = list.iter().map(|(k, _)| *k).filter(|k| !keep.contains(k));
+            self.gone.extend(gone);
             list.retain(|(k, _)| keep.contains(k));
         }
         self.attitude_cache.retain(keep);
         self.light_seeds.retain(|k, _| keep.contains(k));
+        self.own_nebulae.retain(|k, _| keep.contains(k));
         self.done.retain(|k| keep.contains(k));
         self.large_solars.clear();
         self.free_spatial();
@@ -1257,6 +1464,102 @@ mod tests {
             handle: None,
             remote_physics: false,
         }
+    }
+
+    /// Two spherical nebulae of radius 1000 that overlap between 0 and
+    /// 1000, each 100 deep at its edge.
+    fn overlapping() -> Vec<SpaceNebula> {
+        [0.0, 1000.0]
+            .map(|x| {
+                let mut zone = game_sim::data::zone::Zone::new(0);
+                zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+                zone.size = Vector::new(1000.0, 1000.0, 1000.0);
+                zone.pos = Vector::new(x, 0.0, 0.0);
+                SpaceNebula::new(zone, 100.0, 0.0)
+            })
+            .into()
+    }
+
+    const ON: FieldOptions = FieldOptions {
+        effects: true,
+        nebula: true,
+    };
+
+    /// PT292: `FClientShipGameobj::Slot1b8`. A ship looks once its clock,
+    /// begun at its constructor's draw, passes 1 s, and keeps the nebula it
+    /// was in where two overlap; none in the jump tunnel.
+    #[test]
+    fn a_ship_looks_for_its_nebula_once_a_second() {
+        let list = overlapping();
+        let at = |x| Poses(vec![(1, pose(x, 5.0, 1, 0))]);
+        let mut db = ClientObjects {
+            ship_clock: 0.25,
+            ..ClientObjects::default()
+        };
+        let ship = db.register(object(1, ClientObjectKind::Ship), &at(1500.0));
+        assert_eq!(db.ship_clock, 0.0, "taken by the ship");
+        let mut step = |x: f32, dt: f32, tunnel: bool| {
+            db.update_nebulae(&at(x), &list, ON, None, &|_| tunnel, dt);
+            db.own_nebula(ship, &list, ON)
+        };
+        assert_eq!(step(1500.0, 0.75, false), (None, 0.0), "at 1 s, not past");
+        assert_eq!(step(1500.0, 0.25, false), (Some(1), 1.0));
+        // Kept between the looks, whatever the ship does.
+        assert_eq!(step(5000.0, 0.5, false), (Some(1), 1.0));
+        // Then the kept nebula goes first: the list's order alone answers
+        // the other.
+        assert_eq!(step(500.0, 0.5, false), (Some(1), 1.0));
+        assert_eq!(find_nebula(&list, ON, [500.0, 0.0, 0.0], None).0, Some(0));
+        assert_eq!(step(500.0, 0.0, true), (None, 0.0), "in the tunnel");
+        assert_eq!(step(500.0, 1.0, false), (Some(0), 1.0));
+    }
+
+    /// The player's ship looks each half second, each tenth while partly in
+    /// a nebula, and at once after a system's change (`Slot190`).
+    #[test]
+    fn the_players_ship_looks_more_often() {
+        let list = overlapping();
+        let at = |x| Poses(vec![(1, pose(x, 5.0, 1, 0))]);
+        let mut db = ClientObjects::default();
+        let ship = db.register(object(1, ClientObjectKind::Ship), &at(0.0));
+        let step = |db: &mut ClientObjects, x: f32, dt: f32| {
+            db.update_nebulae(&at(x), &list, ON, Some(ship), &|_| false, dt);
+            db.own_nebula(ship, &list, ON)
+        };
+        assert_eq!(step(&mut db, -950.0, 0.5), (None, 0.0));
+        assert_eq!(step(&mut db, -950.0, 0.0625), (Some(0), 0.5));
+        assert_eq!(step(&mut db, -925.0, 0.0625), (Some(0), 0.75), "past 0.1 s");
+        assert_eq!(step(&mut db, -500.0, 0.0625), (Some(0), 0.75));
+        assert_eq!(step(&mut db, -500.0, 0.0625), (Some(0), 1.0));
+        assert_eq!(step(&mut db, 5000.0, 0.25), (Some(0), 1.0), "half a second");
+        db.forget_nebula(ship);
+        assert_eq!(db.own_nebula(ship, &list, ON), (None, 0.0));
+        assert_eq!(step(&mut db, 1500.0, 0.0), (Some(1), 1.0));
+    }
+
+    /// `ProjectileLazyNebula`: a missile looks in its first update only; a
+    /// solar keeps what it found where it was made, before the list of
+    /// nebulae is there too; an asteroid has none.
+    #[test]
+    fn the_other_objects_look_once() {
+        let list = overlapping();
+        let at = |x| Poses((1..=3).map(|id| (id, pose(x, 5.0, 1, 0))).collect());
+        let mut db = ClientObjects::default();
+        let [missile, solar, rock] = [
+            (1, ClientObjectKind::Guided),
+            (2, ClientObjectKind::Solar),
+            (3, ClientObjectKind::Asteroid),
+        ]
+        .map(|(id, kind)| db.register(object(id, kind), &at(-500.0)));
+        let own =
+            |db: &ClientObjects| [missile, solar, rock].map(|key| db.own_nebula(key, &list, ON).0);
+        assert_eq!(own(&db), [None, Some(0), None]);
+        db.update_nebulae(&at(1500.0), &list, ON, None, &|_| false, 0.0);
+        assert_eq!(own(&db), [Some(1), Some(0), None]);
+        db.update_nebulae(&at(-500.0), &list, ON, None, &|_| false, 5.0);
+        assert_eq!(own(&db), [Some(1), Some(0), None]);
+        db.unregister(missile);
+        assert_eq!(own(&db), [None, Some(0), None]);
     }
 
     #[test]

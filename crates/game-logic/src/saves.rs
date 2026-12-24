@@ -37,6 +37,7 @@ use std::path::PathBuf;
 
 use neuron_core::hash::c_str;
 use neuron_server::account::AccountsRoot;
+use neuron_server::save_files::{FailedSave, Failure, Save, SaveFiles};
 
 use crate::cheats::LocalTime;
 use crate::host_clock::HostClock;
@@ -197,6 +198,8 @@ pub struct Saves {
     /// writes no saves. The host sets it to the root its
     /// [`crate::login::ServerFiles`] name.
     pub accounts: Option<AccountsRoot>,
+    /// The saves' files, written on a thread of their own.
+    pub files: SaveFiles,
     /// The local clock: the machine's, or a test's.
     pub clock: Box<dyn LocalClock>,
     /// The file the writer last opened (`GServerLastSavePath`), which
@@ -208,6 +211,7 @@ impl Default for Saves {
     fn default() -> Self {
         Self {
             accounts: None,
+            files: SaveFiles::default(),
             clock: Box::new(HostClock),
             last_save_path: None,
         }
@@ -215,9 +219,10 @@ impl Default for Saves {
 }
 
 /// `PlayerData_SerializeToFile` with the server's storage and clock: the
-/// `tstamp` and the cheat log take the local time, and the path the writer
-/// opened becomes the last save path. False when nothing was written,
-/// also for a server without an accounts folder.
+/// `tstamp` and the cheat log take the local time, and the save's path
+/// becomes the last save path. False when nothing is written, also for a
+/// server without an accounts folder; a write that fails is told later
+/// ([`collect_failures`]).
 pub fn serialize(
     cx: &mut Cx<'_>,
     session: u32,
@@ -245,12 +250,32 @@ pub fn serialize(
             cx.logic.saves.last_save_path = Some(path);
             true
         }
-        // The C++ keeps the path once the file is open, before it writes.
-        SaveOutcome::WriteFailed(path) => {
-            cx.logic.saves.last_save_path = Some(path);
-            false
+        SaveOutcome::NoPlayer | SaveOutcome::Refused => false,
+    }
+}
+
+/// What became of the saves since the last call: one that could not be
+/// written is reported and, in single player, counts as the slot's save
+/// failure. The original knows it at once, the port at the next step.
+pub fn collect_failures(cx: &mut Cx<'_>) {
+    for FailedSave {
+        path,
+        owner,
+        failure,
+    } in cx.logic.saves.files.failed()
+    {
+        let path = path.display();
+        let (line, text) = match failure {
+            Failure::Open => (
+                0xad4,
+                format!("*** WARNING: Failed to open {path} for writing"),
+            ),
+            Failure::Write => (0xc6d, format!("*** WARNING: Error writing {path}")),
+        };
+        cx.logic.reports.push(crate::login::PLAYER_DB, line, text);
+        if let Some(slot) = owner.and_then(|session| cx.logic.players.get_mut(session)) {
+            slot.save_failure_count += 1;
         }
-        SaveOutcome::NoPlayer | SaveOutcome::Refused | SaveOutcome::OpenFailed(_) => false,
     }
 }
 
@@ -272,7 +297,7 @@ fn free_save_name(cx: &mut Cx<'_>, accounts: &AccountsRoot, account: &[u16]) -> 
         // must exist for the name to be free.
         let missing = std::fs::symlink_metadata(&probe)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        if missing && dir.is_dir() {
+        if missing && !cx.logic.saves.files.is_waiting(&probe) && dir.is_dir() {
             return candidate.into_bytes();
         }
         seed = seed.wrapping_add(1);
@@ -286,8 +311,8 @@ fn free_save_name(cx: &mut Cx<'_>, accounts: &AccountsRoot, account: &[u16]) -> 
 /// `PlayerData_SaveGame(slot, name, description, strid)`: a named save
 /// keeps the name up to its first `.` (of at most 0x200 bytes); an unnamed
 /// one takes a free `Save%04x` ([`free_save_name`]). The writer then saves
-/// the slot under that name; on success the file is read back into the
-/// slot's characters (`PlayerData_ReloadSavedCharacter`), otherwise the
+/// the slot under that name; the save is read back into the
+/// slot's characters (`PlayerData_ReloadSavedCharacter`). Without one the
 /// slot counts a save failure.
 pub fn save_game(
     cx: &mut Cx<'_>,
@@ -326,7 +351,7 @@ pub fn save_game(
 
 /// `PlayerData_MissionSave(slot, strid)`: an unnamed save with the text id
 /// ([`save_game`]), then the file written copied over the account's
-/// `AutoSave.fl` (`CopyFileA`, overwriting); the copy's success.
+/// `AutoSave.fl` (`CopyFileA`, overwriting); false without a save.
 pub fn mission_save(cx: &mut Cx<'_>, session: u32, descrip_strid: u32) -> bool {
     if !save_game(cx, session, b"", None, descrip_strid) {
         return false;
@@ -348,7 +373,16 @@ pub fn mission_save(cx: &mut Cx<'_>, session: u32, descrip_strid: u32) -> bool {
     let destination = accounts
         .account_dir(&account)
         .join(format!("{AUTOSAVE_NAME}.fl"));
-    std::fs::copy(source, destination).is_ok()
+    let Ok(bytes) = cx.logic.saves.files.read(&source) else {
+        return false;
+    };
+    cx.logic.saves.files.write(Save {
+        path: destination,
+        temp: None,
+        bytes,
+        owner: None,
+    });
+    true
 }
 
 /// `PlayerData_AutoSave(slot)`.

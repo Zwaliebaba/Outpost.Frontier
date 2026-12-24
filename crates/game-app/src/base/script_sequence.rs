@@ -901,6 +901,12 @@ impl GfScript {
         };
         if !self.finished {
             if self.paused {
+                // Its sounds do not start while it is paused.
+                for object in self.spawned.iter().flatten() {
+                    if let ComponentKind::Sound(sound) = &mut object.borrow_mut().kind {
+                        sound.script_paused = true;
+                    }
+                }
                 let clock = engine.clock();
                 engine.player.tick(self.duration.wrapping_sub(clock));
                 if self.fade {

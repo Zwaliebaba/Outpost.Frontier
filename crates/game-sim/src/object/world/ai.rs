@@ -189,7 +189,78 @@ impl World {
         {
             return (radius, center);
         }
-        (core.upper_limit_radius, center)
+        let radius = core.upper_limit_radius;
+        let reach = o.physical.reach;
+        (if reach > radius { reach } else { radius }, center)
+    }
+
+    /// `CSolar::cache_physical_props` (`common_csolar.cpp:228`): a solar's
+    /// physical radius counts the objects on it as well
+    /// (`PhySys::GetRadiusR(this, true)`), its free parts among them. The
+    /// reference keeps the value until the solar's own body moves, so a
+    /// gate's is the one with its doors closed: it is worked out as the
+    /// solar is made.
+    pub(crate) fn cache_solar_reach(&mut self, h: ObjHandle) {
+        let (_, center) = self.physical_sphere(h);
+        let instance = self.get(h).and_then(|o| o.engine.instance);
+        let reach = self.solar_children_radius(center, h, instance);
+        if let Some(o) = self.get_mut(h) {
+            o.physical.reach = reach;
+        }
+    }
+
+    /// `PhySys_GetChildrenRadius` with the children included and the hull
+    /// slot clear, as a solar's core passes it: a free part counts with its
+    /// core's radius (control mode 1), a welded object with its place alone
+    /// (mode 2), each widened by what hangs on it.
+    fn solar_children_radius(
+        &self,
+        center: Vector,
+        owner: ObjHandle,
+        instance: Option<InstanceId>,
+    ) -> f32 {
+        let mut max = 0.0f32;
+        let mut cursor = None;
+        while let Some(child) = self.scene.related_instance(instance, 1, cursor) {
+            cursor = Some(child);
+            let sphere = match self.instances.get(&child) {
+                Some(&o) if o != owner => Some((0.0, self.physical_sphere(o).1, o)),
+                _ => self
+                    .free_part_sphere(owner, child)
+                    .map(|(radius, c)| (radius, c, owner)),
+            };
+            let candidate = match sphere {
+                Some((own, c, object)) => {
+                    let below = self.solar_children_radius(c, object, Some(child));
+                    let radius = if below > own { below } else { own };
+                    let dx = f64::from(c.x) - f64::from(center.x);
+                    let dy = f64::from(c.y) - f64::from(center.y);
+                    let dz = f64::from(c.z) - f64::from(center.z);
+                    f64::from(radius) + ((dz * dz + dx * dx) + dy * dy).sqrt()
+                }
+                None => f64::from(self.solar_children_radius(center, owner, Some(child))),
+            };
+            if candidate > f64::from(max) {
+                max = candidate as f32;
+            }
+        }
+        max
+    }
+
+    /// The core's radius and the mass centre of the free part whose root is
+    /// `instance`.
+    fn free_part_sphere(&self, owner: ObjHandle, instance: InstanceId) -> Option<(f32, Vector)> {
+        let o = self.get(owner)?;
+        let is_root = |p: &&crate::object::FreePart| {
+            p.part_map
+                .first()
+                .is_some_and(|e| e.instance == Some(instance))
+        };
+        let part = o.physical.free_parts.iter().find(is_root)?;
+        let w = self.physics(o.physical.system)?;
+        let (m, t) = w.object_matrix(part.body)?;
+        let center = super::turret::physics_center_of_mass(&m, t, part.mass_center);
+        Some((w.core(part.body)?.upper_limit_radius, center))
     }
 
     /// `PhySys_GetChildrenRadius(center, owner, instance)`: the largest

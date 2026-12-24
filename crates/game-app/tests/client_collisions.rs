@@ -428,6 +428,33 @@ fn a_shield_that_is_back_takes_the_shots_again() {
     assert_eq!(struck(&mut world), shield, "the shield is back");
 }
 
+/// PT296, PT297: a ray meets a ship's shield and then its hull, a hit each
+/// (`FindRayCollisions` takes one per ledge). The rays to the sun and the
+/// aim of the guns both pass over the shield's, so a shielded ship hides
+/// the sun behind it and is what the crosshair is on.
+#[test]
+fn a_ray_meets_a_ship_in_its_shield() {
+    use game_app::hud::targetable_objects::aim::camera_ray_pick_to;
+    use game_app::objects::ObjectView;
+    let Some((mut world, system)) = world_of(false) else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let id = world.get(target).expect("the ship").simple.id;
+    let (from, to) = (Vector::ZERO, Vector::new(0.0, 0.0, -1000.0));
+    let hits = world.sun_ray_hits(system, from, to);
+    assert!(hits.iter().all(|h| h.object == id));
+    assert!(hits[0].shield, "the shield first");
+    assert!(hits.iter().any(|h| !h.shield), "then the hull");
+
+    let mut camera = neuron_client::ui::camera::Camera::default();
+    camera.world_pos = from;
+    let aim = camera_ray_pick_to(&world, &camera, system, to, None, false);
+    assert_eq!(aim.object, Some(target), "the crosshair is on the ship");
+    assert!(aim.distance < 200.0, "on its hull: {}", aim.distance);
+}
+
 /// D1423: the player's ship shows its own surface hit only with
 /// `SURFACE_HIT_EFFECTS` on and its splash only with `SPLASH_HIT_EFFECTS`
 /// on (off by default); another ship shows both, and the picks draw the

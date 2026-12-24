@@ -1148,9 +1148,12 @@ impl Partners {
     fn first_other_caller(&self, port: &Draws, cpp: &Draws) -> Option<(u32, usize)> {
         shared_frames(port, cpp).find_map(|f| {
             let (p, c) = (draws_in(port, f), draws_in(cpp, f));
+            // Only a frame with equal counts has made its callers partners.
+            if p.len() != c.len() {
+                return None;
+            }
             let other = |(&p, &c): (&u32, &u32)| self.seldom(p, c) && self.seldom(c, p);
-            let at = p.iter().zip(c).position(other)?;
-            (p.len() == c.len()).then_some((f, at))
+            Some((f, p.iter().zip(c).position(other)?))
         })
     }
 }
@@ -1191,6 +1194,9 @@ fn a_frame_with_other_draws_is_found() {
         "1x F [Common.dll+10]; 2x F [Common.dll+30]"
     );
     assert_eq!(first_other_count(&port, &port), None);
+    // A caller only in frames with other counts has no partner.
+    let (alone, one) = (Draws::from([(0, vec![7, 8])]), Draws::from([(0, vec![9])]));
+    assert_eq!(partners.first_other_caller(&alone, &one), None);
 }
 
 /// The landings (`SendServerLand`) of an `iclient.jsonl`: `f<frame>` and

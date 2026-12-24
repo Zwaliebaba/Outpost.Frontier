@@ -496,6 +496,7 @@ fn single_player_savegame_carries_its_character_id() {
     let _ = std::fs::remove_file(&path);
     let message = ToServer::Client(ClientMessage::SaveGame(packet));
     assert!(session::route(&mut cx, &files, 1, &message));
+    cx.logic.saves.files.finish();
     let text = std::fs::read(&path).expect("the save");
     let description = neuron_core::util::wide_hex::wide_to_hex(&w("A save"));
     let text = String::from_utf8_lossy(&text).into_owned();

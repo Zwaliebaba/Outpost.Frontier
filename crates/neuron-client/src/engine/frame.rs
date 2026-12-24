@@ -749,7 +749,7 @@ impl<B: Backend + 'static> Engine<B> {
                                 device: &mut shading.device,
                                 handles: &shading.handles,
                             };
-                            draw_fan_run(&mut self.win3d, &mut pipe, camera, run);
+                            draw_fan_run(&mut self.win3d, &mut self.lights, &mut pipe, camera, run);
                             report.backdrop_fans += run.fans.len();
                         }
                         continue;
@@ -901,7 +901,13 @@ impl<B: Backend + 'static> Engine<B> {
                                 handles: &shading.handles,
                             };
                             for run in runs {
-                                draw_fan_run(&mut self.win3d, &mut pipe, &mut clipped, run);
+                                draw_fan_run(
+                                    &mut self.win3d,
+                                    &mut self.lights,
+                                    &mut pipe,
+                                    &mut clipped,
+                                    run,
+                                );
                                 report.backdrop_fans += run.fans.len();
                             }
                             // `DrainBucket` sets the depth states before
@@ -1784,9 +1790,11 @@ fn drain_order(in_field: bool) -> &'static [DrainStage] {
 /// A run of the owner's fans (`DrawFogShell`, `DrawBoltsPass`,
 /// `CliAsteroidDrawFarPiece`): its fog and alpha reference set, its fans
 /// drawn as [`draw_backdrop_fans`] draws them, then the alpha reference
-/// back, blending off and, after a fog of its own, the fog off.
+/// back, blending off and, after a fog of its own, the fog off; one of a
+/// nebula leaves no lights and white ambient light.
 fn draw_fan_run<B: Backend>(
     layer: &mut Win3dLayer,
+    lights: &mut super::lights::EngineLights,
     pipe: &mut FfPipeline<'_, B>,
     camera: &mut dyn Camera,
     run: &super::FanRun,
@@ -1807,6 +1815,10 @@ fn draw_fan_run<B: Backend>(
     }
     if matches!(run.fog, super::FanFog::Linear(_)) {
         layer.disable(pipe, capability::FOG);
+    }
+    if run.leaves_white {
+        lights.clear_registered(&mut pipe.device.lights);
+        pipe.set_render_state(RS_AMBIENT, AMBIENT_WHITE);
     }
 }
 
@@ -2531,6 +2543,7 @@ mod field_fan_tests {
             fans: vec![fan((5, 6))],
             fog,
             alpha_ref: Some(mark),
+            leaves_white: false,
         };
         let queued = |pass, key, mark| QueuedFans {
             pass,

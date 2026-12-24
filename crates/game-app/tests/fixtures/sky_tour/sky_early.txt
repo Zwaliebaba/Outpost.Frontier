@@ -1,0 +1,20 @@
+# Oracle script of the sky tour (../sky_tour.txt): as sky.txt, for a place with ships near it or in a
+# zone that damages the player: both shots within two seconds of the entry, before the arrival
+# caption shows.
+
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 40
+dump ahead
+command USER_REARVIEW_CAMERA_MODE down
+wait 15
+dump behind
+command USER_REARVIEW_CAMERA_MODE up
+
+quit

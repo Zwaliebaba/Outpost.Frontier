@@ -254,6 +254,16 @@ fn saved(file: &Path, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The save has these values of `key` now or soon: the server hands a save
+/// over and goes on before it is on the disk.
+fn is_saved(file: &Path, key: &str, values: &[&str]) {
+    let deadline = Instant::now() + STEP_WAIT;
+    while saved(file, key) != values && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(saved(file, key), values, "{key}");
+}
+
 /// The goods in a save's hold, each with its count.
 fn cargo(file: &Path) -> Vec<(&'static str, i32)> {
     let line = |l: &String| {
@@ -415,8 +425,8 @@ fn four_clients_play_a_session() {
     ]);
     // The players' trade is saved with the dock.
     let files = save_files(&dir.join("user"));
-    assert_eq!(saved(&files[ANN], "money"), ["2400"]);
-    assert_eq!(saved(&files[BOB], "money"), ["1600"]);
+    is_saved(&files[ANN], "money", &["2400"]);
+    is_saved(&files[BOB], "money", &["1600"]);
     assert_eq!(cargo(&files[ANN]), [(BATTERY, 4), (KIT, 3)]);
     assert_eq!(cargo(&files[BOB]), [(BATTERY, 2), (KIT, 3)]);
 
@@ -472,7 +482,7 @@ fn four_clients_play_a_session() {
         &["Ann's ship"],
     ]);
     // The base's deal is saved with the launch.
-    assert_eq!(saved(&files[ANN], "money"), ["2300"]);
+    is_saved(&files[ANN], "money", &["2300"]);
     assert_eq!(cargo(&files[ANN]), [(BATTERY, 4), (KIT, 3), (WATER, 5)]);
 
     step("two players fight");
@@ -584,7 +594,8 @@ fn four_clients_play_a_session() {
                 if l.kind == 2 && l.player_id == player_id(CID))
         });
     }
-    assert_eq!(saved(&files[CID], "base"), [""; 0], "in space");
+    // In space.
+    is_saved(&files[CID], "base", &[]);
     let place = position(&files[CID]);
     assert!(
         apart(place, there) < 1.0,

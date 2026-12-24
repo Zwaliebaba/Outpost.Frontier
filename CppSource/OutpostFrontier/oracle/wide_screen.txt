@@ -1,0 +1,64 @@
+# Oracle script (P5.7, PT221): a surface wider than 4:3, where the HUD's corner windows and the main
+# menu's column stand at the edges (hud_widescreen.cpp) and the cameras see more at the sides. The
+# size is the largest 16:9 one whose window fits the runner's 1920x1080 desktop with its frame.
+# The clicks go through clickat: the cursor over the button where the shifted window draws it; the
+# session's note names the pixel.
+# Run from a space save (.github/workflows/client-oracle.yml, step "Run the oracle scripts").
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\wide_screen.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+display 1600 900
+
+waitscreen menu 1 900
+wait 90
+dump wide-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+dump wide-load-page
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 300
+dump wide-space
+
+# The contact list at the left edge.
+clickat AllFilterButton
+wait 40
+dump wide-contacts
+
+# A bar button from the right edge flies into the middle with its panel, and back.
+clickat NNInventoryButtonRoot
+wait 8
+dump wide-panel-opening
+wait 112
+dump wide-panel
+clickat Inventory_Close
+wait 8
+dump wide-panel-closing
+wait 60
+dump wide-panel-closed
+
+# The navigation map (PT249): a click left of and above its middle, the zoom tool that appears
+# there, and the zoom of 1.5 s half way and at its end, with the names on their objects. Then the
+# universe view, 0.2 s into its change of 0.4 s and after it, with the player's marker, which does
+# not turn with the ship: the save's ship does not head north.
+command USER_NAV_MAP
+wait 120
+cursor 700 330
+click NeuroNetNavMap
+wait 10
+dump wide-map
+clickat NavMapInZoom
+wait 22
+dump wide-map-zooming
+wait 60
+dump wide-map-zoomed
+clickat NavMapUniverseButton
+wait 6
+dump wide-map-switching
+wait 60
+dump wide-map-universe
+
+quit

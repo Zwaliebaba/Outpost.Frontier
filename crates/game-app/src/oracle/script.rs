@@ -1597,6 +1597,8 @@ impl OracleScript {
             "srand" => {
                 self.seed = Some(parse_unsigned(rest).ok_or("usage: srand <seed>")?);
             }
+            // Read before the first frame ([`Self::display`]).
+            "display" => {}
             "log" => self.label = Some(rest.to_string()),
             "quit" => self.quit(host, "script"),
             _ => return Err("unknown command".into()),
@@ -1788,8 +1790,18 @@ impl OracleScript {
         false
     }
 
-    /// `OracleFrameTick`: the frame counted, a due screen dump, then the
-    /// script.
+    /// The size of the script's `display <width> <height>` line, which the
+    /// client reads before its first frame.
+    #[must_use]
+    pub fn display(&self) -> Option<(u32, u32)> {
+        let size = self.script.iter().find_map(|line| {
+            let (word, rest) = first_word(line.trim());
+            (word == "display").then_some(rest)
+        })?;
+        let (width, height) = first_word(size);
+        Some((parse_unsigned(width)?, parse_unsigned(height)?))
+    }
+
     /// Whether a line with `command` comes before the script's next wait
     /// (the client prepares what such a line reads only then).
     #[must_use]
@@ -1830,6 +1842,8 @@ impl OracleScript {
         self.time = self.time.saturating_add(whole);
     }
 
+    /// `OracleFrameTick`: the frame counted, a due screen dump, then the
+    /// script.
     pub fn frame_tick(&mut self, host: &mut dyn OracleHost) {
         self.frame += 1;
         self.count_time(host);
@@ -2282,6 +2296,17 @@ mod tests {
         );
         assert!(s.ai()[3].starts_with(r#"{"frame":3,"#));
         assert!(!s.watching_psi());
+    }
+
+    /// PT221: a script's own window size, wherever its line stands.
+    #[test]
+    fn a_script_may_name_the_windows_size() {
+        let of = |text: &str| OracleScript::start(text, "s", "o").display();
+        assert_eq!(
+            of("# display 5 5\nwait 1\n display 1600  900 \n"),
+            Some((1600, 900))
+        );
+        assert_eq!(of("wait 1\nquit\n"), None);
     }
 
     /// PT81: `cursor <x> <y>` reaches the host; `shipview player` watches

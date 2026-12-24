@@ -1560,6 +1560,58 @@ fn envmap_engine() -> Option<(Engine<RecordingBackend>, neuron_client::engine::M
     Some((engine, ship))
 }
 
+/// PT300: `cv_glass` is in the civil and in the utility ships' library,
+/// with other colours. The library loaded first gives it to both, for as
+/// long as any of the two is loaded; a model gives its files back when it
+/// goes.
+#[test]
+fn the_first_library_gives_a_material_two_have() {
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    // The colour the utility library gives the glass; the civil one's.
+    let (utility, civil) = ([0.329, 0.467, 0.533], [0.6549, 0.5294, 0.3176]);
+    let glass = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        let draws = &engine.device().backend.draws[before..];
+        let has = |colour: [f32; 3]| {
+            draws.iter().any(|d| {
+                let lit = d.constants.lighting.as_ref();
+                lit.is_some_and(|l| {
+                    let c = l.material.diffuse();
+                    (0..3).all(|i| (c[i] - colour[i]).abs() < 0.001)
+                })
+            })
+        };
+        (has(utility), has(civil))
+    };
+    let civil_ship = |engine: &mut Engine<RecordingBackend>| {
+        let made = engine.create_model_with_materials(
+            b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp",
+            &[b"SHIPS\\CIVILIAN\\cv_ships.mat".to_vec()],
+        );
+        made.expect("the ship")
+    };
+    assert_eq!(glass(&mut engine), (false, true), "alone");
+    engine.destroy_model(ship);
+    let miner = engine
+        .create_model_with_materials(
+            b"SHIPS\\UTILITY\\MINING\\mining.cmp",
+            &[b"SHIPS\\UTILITY\\utility_ships.mat".to_vec()],
+        )
+        .expect("the miner");
+    engine.set_model_visible(miner, false);
+    let ship = civil_ship(&mut engine);
+    assert_eq!(glass(&mut engine), (true, false), "after the miner");
+    engine.destroy_model(miner);
+    assert_eq!(glass(&mut engine), (true, false), "the ship keeps it");
+    engine.destroy_model(ship);
+    civil_ship(&mut engine);
+    assert_eq!(glass(&mut engine), (false, true), "loaded anew");
+}
+
 /// The draws of a frame that put a texture on the second stage.
 fn second_stage_draws(draws: &[String]) -> usize {
     draws.iter().filter(|d| !d.ends_with(", None]")).count()
@@ -3355,6 +3407,74 @@ fn a_waypoint_marker_draws_filled_then_outlined_over_the_depth() {
         own.iter().map(shape).collect::<Vec<_>>()
     );
     assert_eq!(again[0].key.depth, Some((Compare::LessEqual, true)));
+}
+
+/// PT295: the waypoint's marker has no lights of its own, so the ambient
+/// light the draw before it left colours it. A nebula's shell and clouds,
+/// drawn before the near objects, leave it white, and the marker shows its
+/// full colour whatever the planets before them were lit by.
+#[test]
+fn a_marker_after_a_nebula_shows_its_full_colour() {
+    use neuron_client::engine::{
+        FanFog, FanRun, ModelMarker, ModelPass, SceneDrain, SceneDraw, SceneEffects,
+    };
+    /// `D3DRS_AMBIENT`.
+    const AMBIENT: u32 = 0x8B;
+    /// A nebula out of view: neither sheets nor clouds.
+    struct Nebula(bool);
+    impl SceneEffects<RecordingBackend> for Nebula {
+        fn draw_phase(&mut self, _: &mut SceneDraw<'_, RecordingBackend>) {}
+        fn scene_drain(&mut self, _: &mut dyn Camera) -> SceneDrain {
+            SceneDrain {
+                bolts: self.0.then_some(FanRun {
+                    fans: Vec::new(),
+                    fog: FanFog::Keep,
+                    alpha_ref: None,
+                    leaves_white: true,
+                }),
+                ..SceneDrain::default()
+            }
+        }
+    }
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.set_model_visible(ship, false);
+    let point = engine
+        .create_model(b"interface\\hud\\3dnavpoint.3db")
+        .expect("the nav point");
+    engine.set_model_pass(point, Some((ModelPass::Near, 1.0)));
+    let marker = ModelMarker {
+        color: [0xce, 0x5a, 0xff, 0xff],
+        outline: None,
+        size: 1.0,
+    };
+    engine.set_model_marker(point, Some(marker));
+    let mut ambient = |nebula: bool| {
+        {
+            let mut side = engine.render();
+            neuron_client::render::material::MaterialServices::set_render_state(
+                &mut side.stack,
+                AMBIENT,
+                0xff33_3333,
+            );
+        }
+        let before = engine.device().backend.draws.len();
+        engine.frame_scene(
+            FrameInput::idle(1.0 / 30.0),
+            &mut Viewer,
+            None,
+            Some(&mut Nebula(nebula)),
+        );
+        let draws = &engine.device().backend.draws[before..];
+        assert_eq!(draws.len(), 1, "the marker");
+        let lighting = draws[0].constants.lighting.as_ref().expect("lit");
+        lighting.ambient
+    };
+    let (dim, full) = (ambient(false), ambient(true));
+    assert_ne!(dim, full);
+    assert_eq!(full.0, 0xffff_ffff);
 }
 
 /// [`Far`] with so narrow a view that the planet fills it: the sphere's

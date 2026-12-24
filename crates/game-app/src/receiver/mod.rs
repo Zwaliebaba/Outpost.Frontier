@@ -900,7 +900,7 @@ impl ClientReceiver {
         }
         // `new FClientShipGameobj()`, before the object is looked up.
         if kind == ClientObjectKind::Ship {
-            let _ = self.objects.construct_ship();
+            self.objects.construct_ship();
         }
         let handle = if self.single_player {
             world.as_deref().and_then(|w| w.find(object.obj_id))

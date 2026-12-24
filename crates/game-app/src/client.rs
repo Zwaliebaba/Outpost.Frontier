@@ -148,6 +148,11 @@ pub trait Interface {
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         f(&mut crate::fx_host::no_fx());
     }
+    /// The `.ale` files the engine loaded since the last call, in order, for
+    /// the oracle's records; none without an engine.
+    fn take_effect_loads(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
     /// `f` on the engine's particle effects as the scene scripts' particle
     /// systems use them (`FSceneScriptPsys`); `None` without an engine.
     fn with_script_psys(
@@ -355,6 +360,9 @@ impl<B: Backend + 'static> Interface for Engine<B> {
     #[cfg(windows)]
     fn key_down(&self, vk: u32) -> bool {
         neuron_client::platform::input::key_down(vk)
+    }
+    fn take_effect_loads(&mut self) -> Vec<Vec<u8>> {
+        self.take_ale_loads()
     }
     fn with_fx(&mut self, f: &mut dyn FnMut(&mut dyn crate::fx_host::FxHost)) {
         let mut fx = crate::fx_host::EngineHosts(self.effects_host());
@@ -783,6 +791,10 @@ pub struct ClientCore<'a, C: Clock> {
     rand_state: neuron_core::rng::SharedCrtState,
     /// The IClient log between two servers.
     iclient_log: Option<IClientLog>,
+    /// `G_WeaponGroups`' current group between two connections: the
+    /// reference has one object for the program's run, whose groups the
+    /// server fills anew but whose current group nothing resets.
+    weapon_group: i32,
     /// The interface's string tables, for each new receiver
     /// ([`ClientReceiver::catalogs`]).
     text_catalogs: Option<Rc<neuron_core::catalog::TextCatalogs>>,
@@ -976,6 +988,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 server_count: 0,
                 rand_state,
                 iclient_log: None,
+                weapon_group: 0,
                 text_catalogs,
                 chat,
                 chat_character: None,
@@ -1003,6 +1016,7 @@ impl<C: Clock> ClientCore<'_, C> {
     fn new_receiver(&self) -> ClientReceiver {
         let mut receiver = ClientReceiver::new(false);
         receiver.objects.rand.link(&self.rand_state);
+        receiver.player.weapon_groups.current = self.weapon_group;
         receiver
     }
 
@@ -1649,6 +1663,7 @@ impl<C: Clock> ClientCore<'_, C> {
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
+            self.weapon_group = link.receiver.player.weapon_groups.current;
             for (name, n) in &link.receiver.unported {
                 *self.unported_kept.0.entry(name).or_default() += n;
             }
@@ -1681,6 +1696,8 @@ impl<C: Clock> ClientCore<'_, C> {
         // in-process server's, so the port builds the maps here, into the new
         // receiver's mirrors (D1702).
         let data = session.world().data_arc();
+        // The new game data's slider: the reference's is the process's.
+        self.apply_rtc_slider(&data);
         self.between_servers = None;
         self.game_data = session
             .world()
@@ -1708,6 +1725,18 @@ impl<C: Clock> ClientCore<'_, C> {
         let dropped = link.receiver.login.server_disconnected;
         self.fail_with_box(login::connect_error_ids(result, dropped));
         false
+    }
+
+    /// `RtcSlider::set_slider`, the `rtc_performance` option's apply (not
+    /// before the option was applied): the process's one slider, which the
+    /// rooms' props, scenes, fog and character detail read, here on the
+    /// session's game data.
+    fn apply_rtc_slider(&self, game: &game_sim::data::config::GameData) {
+        if let Some(value) = self.preferences.perf.applied(b"rtc_performance")
+            && value.to_bits() != (-1.0f32).to_bits()
+        {
+            game.rtc_slider.slider.set(value);
+        }
     }
 
     /// [`Self::between_servers`] put in the place of the session and the link
@@ -4478,6 +4507,14 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     .extend(session.take_mission_trace(run.script.frame()));
                 crate::oracle::trace::note_all(session.take_affect_trace());
             }
+            // The effect files the last frame loaded (`OracleOnAleLoad`).
+            let at = run.script.frame();
+            run.effects.extend(
+                self.interface
+                    .take_effect_loads()
+                    .iter()
+                    .map(|file| crate::oracle::effects::ale_load_line(at, file)),
+            );
             // The bolts the last frame made, at that frame (`OracleOnBoltFired`
             // writes each as it is made); the first tick in space starts the
             // keeping.
@@ -7323,6 +7360,22 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.interface.with_sound(&mut |s| {
             system_preloads.load(&preloads, &mut crate::system_preloads::SoundPreloads(s));
         });
+        // The entry's objects made, under the loading screen: their material
+        // files (PT300) and those of the effects they reference (PT286).
+        if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            let fields = &cx.core.entry_fields;
+            cx.interface.with_fx(&mut |fx| {
+                space_state::load_system_files(
+                    &mut app,
+                    link,
+                    session.world(),
+                    fx,
+                    &preloads,
+                    &fields.fields,
+                );
+            });
+        }
         self.app = Some(app);
         sync_hud_camera(
             &mut self.hud_camera_active,
@@ -7374,6 +7427,9 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
+            let effects = app.weapon_data.effects.clone();
+            cx.interface
+                .with_fx(&mut |fx| app.effect_refs.release_all(&effects, fx));
         }
         // `InstallSpaceCamera(nullptr)`: the active camera deactivated, the
         // script or docking camera's letterbox target 0 (at once under a
@@ -8058,6 +8114,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let lighting = crate::scene_lights::LightingOptions {
                 lighting: interface.game_option(crate::scene_lights::OPT_LIGHTING) != 0,
                 ambient: interface.game_option(crate::scene_lights::OPT_AMBIENT),
+                effects: 1.0 - f64::from(app.effects.walk.generic_effect_perf) >= 0.999,
             };
             #[allow(clippy::cast_possible_truncation)]
             let now = core.clock.elapsed() as f32;
@@ -8264,10 +8321,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     let mut view_camera = camera.camera;
                     view_camera.view_transform()
                 };
-                for (id, radius, lighting) in &app.scene.light_notes {
+                for (id, radius, flag, lighting) in &app.scene.light_notes {
                     run.script
                         .scene_record(crate::oracle::environment::object_light_line(
-                            frame, *id, *radius, lighting, &view,
+                            frame, *id, *radius, *flag, lighting, &view,
                         ));
                 }
             }
@@ -8527,14 +8584,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
     let (interface, core) = (&mut cx.interface, &mut cx.core);
     let source = core.session.as_mut()?.world().data_host()?;
     let game = core.session.as_mut()?.world().data_arc();
-    // `RtcSlider::set_slider`, the `rtc_performance` option's apply: the
-    // process's one slider, which the rooms' props, scenes, fog and
-    // character detail read (not before the option was applied).
-    if let Some(value) = core.preferences.perf.applied(b"rtc_performance")
-        && value.to_bits() != (-1.0f32).to_bits()
-    {
-        game.rtc_slider.slider.set(value);
-    }
+    core.apply_rtc_slider(&game);
     let single_player = !core.multiplayer;
     let frame = core.frame;
     // `GetPlayerShipArchetypeId`: the player's ship archetype as the

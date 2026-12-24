@@ -51,6 +51,12 @@
 #include "../OutpostFrontier/Client/vis_effect_arch.cpp"
 #include "../OutpostFrontier/Client/effect_type_info.cpp"
 
+// The client's oracle mode (oracle_mode.cpp) is not linked in: its effects.jsonl hook does
+// nothing here.
+void OracleOnAleLoad(char const*)
+{
+}
+
 namespace Archetype
 {
     FCliMaterialEntry* ResolveMaterialEntry(char const*, bool, unsigned)

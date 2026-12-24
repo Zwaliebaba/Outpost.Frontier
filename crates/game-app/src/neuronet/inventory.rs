@@ -3524,7 +3524,8 @@ impl NnInventory {
     /// selected row of the list `RefreshMarketList` shows (the category's
     /// goods in its order, those in stock, in the equipment dealer only
     /// those of its filter); 0 otherwise.
-    fn selected_market_good(&self, ui: &Ui) -> u32 {
+    #[must_use]
+    pub fn selected_market_good(&self, ui: &Ui) -> u32 {
         if self.selected_index == -1 || !matches!(self.trade_mode, 1 | 3) {
             return 0;
         }

@@ -351,11 +351,25 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
         };
         cleanup_effect(&mut engine.particles, live, &mut services);
     }
+    fn reference_vis(&mut self, vis: &ParticleVis) {
+        let reports = self.engine.vis_add_ref(vis);
+        self.reports.extend(reports);
+    }
 
     /// The game's: the client's host releases the visual effect.
     /// `VisEffectArchRelease`.
     fn release_vis(&mut self, vis: &ParticleVis) {
         self.engine.vis_release(vis);
+    }
+
+    fn reference_material_file(&mut self, path: &[u8]) -> bool {
+        let mut instances = self.engine.instances();
+        instances.resolve_material_entry(path, true).is_some()
+    }
+
+    fn release_material_file(&mut self, path: &[u8]) {
+        let entry = super::MaterialEntry::of_path(path);
+        self.engine.instances().release_material_entry(entry);
     }
 
     fn dispatch(&mut self, fx: FxHandle, flags: u32) {

@@ -219,6 +219,12 @@ pub struct FanRun {
     /// Their alpha reference, put back after them; `None` keeps the one
     /// set.
     pub alpha_ref: Option<u32>,
+    /// It turns every light off and the ambient light to white, which
+    /// neither pass puts back (a nebula's `DrawFogShell` and
+    /// `DrawBoltsPass`, `cli_nebula.cpp:2215-2222`, `:2265-2269`): what is
+    /// drawn next without lights of its own, the waypoint's marker, shows
+    /// its full colour.
+    pub leaves_white: bool,
 }
 
 /// The fog of a [`FanRun`].

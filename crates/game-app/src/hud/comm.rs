@@ -296,13 +296,14 @@ pub struct PortraitAccessory {
 /// the costume's parts (`FEngineCharacterBodyDesc`: the body from the
 /// second id, the head from the first, then the hands), marked as the
 /// interface's, and its accessories (`FEngineCharacterAccessoryLink::Connect`
-/// on the root bone); `None` without a deformable.
+/// on the root bone); `None` without a deformable. The parts have their
+/// finest level at every setting (`SetPart`), which `SetLod` with zeros
+/// draws.
 pub fn make_portrait_body(
     engine: &mut dyn crate::engine_instance::InstanceEngine,
     game: &game_sim::data::config::GameData,
     costume: &CommCostume,
 ) -> Option<PortraitBody> {
-    let mut reports = game_sim::data::Reports(Vec::new());
     let ids = costume.parts;
     let costumes = &game.costumes;
     let parts = [
@@ -311,11 +312,11 @@ pub fn make_portrait_body(
         costumes.find_bodypart(2, ids[2]),
         costumes.find_bodypart(3, ids[3]),
     ];
-    let lod = crate::base::character_object::CharacterLod::build(
+    let lod = crate::base::character_object::CharacterLod::build_from(
         &parts,
         game,
         Some(&mut *engine),
-        &mut reports,
+        false,
     );
     let body = lod.body?;
     engine.set_character_ui(body, true);

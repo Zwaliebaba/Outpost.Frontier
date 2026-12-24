@@ -785,6 +785,18 @@ impl Equipment {
         }
     }
 
+    /// The launcher's fields, for a gun, a mine dropper or a
+    /// counter-measure dropper.
+    #[must_use]
+    pub fn launcher(&self) -> Option<&Launcher> {
+        match &self.kind {
+            EquipmentKind::Gun(g) => Some(&g.launcher),
+            EquipmentKind::MineDropper(l)
+            | EquipmentKind::CounterMeasureDropper { launcher: l, .. } => Some(l),
+            _ => None,
+        }
+    }
+
     fn attached_mut(&mut self) -> Option<&mut Attached> {
         match &mut self.kind {
             EquipmentKind::Shield(a)

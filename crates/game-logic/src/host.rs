@@ -216,6 +216,7 @@ where
     /// `IServerImpl::ElapseTime(dt)` with the frame's wall-clock delta.
     pub fn elapse_time(&mut self, dt: f32, real_dt: f64) {
         let mut cx = self.cx();
+        crate::saves::collect_failures(&mut cx);
         neuron_server::tick::elapse_time(&mut cx, dt, real_dt);
     }
 

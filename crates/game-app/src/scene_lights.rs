@@ -246,6 +246,19 @@ pub struct LightingOptions {
     pub lighting: bool,
     /// "AMBIENT"'s value.
     pub ambient: i32,
+    /// `EffectPerfOneMinus` is not below 0.999: the effects' detail
+    /// (`generic_effect_perf`) is full, so the effects' lights (an
+    /// explosion's, a shot's, a ship's lamps) light the objects too.
+    pub effects: bool,
+}
+
+impl LightingOptions {
+    /// The objects' flag of `GameobjUpdateDrawLighting`: the effects'
+    /// lights light an object that is no moon, planet, sun or jump hole.
+    #[must_use]
+    pub fn effects_light(&self, type_bits: u32) -> bool {
+        self.effects && type_bits & 0x807 == 0
+    }
 }
 
 impl SceneLights {
@@ -601,6 +614,7 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
     const ON: LightingOptions = LightingOptions {
         lighting: true,
         ambient: 0,
+        effects: false,
     };
 
     #[test]
@@ -633,6 +647,7 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         let bright = LightingOptions {
             lighting: true,
             ambient: 200,
+            effects: false,
         };
         let at = [7.0, 8.0, 9.0];
         let lit = SceneLights::tunnel_lighting(&tunnel, at, [30, 50, 80], bright, 0.0);
@@ -666,6 +681,7 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         let off = LightingOptions {
             lighting: false,
             ambient: 0,
+            effects: false,
         };
         let lit = SceneLights::tunnel_lighting(&tunnel, at, [30, 50, 80], off, 0.0);
         assert_eq!(
@@ -732,6 +748,7 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         let off = LightingOptions {
             lighting: false,
             ambient: 0,
+            effects: false,
         };
         let lit = lights.object_lighting([0.0; 3], 10.0, true, [30, 50, 80], off, 0.0);
         assert_eq!(lit.ambient, 0xffff_ffff);
@@ -744,6 +761,7 @@ range = 8000\ntype = POINT\nattenuation = 1, 0, 2.49999999e-07\n";
         let opt = LightingOptions {
             lighting: true,
             ambient: 200,
+            effects: false,
         };
         let lit = lights.object_lighting([5000.0, 0.0, 5000.0], 1.0, true, [30, 50, 80], opt, 0.0);
         assert_eq!(lit.ambient, 0xffe6_faff);

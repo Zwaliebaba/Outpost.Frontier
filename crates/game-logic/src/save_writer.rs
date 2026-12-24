@@ -15,7 +15,6 @@
 //! `GetLocalTime` is the caller's (the `tstamp` argument), so a test can
 //! fix it.
 
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use game_sim::data::costume::Costume;
@@ -26,6 +25,7 @@ use neuron_core::msvcrt::{format_g, text_mode_write};
 use neuron_core::util::wide_hex::wide_to_hex;
 use neuron_server::account::AccountsRoot;
 use neuron_server::controller::ControllerId;
+use neuron_server::save_files::Save;
 
 use crate::character_file::CollisionGroupDesc;
 use crate::events::ControllerMessage;
@@ -545,21 +545,17 @@ pub enum SaveOutcome {
     NoPlayer,
     /// The cheat gate refused the save.
     Refused,
-    /// The file could not be opened (`*** WARNING: Failed to open %s for
-    /// writing`).
-    OpenFailed(PathBuf),
-    /// Writing failed; the file was removed.
-    WriteFailed(PathBuf),
-    /// The save was written at this path (the C++'s `GServerLastSavePath`).
+    /// The save goes to this path (the C++'s `GServerLastSavePath`).
     Written(PathBuf),
 }
 
 /// `PlayerData_SerializeToFile(slot, file_name, description, strid)`: the
 /// save of `session`'s player in its account folder under `accounts`, with
 /// the extension `.fl` in single player (a multiplayer name carries its
-/// own); `now` is the local time a cheat report logs. A multiplayer server writes `temp.fl` in the accounts folder and
-/// renames it over the save, then refreshes the selected character's
-/// record from the slot.
+/// own); `now` is the local time a cheat report logs. The text goes into a
+/// file of its own first, a multiplayer server's `temp.fl` in the accounts
+/// folder, on the saves' thread ([`neuron_server::save_files`]). A multiplayer
+/// server refreshes the selected character's record from the slot.
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_to_file(
     cx: &mut Cx<'_>,
@@ -590,28 +586,17 @@ pub fn serialize_to_file(
     } else {
         account_dir.join(format!("{file_name}.fl"))
     };
-    let temp_path = accounts.path().join("temp.fl");
-    let write_path = if single_player {
-        save_path.clone()
-    } else {
-        temp_path.clone()
-    };
-    let Ok(mut file) = std::fs::File::create(&write_path) else {
-        return SaveOutcome::OpenFailed(write_path);
-    };
     let Some(written) = print(cx, session, description, descrip_strid, tstamp) else {
         return SaveOutcome::NoPlayer;
     };
-    let ok = file.write_all(&text_mode_write(&written.text)).is_ok() && file.flush().is_ok();
-    drop(file);
-    if !ok {
-        let _ = std::fs::remove_file(&write_path);
-        return SaveOutcome::WriteFailed(write_path);
-    }
+    cx.logic.saves.files.write(Save {
+        path: save_path.clone(),
+        temp: (!single_player).then(|| accounts.path().join("temp.fl")),
+        bytes: text_mode_write(&written.text),
+        owner: single_player.then_some(session),
+    });
     if !single_player {
-        let _ = std::fs::remove_file(&save_path);
-        let _ = std::fs::rename(&temp_path, &save_path);
         player::refresh_saved_record(cx, session, &written);
     }
-    SaveOutcome::Written(write_path)
+    SaveOutcome::Written(save_path)
 }
