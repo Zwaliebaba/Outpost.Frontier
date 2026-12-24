@@ -689,7 +689,7 @@ fn nags_of(homes: &mut BTreeMap<u32, u32>, cx: &Cx<'_>, s: &MissionScript) -> Na
         };
         let Some(at) = nagged(cx, d) else { continue };
         // `Act_NagDistLeaving` of an object and hardly a distance: into it.
-        if !d.leaving_area && !d.position_mode && d.distance < 100.0 {
+        if !d.leaving_area && !d.position_mode && d.distance <= 300.0 {
             out.into = Some(d.target);
         } else if d.leaving_area {
             let friend = s.object.npc_objects.contains_key(&d.target) && !d.position_mode;
@@ -2011,7 +2011,15 @@ fn play(p: &Play) -> Option<Hand> {
             again.names()
         );
         println!("   saved with {:?}", save.active);
+        // The original's data leaves one that cannot be played on as a scene
+        // takes the player from here to the next mission's base (PT320).
+        let known = String::from_utf8_lossy(&save.bytes)
+            .lines()
+            .any(|l| l.trim_end() == "base = dm02_07_Base");
         // The same mission, and it waits for something.
+        if known {
+            continue;
+        }
         if mission != save.mission || !mission.is_empty() && again.active.is_empty() {
             wrong.push(format!("{} of frame {}", save.name, save.frame));
         }
@@ -2101,6 +2109,11 @@ fn mission_03_is_played_to_its_end() {
         },
         // The patrol's scene to its end: the patrol jumps out (PT257).
         &[
+            // Walker first, as the mission's reminder says.
+            ("dst_player_at_battle", "dst_pl_meet_walker"),
+            // Not won just before the bombers are called: the two talks have
+            // the same speakers, and the first would never end (PT321).
+            ("d_gunboats3", "bombers_arrive"),
             ("bse_ca_offer", "patrol_gone"),
             ("give_obj_to_dock_on_ca_minor", "patrol_gone"),
             ("dialog_at_ca_minor", "patrol_gone"),
