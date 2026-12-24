@@ -1301,6 +1301,34 @@ fn the_player_stands_on_the_traders_raised_floor() {
     println!("root bone y: deck {floor}, desk {at_desk}");
     assert!((at_desk - floor - desk.pos[1]).abs() < 1e-4);
 
+    // Every dealer's desk of every base, the battleships' ship dealers 13 m
+    // below their decks among them.
+    let (mut desks, mut raised, mut lowered) = (0, 0, 0);
+    for base in &data.bases.bases {
+        for room in base.rooms.iter().flatten() {
+            let room = RoomData::read(&host, &room.file, &mut module, &mut reports);
+            for point in &room.setpoints {
+                let name = point.name.as_deref().unwrap_or_default();
+                if ![&b"Player_Trader"[..], b"Player_Equip", b"Player_Ship"]
+                    .iter()
+                    .any(|desk| name.eq_ignore_ascii_case(desk))
+                {
+                    continue;
+                }
+                let y = point.frame.pos[1];
+                manager.bodies.place_at(&player, &point.frame);
+                manager.bodies.advance(body, 0.0, None);
+                let stands = height(&engine) - floor;
+                assert!((stands - y).abs() < 1e-3, "{point:?}: {stands}");
+                desks += 1;
+                raised += i32::from(y > 1.0);
+                lowered += i32::from(y < -13.0);
+            }
+        }
+    }
+    println!("{desks} desks, {raised} raised, {lowered} lowered");
+    assert!(desks > 300 && raised == 14 && lowered == 17);
+
     // Back on the deck; then a talk with the trader.
     manager.bodies.place_at(&player, &start);
     manager.bodies.stop_motion(slot);
