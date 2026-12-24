@@ -182,6 +182,32 @@ C, Content's by stream D; `IServerImpl.cpp`, `server_gameobject.cpp` and
   sessions of Gate G6.2 play multiplayer against the port's own server; none
   of them has the original beside it.
 
+## Compared by reading: how often a frame does what
+
+PT255 was a call at the wrong level: once per system instead of once per
+frame. No run has players in two systems beside the original, so on
+2026-12-24 (stream D) everything the original does per frame was compared
+with the port for how often it runs.
+
+| C++ | How often there | In the port | The same |
+|---|---|---|---|
+| `ServerThreadProc`: `Update`, `UpdateGlobalTime`, `ElapseTime` | once per frame, with or without players | `ServerHost::frame` | yes |
+| `Server_StepSystems`: `AnimDB::Update` | once per frame, before any system, multiplayer only | was in each system's step, not at all without players | **no, PT255**; now `World::frame_anim` |
+| `Server_StepSystems`: `StarSystem_Update` | once per system with an active player | `step_systems` | yes |
+| `StarSystem_Update`: ships, missiles, solars near a player, loot, bullets, mines, asteroid fields, dock queue | per step of at most 0.2 s (single player: one step) and system | `World::sub_step` | yes |
+| the same: bullets' move, `PhySys::Update`, collisions | per step and system that has players in it, multiplayer only | the same function | yes |
+| `PhysicalSystem::Update`: `G_PhySysSimAccumulator` | one clock for all systems, though each adds to it | `PhysicsSystems::accumulator`, one too | yes |
+| the deferred deletes | per step, the system's own list | per step, the dead objects of all systems | no; an object deleted in a system goes with the next step of any system. No effect found |
+| `SystemPlayerView_Update` | per player in the system and frame, with the whole frame's time | `update_observers` | yes |
+| `StarSystem_SendChangedAffiliations` | per system and frame | `send_changed_affiliations` | yes |
+| `Server_PumpPhantomEvents`, the dying ships | once per frame, after the systems | `physics_update` | yes |
+| `BaseDB::update`, controller heartbeats, timers | once per frame | `tick::elapse_time` | yes |
+| `IServerImpl::Dock`: `StarSystem_Update(0.2)` | one more step of that system, without `AnimDB::Update` | `force_land` | yes, since PT255 |
+| Heartbeats of Content: missions 1/30 s; space support, game support, random missions 1 s; space population 3 s; story 5 s; base population and the story's launcher none | per period | the same periods | yes |
+| `FSpaceSupport`'s heartbeat: ships' lives, flagged objects, reputation, hostile contacts, delayed comm lines | the first three per system with the period, the hostile contacts per player and the comm's delays with the elapsed time | the same | yes |
+| `TickClientFrame`: time, interface, local server, state | once per frame; a prompt's loop runs interface and state only | `update_client_frame`, `prompt_loop_frame` | yes |
+| `UpdateSpaceState`: objects, `AnimDB::Update`, physics of the active system, bullets, collisions, lanes, docking, camera, `StarSysUpdate` | once per frame, none while the local server is held | `space_state::update` | yes |
+
 ## Compared by reading: sound
 
 - **By vectors**: the arithmetic of levels, pitch, range, voices, listener
