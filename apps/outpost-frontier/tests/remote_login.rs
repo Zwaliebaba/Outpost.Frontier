@@ -31,7 +31,9 @@ use game_app::intro::char_select::{self, PageCharacterSelect};
 use game_app::intro::server_select::ServerRow;
 use game_app::intro::{account_select, server_select};
 use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::inventory::{self, NnInventory};
 use game_app::neuronet::mission_vendor::{self, MissionVendorInput, NnMissionVendor};
+use game_app::neuronet::ship_hardpoints::{ShipModel, legal_hardpoints};
 use game_app::neuronet::trade::{self, book::Side};
 use game_app::neuronet::{self, error, network_operation, prompt};
 use game_app::objects::ClientObjectKind;
@@ -66,7 +68,7 @@ use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
 use neuron_client::ui::services::{HudRecord, UiServices};
-use neuron_client::ui::tree::{ChildMessage, NodeId, Property, Ui, Widget};
+use neuron_client::ui::tree::{ChildMessage, NodeId, Property, Ui, VISIBLE, Widget};
 use neuron_client::ui::widescreen::Surface;
 use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
 use neuron_core::catalog::{TextCatalog, TextCatalogs};
@@ -2982,6 +2984,220 @@ fn a_jump_hole_leads_to_another_place_of_the_same_system() {
                 }
             }
         });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The player's equipment and cargo on the server and in the client, each
+/// item's archetype, count and whether it is mounted; both the same.
+fn hold(game: &Game<'_, '_>) -> Vec<(u32, i32, bool)> {
+    let receiver = &game.cx.core.link.as_ref().unwrap().receiver;
+    let remote = game.remote.borrow();
+    let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+    let slot = logic.players.get(receiver.login.connection_id).unwrap();
+    let server = slot.equipment.iter();
+    let mut server: Vec<_> = server
+        .map(|e| {
+            let count = i32::try_from(e.count).unwrap();
+            (e.arch_id, count, e.equipped != 0)
+        })
+        .collect();
+    let client = receiver.player.equipment.iter();
+    let mut client: Vec<_> = client
+        .map(|e| (e.arch_id, e.count, e.equipped != 0))
+        .collect();
+    server.sort_unstable();
+    client.sort_unstable();
+    assert_eq!(client, server, "the client's list and the server's");
+    let cash = receiver.player.credits.cast_signed();
+    assert_eq!(cash, slot.cash, "the client's money and the server's");
+    server
+}
+
+/// The hardpoints of the ships' models, which the client reads with its
+/// engine: every legal one of each ship.
+fn give_ship_models(game: &mut Game<'_, '_>) {
+    let core = &mut game.cx.core;
+    let data = core.session.as_ref().unwrap().world_ref().data_arc();
+    for (&arch, ship) in &data.archetypes.ships {
+        let legal = legal_hardpoints(ship, &data.strings);
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        for name in legal.iter().flat_map(|(_, hardpoints)| hardpoints) {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.clone());
+            }
+        }
+        let model = ShipModel {
+            ship_arch_id: arch,
+            legal,
+            names,
+            ..ShipModel::default()
+        };
+        core.ship_models.insert(arch, Rc::new(model));
+    }
+    let own = core.link.as_ref().unwrap().receiver.player.ship_arch;
+    core.ship_model = Rc::clone(&core.ship_models[&own]);
+}
+
+/// The player's inventory beside a dealer: 1 commodities, 2 ships (its
+/// `package`), 3 equipment.
+struct Dealer {
+    inventory: NodeId,
+    dealer: NodeId,
+}
+
+impl Dealer {
+    /// In a base entered anew. (The dealer's room, whose character opens
+    /// the windows, needs a renderer.)
+    fn open(game: &mut Game<'_, '_>, trade: i32, package: usize) -> Self {
+        game.pause_menu(1);
+        game.character_page();
+        game.load_the_first();
+        give_ship_models(game);
+        game.frames(30);
+        let input = game.cx.core.panel_inputs.borrow().inventory.clone();
+        let ships = input.market.as_ref().expect("a market").collect_category(3);
+        let ships: Vec<u32> = ships.map(|p| p.good_id).collect();
+        let package = if trade == 2 { ships[package] } else { 0 };
+        let button = game.ui().find_by_name(b"NNInventoryButton").unwrap();
+        let inventory = inventory::open_dealer(game.ui(), button, trade, package, &input);
+        let inventory = inventory.expect("the windows");
+        game.frames(30);
+        let window = game.ui().widget::<NnInventory>(inventory).unwrap();
+        let dealer = window.dealer.expect("the dealer's");
+        Self { inventory, dealer }
+    }
+
+    fn window<'a>(&self, game: &'a mut Game<'_, '_>, dealer: bool) -> &'a NnInventory {
+        let id = if dealer { self.dealer } else { self.inventory };
+        game.ui().widget::<NnInventory>(id).unwrap()
+    }
+
+    fn click(&self, game: &mut Game<'_, '_>, dealer: bool, from: Option<NodeId>) {
+        let id = if dealer { self.dealer } else { self.inventory };
+        let click = Property::FromChild {
+            msg: 0x26,
+            from: from.expect("the control"),
+            value: 0,
+        };
+        game.ui().property(id, click);
+        game.frames(30);
+    }
+
+    /// The dealer's button for the selected item, when it shows, clicked.
+    /// The money it brought, or cost.
+    fn deal(&self, game: &mut Game<'_, '_>) -> Option<i32> {
+        let button = self.window(game, true).dealer_controls;
+        let button = button.buy_sell_trade_button;
+        let node = game.ui().node(button.unwrap());
+        if node.is_none_or(|n| n.flags & VISIBLE == 0) {
+            return None;
+        }
+        let before = purse(game);
+        self.click(game, true, button);
+        Some(purse(game) - before)
+    }
+
+    /// Buys the dealer's item in `row`.
+    fn buy(&self, game: &mut Game<'_, '_>, row: usize) -> Option<i32> {
+        let button = self.window(game, true).rows[row].button;
+        self.click(game, true, button);
+        self.deal(game)
+    }
+
+    /// Sells the first of the player's items the dealer takes.
+    fn sell(&self, game: &mut Game<'_, '_>) -> Option<i32> {
+        (0..5).find_map(|row| {
+            let button = self.window(game, false).rows[row].button;
+            self.click(game, false, button);
+            self.deal(game)
+        })
+    }
+}
+
+/// A player's deals with the traders of a base on a server, in the client's
+/// own windows: a commodity bought and sold, a gun taken off its mount
+/// (PT294: the ship's mounts have their rows), sold and another bought,
+/// ammunition, and a ship, which then launches. After each deal the money
+/// and the hold are the same on both sides.
+#[test]
+fn a_player_deals_with_the_traders_of_a_base() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-deal-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("deal", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.frames(30);
+        let start = hold(game);
+
+        let commodities = Dealer::open(game, 1, 0);
+        let price = -commodities.buy(game, 0).expect("something to buy");
+        assert!(price > 0);
+        assert_eq!(hold(game).len(), start.len() + 1);
+        assert_eq!(commodities.sell(game), Some(price), "sold where bought");
+        assert_eq!(hold(game), start);
+
+        let equipment = Dealer::open(game, 3, 0);
+        let weapons = equipment.window(game, false).filter_weapons;
+        equipment.click(game, false, weapons);
+        assert!(equipment.buy(game, 0).is_some_and(|money| money < 0));
+        assert_eq!(equipment.buy(game, 0), None, "every mount is taken");
+        let start = hold(game);
+        let mounted = |hold: &[(u32, i32, bool)]| hold.iter().filter(|i| i.2).count();
+        let toggle = equipment.window(game, false).rows[0].toggle;
+        equipment.click(game, false, toggle);
+        assert_eq!(mounted(&hold(game)), mounted(&start) - 1, "taken off");
+        assert!(equipment.sell(game).is_some_and(|money| money > 0));
+        let left = hold(game);
+        assert_eq!(left.len(), start.len() - 1);
+        assert!(equipment.buy(game, 0).is_some_and(|money| money < 0));
+        assert_eq!(mounted(&hold(game)), mounted(&left) + 1, "mounted at once");
+        let ammunition = equipment.window(game, false).filter_ammo;
+        equipment.click(game, false, ammunition);
+        assert!(equipment.buy(game, 0).is_some_and(|money| money < 0));
+        assert_eq!(hold(game).len(), start.len() + 1);
+
+        {
+            let link = game.cx.core.link.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            game_logic::api::player::adjust_cash(&mut logic.cx(), id, 100_000).unwrap();
+        }
+        let ships = Dealer::open(game, 2, 1);
+        let (before, old) = (purse(game), game.cx.core.ship_model.ship_arch_id);
+        let window = ships.window(game, true);
+        let (hull, trade_in) = (window.field_9f8, window.field_9fc);
+        assert!(hull > trade_in && trade_in > 0);
+        let buy = window.dealer_controls.continue_button;
+        ships.click(game, true, buy);
+        let _ = hold(game);
+        let paid = before - purse(game);
+        println!("a ship for {hull}, the old one {trade_in}, with its equipment {paid}");
+        assert!(paid > 0 && paid < hull);
+        let ship = |game: &Game<'_, '_>| {
+            let receiver = &game.cx.core.link.as_ref().unwrap().receiver;
+            let remote = game.remote.borrow();
+            let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+            let slot = logic.players.get(receiver.login.connection_id).unwrap();
+            assert_eq!(receiver.player.ship_arch, slot.ship_archetype);
+            slot.ship_archetype
+        };
+        assert_ne!(ship(game), old);
+
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(60);
+        let world = game.cx.core.session.as_ref().unwrap().world_ref();
+        let flown = world.get(world.find(game.ship()).unwrap()).unwrap();
+        assert_eq!(flown.archetype, ship(game));
     });
     let _ = fs::remove_dir_all(server);
 }
