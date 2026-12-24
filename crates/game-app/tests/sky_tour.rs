@@ -9,8 +9,10 @@
 //!   runs, and its small text alone (thinner in the port, D1731) can pass
 //!   the metric's half a percent. The HUD's rectangles are taken from the
 //!   C++ client's interface tree, so a part of the port's HUD at another
-//!   place still counts. Nothing else is left out. The pictures side by side
-//!   and `report.md` go into `report/` of the root.
+//!   place still counts. Nothing else is left out. The glass of the canopy
+//!   lies under one of them in the rear view, so its mean colour is compared
+//!   by itself (PT300). The pictures side by side and `report.md` go into
+//!   `report/` of the root.
 //! - `every_system_has_its_place`: the list against `universe.ini`.
 //!
 //! `OUTPOST_SKY_TOUR_ROOT` names the folder of the job `sky-tour`, with each
@@ -285,6 +287,40 @@ fn compare_without(
     })
 }
 
+/// The canopy's glass in the rear view's picture: left, right (not in it),
+/// top and bottom (not in it).
+const GLASS: [usize; 4] = [480, 545, 570, 625];
+
+/// The most a channel of the glass's mean colour may differ. Where the port
+/// had the other library's glass the red was 38 to 69 off, and else no more
+/// than a rounding.
+const GLASS_OFF: f64 = 3.0;
+
+/// The mean colour of the canopy's glass; none in a smaller picture.
+fn glass(image: &RgbImage) -> Option<[f64; 3]> {
+    let [x0, x1, y0, y1] = GLASS;
+    let (width, height) = (image.width as usize, image.height as usize);
+    if width < x1 || height < y1 {
+        return None;
+    }
+    let pixels = image.rgb.as_chunks::<3>().0;
+    let mut sum = [0.0; 3];
+    for pixel in (y0..y1).flat_map(|y| &pixels[y * width + x0..y * width + x1]) {
+        for (s, c) in sum.iter_mut().zip(pixel) {
+            *s += f64::from(*c);
+        }
+    }
+    let count = ((x1 - x0) * (y1 - y0)) as f64;
+    Some(sum.map(|s| s / count))
+}
+
+/// The two clients' glass when it differs, for the report.
+fn other_glass(cpp: &RgbImage, port: &RgbImage) -> Option<String> {
+    let (c, p) = (glass(cpp)?, glass(port)?);
+    let other = c.iter().zip(&p).any(|(c, p)| (c - p).abs() > GLASS_OFF);
+    other.then(|| format!("the canopy's glass is {p:.0?}, the C++ client's {c:.0?}"))
+}
+
 /// The records of the dump `label` in `layout.jsonl` (`scenedump`'s head,
 /// then as many as it counts), by their kind.
 fn scene_records(dir: &Path, label: &str) -> BTreeMap<String, Vec<String>> {
@@ -401,8 +437,13 @@ fn the_skies_match_the_cpp_clients() {
                 Ok((c, p, whole, without, rects)) => {
                     let sky = &without.result;
                     compared += 1;
-                    passes += u32::from(sky.passed);
-                    let outcome = if sky.passed { "passes" } else { "fails" };
+                    let glass = (label == "behind").then(|| other_glass(&c, &p)).flatten();
+                    let passed = sky.passed && glass.is_none();
+                    passes += u32::from(passed);
+                    let mut outcome = if passed { "passes" } else { "fails" }.to_owned();
+                    if let Some(glass) = &glass {
+                        let _ = write!(outcome, ": {glass}");
+                    }
                     let covered = without.left_out as f64 * 100.0 / whole.pixels as f64;
                     println!(
                         "{name}: whole {}; without the HUD ({covered:.1} % of it) {}; {outcome} ({verdict}; {})",
@@ -417,6 +458,11 @@ fn the_skies_match_the_cpp_clients() {
                         numbers(sky)
                     );
                     println!("  records: {}", records_line(&cpp_dir, &port_dir, &label));
+                    if run.judged
+                        && let Some(glass) = &glass
+                    {
+                        failed.push(format!("{name}: {glass}"));
+                    }
                     let share = sky.mismatched as f64 * 100.0 / sky.pixels as f64;
                     if !sky.passed {
                         let windows: Vec<String> = rects
@@ -520,6 +566,25 @@ fn the_huds_rectangles_come_from_the_tree() {
     assert_eq!(name, "HUD_Status");
     assert_eq!(*rect, [632, 1013, 504, 761]);
     assert!(window_rects(TREE, "behind", (1024, 768)).is_empty());
+}
+
+/// PT300: glass of the other library is found, though the HUD's rectangles
+/// cover it.
+#[test]
+fn the_glass_is_compared_by_itself() {
+    let filled = |colour: [u8; 3]| RgbImage {
+        width: 1024,
+        height: 768,
+        rgb: colour.repeat(1024 * 768),
+    };
+    // fr09's, in the C++ client and in the port that day.
+    let (cpp, port) = (filled([51, 46, 37]), filled([89, 51, 24]));
+    assert_eq!(glass(&cpp), Some([51.0, 46.0, 37.0]));
+    assert_eq!(
+        other_glass(&cpp, &port).as_deref(),
+        Some("the canopy's glass is [89, 51, 24], the C++ client's [51, 46, 37]")
+    );
+    assert_eq!(other_glass(&cpp, &filled([53, 45, 37])), None);
 }
 
 /// What lies in a rectangle does not count, and the shares are those of the
