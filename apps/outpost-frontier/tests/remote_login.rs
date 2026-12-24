@@ -51,7 +51,7 @@ use game_sim::ai::behavior::{DirectiveOp, DockOp};
 use game_sim::data::config::GameData;
 use game_sim::equip::{EquipKind, SubObjId};
 use game_sim::object::world::{Assets, WorldConfig};
-use game_sim::object::{ObjectKind, World};
+use game_sim::object::{KindData, ObjectKind, World};
 use game_sim::protocol::common::{CommonMessage, PlayerTrade};
 use game_sim::protocol::fmtstr::{FmtValue, TAG_REP_INSTANCE};
 use game_sim::protocol::to_client::{
@@ -3634,6 +3634,158 @@ fn the_console_reaches_the_players() {
             assert!(motd.ends_with("Fly well"), "{motd:?}");
             game.load_the_first();
         }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Two players and a hold of goods: Ann reads Bob's hold with her scanner;
+/// Bob throws a part of it out, both reach for the container and one of them
+/// gets it; the next one is Ann's. Then Ann talks to the system, to those
+/// near and, once she is an admin, to all systems.
+#[test]
+fn players_scan_throw_out_and_take_in_cargo() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-cargo-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.frames(30);
+    };
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let he01 = create_id(b"he01");
+    run("ann", Remote::real(server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let before = hold(bob);
+            let trader = Dealer::open(bob, 1, 0);
+            for _ in 0..5 {
+                assert!(trader.buy(bob, 0).is_some());
+            }
+            let mut bought = hold(bob).into_iter().filter(|i| !before.contains(i));
+            let (good, 5, false) = bought.next().unwrap() else {
+                panic!("five units in one row");
+            };
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 200);
+            let b = bob.ship();
+            let place = Vector::new(15000.0, 3000.0, -25000.0);
+            put(ann, place, Vector::ZERO);
+            put(
+                bob,
+                Vector::new(place.x, place.y, place.z - 200.0),
+                Vector::ZERO,
+            );
+            wait(ann, bob, 60);
+            let units = |g: &Game<'_, '_>| {
+                let hold = hold(g).into_iter().filter(|i| i.0 == good);
+                hold.map(|i| i.1).sum::<i32>()
+            };
+            // The containers' units, the same on the server and both
+            // clients.
+            let floating = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let units = |w: &World| {
+                    let objects = w.objects_in(he01).into_iter();
+                    let objects = objects.filter_map(|h| w.get(h));
+                    let loot = objects.filter_map(|o| match &o.data {
+                        KindData::Loot(l) if l.contents_arch == good => Some(l.units),
+                        _ => None,
+                    });
+                    loot.collect::<Vec<_>>()
+                };
+                let own = |g: &Game<'_, '_>| units(g.cx.core.session.as_ref().unwrap().world_ref());
+                let remote = ann.remote.borrow();
+                let served = units(&remote.as_ref().unwrap().logic.as_ref().unwrap().world);
+                (served == own(ann) && served == own(bob)).then_some(served)
+            };
+            let list = ann.ui().find_by_name(contact_list::NAME).unwrap();
+            let list = ann.ui().widget_mut::<contact_list::HudContactList>(list);
+            list.unwrap().pending_select = Some(b);
+            wait(ann, bob, 10);
+            ann.press("USER_SCAN_CARGO");
+            wait(ann, bob, 10);
+            let id = ann.ui().find_by_name(b"NN_Scanner").expect("the scanner");
+            let window = ann
+                .ui()
+                .widget::<game_app::neuronet::scanner::NnScanner>(id)
+                .unwrap();
+            let mut items = window.items.iter();
+            assert!(items.any(|i| (i.view.arch_id, i.count) == (good, 5)));
+
+            let throw = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: i32| {
+                let equipment = &bob.cx.core.link.as_ref().unwrap().receiver.player.equipment;
+                let item_id = equipment.iter().find(|e| e.arch_id == good).unwrap().id;
+                let jettison = ClientRequest::Jettison { item_id, count };
+                bob.ui().request(jettison);
+                both(ann, bob, "container", 150, |a, b| {
+                    floating(a, b) == Some(vec![count.cast_unsigned()])
+                });
+                // A new object flies to its place on a client first.
+                wait(ann, bob, 30);
+            };
+            throw(ann, bob, 3);
+            assert_eq!((units(ann), units(bob)), (0, 2));
+            ann.press("USER_COLLECT_LOOT");
+            bob.press("USER_COLLECT_LOOT");
+            both(ann, bob, "catch", 150, |a, b| {
+                floating(a, b) == Some(Vec::new())
+            });
+            wait(ann, bob, 60);
+            let held = (units(ann), units(bob));
+            assert!(held == (3, 2) || held == (0, 5), "{held:?}");
+
+            throw(ann, bob, 2);
+            ann.press("USER_COLLECT_LOOT");
+            both(ann, bob, "catch", 150, |a, b| {
+                floating(a, b) == Some(Vec::new())
+            });
+            wait(ann, bob, 60);
+            assert_eq!((units(ann), units(bob)), (held.0 + 2, held.1 - 2));
+
+            let chat = |g: &Game<'_, '_>| plain(&g.cx.core.chat.borrow().store.all.display);
+            for (line, heard) in [
+                ("/s to the system", true),
+                ("to those near", true),
+                ("/u to nobody", false),
+                ("/u to all", true),
+            ] {
+                if line == "/u to all" {
+                    let mut remote = ann.remote.borrow_mut();
+                    let remote = remote.as_mut().unwrap();
+                    let mut control = Control(Rc::clone(&remote.host));
+                    let logic = remote.logic.as_mut().unwrap();
+                    let link = ann.cx.core.link.as_ref().unwrap();
+                    let slot = logic.logic.players.get(link.receiver.login.connection_id);
+                    let name = String::from_utf16_lossy(&slot.unwrap().account_name);
+                    let right = Command::SetAdmin { name, admin: true };
+                    admin::execute(&mut logic.cx(), &mut control, &right);
+                }
+                ann.type_line(line);
+                wait(ann, bob, 15);
+                let text = format!("Ann: {}", line.trim_start_matches(['/', 's', 'u', ' ']));
+                assert_eq!(chat(ann).ends_with(&text), heard, "{}", chat(ann));
+                assert_eq!(chat(bob).ends_with(&text), heard, "{}", chat(bob));
+            }
+        });
     });
     let _ = fs::remove_dir_all(server);
 }
