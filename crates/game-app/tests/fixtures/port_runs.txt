@@ -89,8 +89,9 @@ port-neb3  nebula_edge.txt        neb3  main-menu  main-menu  fade
 port-rg1   nebula_edge.txt        rg1   main-menu  main-menu  fade
 # port-rg2 the same in that ring (its dust).
 port-rg2   nebula_edge.txt        rg2   main-menu  main-menu  fade
-# port-sun1 the same, in open space 20 km from he01's sun and facing it, at the owner's options: the
-# corona, the spines and the lens flare (D1428). Branches leave it out (OUTPOST_PORT_RUNS).
+# port-sun1 the same, in open space 31 km from dm04's sun and facing it, at the owner's options: the
+# corona, the spines and the lens flare (D1428), a planet behind the sun's glow and the ship before
+# it (PT239). Branches leave it out (OUTPOST_PORT_RUNS).
 port-sun1  nebula_edge.txt        sun1  main-menu  main-menu  fade
 # port-dr1 shoots the drifting asteroids for ore in he01's debris field (mine_rock.txt, PT94),
 # judged to the main menu until its first run is read; its later dumps are reported.

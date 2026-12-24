@@ -292,8 +292,9 @@ jobs:
         #   rg1    nebula_edge.txt after SpaceSave has put the player in or03 above the ring of the
         #          planet Aso, at the owner's options: a planet's ring (D1730)
         #   rg2    the same in that ring: its dust
-        #   sun1   nebula_edge.txt after SpaceSave has put the player in open space 20 km from he01's
-        #          sun, facing it, at the owner's options: its corona, spines and lens flare (D1428)
+        #   sun1   nebula_edge.txt after SpaceSave has put the player in open space 31 km from dm04's
+        #          sun, facing it, at the owner's options: its corona, spines and lens flare (D1428),
+        #          a planet behind its glow and the ship before it (PT239)
         #   sn1    scan_notice.txt after FreeSave: no story mission, he01's police patrol path
         #          police7 by Manhattan, cardamine in the hold: a patrol's cargo scan and the scan
         #          notice (D2023)
@@ -632,12 +633,16 @@ jobs:
           # The ring's dust: the player in the ring, midway between its edges.
           SpaceSave '-38204,-2958,-37071' 'or03'
           $result += RunOracle 'rg2' 'nebula_edge.txt' 'none'
-          # D1428's sun effects: SpaceSave with the player 20 km from he01's sun (at the origin),
-          # facing it a little off the middle of the screen, outside its death zone (10 km) and
-          # every field and nebula. The runner's own options leave SunEffect at 0, which draws no
-          # corona, no spines and no lens flare; the owner's have it at 1. In group 1, as group 4
-          # already carries the later runs (wr1, jg1, sp3 to sp13 and others).
-          SpaceSave '3000,3800,19500'
+          # D1428's sun effects: SpaceSave with the player in dm04, 31 km from its sun (at the
+          # origin) and above it, so that the sun stands low and left of the ship. The planet
+          # dm04_01 (radius 3000, at -9515,0,-33063) lies behind the sun and inside its glow, clear
+          # of the disc, and the ship's left wing before the glow: what of a sun covers what (PT239)
+          # shows in the same shots. No zone that makes traffic is within 4 km, so no ship comes
+          # near (in ve02, whose planet Wight lies as well, one shot at the player). The runner's
+          # own options leave SunEffect at 0, which draws no corona, no spines and no lens flare;
+          # the owner's have it at 1. In group 1, as group 4 already carries the later runs (wr1,
+          # jg1, sp3 to sp13 and others).
+          SpaceSave '4000,8000,30000' 'dm04'
           $result += RunOracle 'sun1' 'nebula_edge.txt' 'none'
           $script:perfFile = $null
           # The base's save as v1 left it (copied before SpaceSave) given a cargo hold: the new

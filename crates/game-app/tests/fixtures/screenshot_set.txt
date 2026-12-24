@@ -118,8 +118,9 @@ planet-ring-later port-rg1 rg1 nebula-edge-later  judged
 # since run 51055555925 (0.344 %), with the HUD steady (#974).
 ring-dust     port-rg2   rg2   nebula-edge        judged
 ring-dust-later port-rg2 rg2   nebula-edge-later  judged
-# he01's sun from 20 km in open space, at the owner's options: its corona, spines and lens flare
-# (D1428). Reported until its first run is read; the HUD's small text differs in both (D1731).
+# dm04's sun from 31 km in open space, at the owner's options: its corona, spines and lens flare
+# (D1428), a planet behind its glow and the ship before it (PT239). Reported until its first run is
+# read; the HUD's small text differs in both (D1731).
 sun-ahead     port-sun1  sun1  nebula-edge        D1731
 sun-ahead-later port-sun1 sun1 nebula-edge-later  D1731
 # The player at he01_08's trader, whose floor is 1.1 m above the deck's (PT226: 1.1 m too low
