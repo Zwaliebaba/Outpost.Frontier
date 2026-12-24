@@ -2249,13 +2249,6 @@ fn run_client_script(
         }
         let fade_before = cx.core.cinema.fade.level;
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
-        let star = &cx.core.story_star;
-        if star.history_generation != story_generation {
-            story_generation = star.history_generation;
-            if let Some(newest) = star.history.front() {
-                story_log.push((cx.core.frame, newest.mad_lib_id));
-            }
-        }
         if let Some(app) = states.space_app() {
             let ship = cx.core.link.as_ref().is_some_and(|l| {
                 l.receiver
@@ -2355,6 +2348,15 @@ fn run_client_script(
             &mut Viewer,
         );
         states.after_draw_current(&mut cx);
+        // The log at the frame's end: `UpdateSpaceState` opens it for the
+        // lost ship after the draw.
+        let star = &cx.core.story_star;
+        if star.history_generation != story_generation {
+            story_generation = star.history_generation;
+            if let Some(newest) = star.history.front() {
+                story_log.push((cx.core.frame, newest.mad_lib_id));
+            }
+        }
         enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
         seen.push(FrameSeen {
