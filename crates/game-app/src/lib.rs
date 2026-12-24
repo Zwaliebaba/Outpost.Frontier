@@ -129,7 +129,7 @@ pub fn open_spew_log(user_root: &std::path::Path) {
 
 /// Start the client application: off Windows, only the banner.
 #[cfg(not(windows))]
-pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
+pub fn run(_start_server: session::StartLocalServer<'_>, _icon: &[u8]) -> io::Result<()> {
     writeln!(
         io::stdout().lock(),
         "Outpost:Frontier client (Neuron {})",
@@ -164,12 +164,14 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// screens' event handlers; dumps take the renderer's screenshot and `key`
 /// posts to the window.
 ///
+/// `icon` is the program's `.ico` file, for the window.
+///
 /// An error that ends it goes to `FLSpew.txt` and into a box, as
 /// `ShowEngineFatalError` shows one: the game has no console (PT139). An
 /// oracle run shows no box, which would hold it.
 #[cfg(windows)]
-pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
-    let ended = start_folder::enter().and_then(|()| run_client(start_server));
+pub fn run(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::Result<()> {
+    let ended = start_folder::enter().and_then(|()| run_client(start_server, icon));
     if let Err(e) = &ended {
         neuron_core::diag::dump(
             neuron_core::diag::DumpFlags::ERROR,
@@ -189,7 +191,7 @@ pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 
 /// [`run`] without its end.
 #[cfg(windows)]
-fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
+fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::Result<()> {
     use neuron_client::engine::{EngineConfig, FrameInput, windows::create_engine};
     use neuron_client::platform::window::{Pump, Window, pump};
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};
@@ -293,7 +295,8 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
         height: taken.height,
         fullscreen: taken.fullscreen,
     };
-    let mut window = Window::new("Outpost:Frontier", mode).map_err(|e| failure(e.to_string()))?;
+    let mut window = Window::with_icon("Outpost:Frontier", mode, Some(icon))
+        .map_err(|e| failure(e.to_string()))?;
     // The callbacks the port has: the mouse speed (P4.11). The rest of the
     // options are the game's (P5).
     if let Some(applied) = &applied
