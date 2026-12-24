@@ -1211,6 +1211,9 @@ pub struct ScriptSound {
     pub streamer: bool,
     /// The owning script's sound events.
     pub events: Option<SharedSoundEvents>,
+    /// The owning script is paused (`FGfScript` +0x44): it is being run
+    /// out, and its sounds do not start.
+    pub script_paused: bool,
 }
 
 impl ScriptSound {
@@ -1248,6 +1251,7 @@ impl ScriptSound {
             holds: false,
             streamer: false,
             events: None,
+            script_paused: false,
         }
     }
 
@@ -1893,15 +1897,10 @@ pub mod entity {
 
 impl Component {
     /// `MatchesEntity(type, name)`: a created (not reference) object of
-    /// the type and name.
+    /// the type and exactly the name (`strcmp`).
     #[must_use]
     pub fn matches(&self, entity_type: i32, name: &[u8]) -> bool {
-        !self.reference
-            && self.entity_type == entity_type
-            && self
-                .name
-                .as_deref()
-                .is_some_and(|n| neuron_core::hash::eq_ignore_case(n, name))
+        !self.reference && self.entity_type == entity_type && self.name.as_deref() == Some(name)
     }
 
     /// `Stop`: a camera gives its slot back, a compound stops its
@@ -2440,8 +2439,8 @@ impl EntityControls for Controls {
     }
 
     /// `StartSound(desc, time)`: from the event's sound start, looping by
-    /// its flag bit 3, unless the script is paused (the port's scripts
-    /// are not paused while their engine ticks).
+    /// its flag bit 3, unless the script is paused (one that is skipped or
+    /// ended by an answer runs out paused).
     fn start_sound(&mut self, event: EventRef<'_>, time_ms: i32) -> i32 {
         let start = match &event.desc.payload {
             EventPayload::StartSound { start_time } => *start_time,
@@ -2457,7 +2456,7 @@ impl EntityControls for Controls {
             return 0;
         }
         self.with(|c, _| match &mut c.kind {
-            ComponentKind::Sound(s) => s.start_sound(false, offset, looping, event.id),
+            ComponentKind::Sound(s) => s.start_sound(s.script_paused, offset, looping, event.id),
             ComponentKind::PlayerEngineSound { sounds, .. } => {
                 sounds.borrow_mut().commands.push(SoundCommand::EngineStart);
             }
@@ -3046,7 +3045,7 @@ mod tests {
         let mut out = [0.0; 3];
         controls.get_position(&mut out);
         assert_eq!(out, [1.0, 0.0, 0.0], "the camera's own frame");
-        assert!(camera.borrow().matches(entity::CAMERA, b"camera_1"));
+        assert!(camera.borrow().matches(entity::CAMERA, b"Camera_1"));
         camera.borrow_mut().stop(&mut pool.borrow_mut());
         assert_eq!(pool.borrow().active, -1);
     }
@@ -3366,8 +3365,62 @@ mod tests {
             unreachable!()
         };
         assert_eq!(f32::from_bits(s.props[0]), -6.0);
-        assert!(!reference.borrow().matches(entity::SOUND, b"bark"));
-        assert!(sound.borrow().matches(entity::SOUND, b"bark"));
+        assert!(!reference.borrow().matches(entity::SOUND, b"Bark"));
+        assert!(sound.borrow().matches(entity::SOUND, b"Bark"));
+        assert!(!sound.borrow().matches(entity::SOUND, b"bark"), "strcmp");
+    }
+
+    /// `FSceneScriptSound::StartSound`: the sounds of a script that is run
+    /// out paused (skipped, or ended by an answer) do not start.
+    #[test]
+    fn a_paused_scripts_sounds_do_not_start() {
+        use neuron_core::scene_script::event::{EventCommon, EventDesc, EventPayload};
+        let sounds = SharedSounds::default();
+        let sound = Rc::new(RefCell::new(Component {
+            frame: Frame::IDENTITY,
+            name: Some(b"Bark".to_vec()),
+            entity_type: entity::SOUND,
+            reference: false,
+            kind: ComponentKind::Sound(Box::new(ScriptSound::new(
+                b"dog_bark",
+                false,
+                sounds.clone(),
+            ))),
+        }));
+        let mut controls = Controls {
+            component: sound.clone(),
+            pool: Rc::default(),
+            spawned: None,
+        };
+        let desc = EventDesc {
+            common: EventCommon {
+                kind: 0,
+                start_ms: 0,
+                flags: 0,
+                event_flags: 0,
+                duration_ms: 0,
+                primary: -1,
+                secondary: -1,
+                param_curve: None,
+                pcurve_period: -1,
+            },
+            payload: EventPayload::StartSound { start_time: 0 },
+        };
+        let mut starts = || {
+            sounds.borrow_mut().commands.clear();
+            controls.start_sound(EventRef { id: 1, desc: &desc }, 0);
+            sounds
+                .borrow()
+                .commands
+                .iter()
+                .filter(|c| matches!(c, SoundCommand::Play { .. }))
+                .count()
+        };
+        assert_eq!(starts(), 1);
+        if let ComponentKind::Sound(s) = &mut sound.borrow_mut().kind {
+            s.script_paused = true;
+        }
+        assert_eq!(starts(), 0);
     }
 
     #[test]

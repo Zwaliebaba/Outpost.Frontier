@@ -132,7 +132,9 @@ pub fn open_bay(
                 time: e(a.duration) - e(a.time),
                 ..none
             },
-            None => none,
+            // `GetScriptDuration` answers 0 for no playback and
+            // `GetStoredDuration` -1.
+            None => BayRequest { time: 1.0, ..none },
         };
     }
     if *state != BayState::Closing && *state != BayState::Closed {
@@ -351,7 +353,12 @@ mod tests {
     #[test]
     fn a_bay_without_animation_switches_at_once() {
         let (mut counter, mut state) = (0, BayState::Closed);
-        open_bay(&mut counter, &mut state, None);
+        assert_eq!(open_bay(&mut counter, &mut state, None).time, 0.0);
+        assert_eq!(state, BayState::Open);
+        // Asked again while open: a second (the reference's answers for no
+        // playback, 0 and -1).
+        assert_eq!(open_bay(&mut counter, &mut state, None).time, 1.0);
+        close_bay(&mut counter, &mut state, None);
         assert_eq!(state, BayState::Open);
         close_bay(&mut counter, &mut state, None);
         assert_eq!(state, BayState::Closed);
