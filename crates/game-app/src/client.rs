@@ -7889,6 +7889,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             }
         }
         let view_wires = app.view_wires.clone();
+        let ship_wires = interface.game_option(neuron_client::engine::options::SHIP_WIRES) != 0;
+        app.scene.waypoint = None;
         if let (Some(hud), Some(ui)) = (self.hud.as_mut(), interface.ui()) {
             let player = crate::hud::PlayerView {
                 nav: Some(crate::best_path::NavView {
@@ -7947,6 +7949,13 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     );
                 }
             }
+            // The scene is drawn before the HUD's render in the reference
+            // (`SpaceCameraRenderSlot78`), so its waypoint marker shows the
+            // waypoint as the last frame's render left it.
+            app.scene.waypoint = core
+                .session
+                .as_deref_mut()
+                .and_then(|s| crate::hud::waypoint::mark(ui, s.world(), ship_wires));
             if watching && options {
                 // What the steering arrow reads: the ship's behaviour
                 // manager's +0x168 byte and its trade lane, the mouse

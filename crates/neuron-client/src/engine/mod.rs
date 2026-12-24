@@ -51,6 +51,7 @@ mod instances;
 pub mod light;
 pub mod lights;
 pub mod loading_frame;
+mod marker;
 pub mod options;
 pub mod order;
 mod room_flares;
@@ -120,6 +121,7 @@ pub use camera::ViewCamera;
 pub use deform_anim::DeformablePlay;
 pub use effects::{EffectServices, FxMeshes, mesh_path};
 pub use frame::{CameraClear, FadeOverlay, FrameInput, FrameMouse, FrameReport, InterfaceLook};
+pub use marker::ModelMarker;
 pub use order::{
     CREATION_ORDER, LIBRARIES, LifeEvent, Lifecycle, Phase, Reference, Stage, TEARDOWN_ORDER,
 };
@@ -354,6 +356,8 @@ struct Model {
     draw_flags: u32,
     /// The level bound right before its draw.
     lod_bind: Option<LodBind>,
+    /// Drawn as the waypoint marker instead ([`Engine::set_model_marker`]).
+    marker: Option<ModelMarker>,
 }
 
 /// One room object of [`Engine::set_room_scene`]: an engine instance's
@@ -1582,6 +1586,7 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
+            marker: None,
         });
         Ok(ModelId(id))
     }
@@ -1784,6 +1789,7 @@ impl<B: Backend + 'static> Engine<B> {
             extra: None,
             draw_flags: 0,
             lod_bind: None,
+            marker: None,
         });
         Some(ModelId(id))
     }
@@ -1829,6 +1835,15 @@ impl<B: Backend + 'static> Engine<B> {
         if let Some(m) = self.models.get_mut(model.0) {
             m.draw_flags = flags;
             m.lod_bind = bind;
+        }
+    }
+
+    /// `FClientSolarGameobj::Slot188`'s waypoint branch: with `Some` the
+    /// model is drawn as the marker ([`ModelMarker`]) in place of its own
+    /// draw, at its place in its pass; `None` draws it as itself.
+    pub fn set_model_marker(&mut self, model: ModelId, marker: Option<ModelMarker>) {
+        if let Some(m) = self.models.get_mut(model.0) {
+            m.marker = marker;
         }
     }
 

@@ -3163,3 +3163,67 @@ fn a_rooms_character_draws_in_the_layer_walk() {
     engine.set_room_scene(neuron_client::engine::RoomScene::default());
     engine.destroy_model(dome);
 }
+
+/// The waypoint's marker (`FClientSolarGameobj::Slot188`, PT277): the
+/// shipped nav point drawn over the scene's depth, once filled in the
+/// marker's colour and once as the outline, and as itself again without it.
+#[test]
+fn a_waypoint_marker_draws_filled_then_outlined_over_the_depth() {
+    use neuron_client::engine::ModelMarker;
+    use neuron_client::render::ff::device::DrawPacket;
+    use neuron_client::render::ff::draw::TopologyType;
+    use neuron_client::render::ff::state::Compare;
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    engine.set_model_visible(ship, false);
+    let point = engine
+        .create_model(b"interface\\hud\\3dnavpoint.3db")
+        .expect("the nav point");
+    let draws = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Viewer);
+        engine.device().backend.draws[before..].to_vec()
+    };
+    let own = draws(&mut engine);
+    let marker = ModelMarker {
+        color: [0xce, 0x5a, 0xff, 0xff],
+        outline: Some([0xff, 0x80, 0xff, 0xff]),
+        size: 4.0,
+    };
+    engine.set_model_marker(point, Some(marker));
+    // The triangles or lines, the depth state and the size of each draw.
+    let shape = |d: &DrawPacket| {
+        let lines = matches!(d.key.topology, TopologyType::Line);
+        (lines, d.key.depth, d.constants.world[0])
+    };
+    let over = Some((Compare::Always, true));
+    let both = draws(&mut engine);
+    assert_eq!(
+        both.iter().map(shape).collect::<Vec<_>>(),
+        [(false, over, 4.0), (true, over, 4.0)],
+        "the fill, then the outline"
+    );
+    assert_eq!(both[0].primitive_count, own[0].primitive_count);
+    // The outline off; a faded marker is blended.
+    engine.set_model_marker(
+        point,
+        Some(ModelMarker {
+            color: [0xce, 0x5a, 0xff, 0x40],
+            outline: None,
+            size: 1.0,
+        }),
+    );
+    let faded = draws(&mut engine);
+    assert_eq!(faded.len(), 1);
+    assert_eq!(faded[0].constants.world[0], 1.0);
+    assert!(faded[0].key.blend.is_some());
+    engine.set_model_marker(point, None);
+    let again = draws(&mut engine);
+    assert_eq!(
+        again.iter().map(shape).collect::<Vec<_>>(),
+        own.iter().map(shape).collect::<Vec<_>>()
+    );
+    assert_eq!(again[0].key.depth, Some((Compare::LessEqual, true)));
+}

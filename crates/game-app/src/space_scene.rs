@@ -104,6 +104,15 @@ pub trait SceneModels {
     fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
         let _ = (model, flags, bind);
     }
+    /// The waypoint marker's draw in place of the model's own
+    /// ([`neuron_client::engine::Engine::set_model_marker`]).
+    fn set_model_marker(
+        &mut self,
+        model: usize,
+        marker: Option<neuron_client::engine::ModelMarker>,
+    ) {
+        let _ = (model, marker);
+    }
     /// `SetInstanceUserData`: the five floats the model's materials read.
     fn set_model_user_floats(&mut self, model: usize, floats: [f32; 5]) {
         let _ = (model, floats);
@@ -258,6 +267,14 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
     fn set_model_draw(&mut self, model: usize, flags: u32, bind: Option<LodBind>) {
         let id = neuron_client::engine::ModelId::from_index(model);
         neuron_client::engine::Engine::set_model_draw(self, id, flags, bind);
+    }
+    fn set_model_marker(
+        &mut self,
+        model: usize,
+        marker: Option<neuron_client::engine::ModelMarker>,
+    ) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        neuron_client::engine::Engine::set_model_marker(self, id, marker);
     }
     fn detach_part(&mut self, model: usize, part: u32) -> Option<usize> {
         self.detach_model_part(neuron_client::engine::ModelId::from_index(model), part)
@@ -663,6 +680,74 @@ pub struct SceneNote {
     pub ival: Option<u32>,
 }
 
+/// The type bit of a waypoint solar (`CSimple::TypeBits` bit 9).
+const TYPE_WAYPOINT: u32 = 0x200;
+/// The type bits `FClientSolarGameobj::Slot188` tests before it: a planet,
+/// star or moon, and the kind it draws nothing for.
+const TYPES_BEFORE_WAYPOINT: u32 = 0xf;
+/// Beyond this distance of the player the marker grows with it.
+const MARKER_NEAR: f64 = 2500.0;
+/// Its size over the distance there.
+const MARKER_SIZE_PER_METER: f32 = 0.0005;
+/// Its largest size.
+const MARKER_SIZE_MAX: f32 = 99.0;
+/// The marker's colour: `G_NnPaletteArgb_679b80` in memory order.
+const MARKER_COLOR: [u8; 4] = neuron_client::ui::pulse::palette::ORANGE.to_le_bytes();
+
+/// The HUD's waypoint as the scene's draw finds it (`GetHudWaypoint`), and
+/// what decides about its marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaypointMark {
+    /// The solar's id (`HudWaypointGetObject`).
+    pub object: u32,
+    /// Its spin at the draw.
+    pub orientation: neuron_core::math::Matrix,
+    /// `HUD_Waypoint::IsActive`.
+    pub active: bool,
+    /// `HUD_Waypoint::GetScale`: the marker's opacity.
+    pub fade: f32,
+    /// `GetClientMouseCursorDrawFlag`.
+    pub cursor_drawn: bool,
+    /// The `SHIP WIRES` option, which the outline is behind.
+    pub outline: bool,
+}
+
+impl WaypointMark {
+    /// `FClientSolarGameobj::Slot188`'s waypoint branch: the marker of the
+    /// waypoint at `at` for the player's ship at `player`, or none while
+    /// the waypoint is not active or the cursor not drawn.
+    fn marker(
+        &self,
+        at: Vector,
+        player: Option<Vector>,
+    ) -> Option<neuron_client::engine::ModelMarker> {
+        if !self.cursor_drawn || !self.active {
+            return None;
+        }
+        let mut size = 1.0;
+        if let Some(player) = player {
+            let d = |a: f32, b: f32| f64::from(a) - f64::from(b);
+            let (dx, dy, dz) = (d(at.x, player.x), d(at.y, player.y), d(at.z, player.z));
+            let distance = ((dy * dy + dx * dx) + dz * dz).sqrt();
+            if distance > MARKER_NEAR {
+                let scaled = distance * f64::from(MARKER_SIZE_PER_METER);
+                size = if scaled > f64::from(MARKER_SIZE_MAX) {
+                    MARKER_SIZE_MAX
+                } else {
+                    narrow_f32(scaled)
+                };
+            }
+        }
+        let alpha = neuron_core::num::trunc_to_i32(255.0 * f64::from(self.fade)).to_le_bytes()[0];
+        let [r, g, b, _] = MARKER_COLOR;
+        Some(neuron_client::engine::ModelMarker {
+            color: [r, g, b, alpha],
+            outline: self.outline.then_some([0xff, 0x80, 0xff, alpha]),
+            size,
+        })
+    }
+}
+
 /// `kDefaultZFar`: the far plane `EnqueueObject` picks a far solar's LOD
 /// against.
 const FAR_SOLAR_Z_FAR: f32 = 250_000.0;
@@ -683,6 +768,9 @@ pub struct SpaceScene {
     /// `GetPerfOptionSlot(0)`: the applied `use_environment_maps`, which
     /// the caller sets each frame (0: no environment maps).
     pub envmap_slot: f32,
+    /// The HUD's waypoint, which the caller sets each frame; `None` while
+    /// there is no waypoint solar.
+    pub waypoint: Option<WaypointMark>,
     /// The last update's notes, with [`SpaceScene::record`] on.
     pub notes: Vec<SceneNote>,
     /// The last update drew the jump arm (`SpaceObjDrawPass` returns
@@ -771,6 +859,7 @@ impl Default for SpaceScene {
             debris_out_of_view: Vec::new(),
             effect_swept: Vec::new(),
             envmap_slot: 0.0,
+            waypoint: None,
             notes: Vec::new(),
             jump_arm: false,
             light_notes: Vec::new(),
@@ -1306,9 +1395,13 @@ impl SpaceScene {
             let large = frame.objects.is_large_solar(key);
             // The objects `SpaceObjDrawPass` hands `EnqueueObject` (and so
             // the oracle's `spaceobj` records): a small solar from the
-            // object DB's spatial fill around the camera, the large solars,
-            // and the ship, projectile and debris walks, each behind its
-            // options.
+            // object DB's spatial fill around the camera (which holds no
+            // waypoint: its type bits are out of the partition's mask), the
+            // HUD's waypoint at any distance, the large solars, and the
+            // ship, projectile and debris walks, each behind its options.
+            let waypoint =
+                solar && type_bits & (TYPE_WAYPOINT | TYPES_BEFORE_WAYPOINT) == TYPE_WAYPOINT;
+            let mark = self.waypoint.filter(|w| waypoint && w.object == object.id);
             let visited = frame.camera.is_some_and(|camera| {
                 options.objects
                     && if ship {
@@ -1317,6 +1410,8 @@ impl SpaceScene {
                         options.projectiles
                     } else if debris || loot {
                         options.debris
+                    } else if waypoint {
+                        options.solar && mark.is_some()
                     } else if large {
                         options.solar && (options.planets || type_bits & 7 == 0)
                     } else {
@@ -1458,6 +1553,8 @@ impl SpaceScene {
             if self.record && visited && !frame.jump_tunnel {
                 self.notes.push(note(queued, entry.lod_pick, true));
             }
+            // A waypoint draws its marker without `GameobjSubmitDraw`.
+            entry.swept &= !waypoint;
             // The swept list's live particle effects take the head flag
             // (`GameobjSweepEffectList`).
             if entry.swept {
@@ -1529,14 +1626,11 @@ impl SpaceScene {
                 }
                 continue;
             }
-            if drawn {
-                if solar && type_bits & 7 != 0 {
-                    self.planets.push((pick_centre.to_words(), pick_radius));
-                }
-                // `EnqueueObject`'s bucket: at or past the draw range the far
-                // bucket, else a near one; the key is the squared distance,
-                // less a planet's squared radius in the near pass.
-                let pass = frame.camera.map(|camera| {
+            // `EnqueueObject`'s bucket: at or past the draw range the far
+            // bucket, else a near one; the key is the squared distance,
+            // less a planet's squared radius in the near pass.
+            let bucket = || {
+                frame.camera.map(|camera| {
                     let raw = distance_sq(camera, pose.position);
                     if raw >= f64::from(frame.draw_range) * f64::from(frame.draw_range) {
                         (neuron_client::engine::ModelPass::Far, narrow_f32(raw))
@@ -1547,7 +1641,37 @@ impl SpaceScene {
                             key,
                         )
                     }
+                })
+            };
+            // `FClientSolarGameobj::Slot188`: a waypoint draws the HUD's
+            // marker, under the lights of the object drawn before it, and
+            // never its model as it is.
+            if waypoint {
+                let marker = mark.filter(|_| queued).and_then(|mark| {
+                    let player = frame
+                        .player
+                        .and_then(|key| frame.objects.get(key))
+                        .and_then(|o| frame.view.pose(o))
+                        .map(|p| p.position);
+                    Some((mark, mark.marker(pose.position, player)?))
                 });
+                let show = marker.is_some();
+                if let Some((mark, marker)) = marker {
+                    models.set_model_pass(model, bucket());
+                    models.place_model(model, &Transform::new(mark.orientation, pose.position));
+                    models.set_model_marker(model, Some(marker));
+                }
+                if show != entry.visible {
+                    models.set_model_visible(model, show);
+                    entry.visible = show;
+                }
+                continue;
+            }
+            if drawn {
+                if solar && type_bits & 7 != 0 {
+                    self.planets.push((pick_centre.to_words(), pick_radius));
+                }
+                let pass = bucket();
                 models.set_model_pass(model, pass);
                 // The reference draws the world's own instances, so a part
                 // stands where the animations moved its joint (PT150).
@@ -2226,9 +2350,20 @@ mod tests {
         lod_flags: Vec<(i32, u32)>,
         draws: BTreeMap<usize, (u32, Option<LodBind>)>,
         planes: Option<neuron_client::engine::ScenePlanes>,
+        markers: BTreeMap<usize, neuron_client::engine::ModelMarker>,
     }
 
     impl SceneModels for Models {
+        fn set_model_marker(
+            &mut self,
+            model: usize,
+            marker: Option<neuron_client::engine::ModelMarker>,
+        ) {
+            match marker {
+                Some(m) => self.markers.insert(model, m),
+                None => self.markers.remove(&model),
+            };
+        }
         fn set_scene_planes(&mut self, planes: Option<neuron_client::engine::ScenePlanes>) {
             self.planes = planes;
         }
@@ -2446,6 +2581,114 @@ mod tests {
         assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
         f.jump_tunnel = true;
         assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+    }
+
+    /// PT277: a waypoint solar is drawn as the HUD's marker, at any
+    /// distance the draw keeps, and only for the HUD's active waypoint with
+    /// the cursor drawn.
+    #[test]
+    fn a_waypoint_draws_the_huds_marker() {
+        use neuron_client::engine::{ModelMarker, ModelPass};
+        let mut objects = ClientObjects::default();
+        let turned = Matrix {
+            m: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+        };
+        let mark = WaypointMark {
+            object: 7,
+            orientation: turned,
+            active: true,
+            fade: 1.0,
+            cursor_drawn: true,
+            outline: true,
+        };
+        let run = |objects: &ClientObjects, x: f32, options, mark: Option<WaypointMark>| {
+            let view = View(vec![
+                (1, pose(0.0, 10.0, 0), b"ship.cmp"),
+                (7, pose(x, 10.0, 0x200), b"nav.3db"),
+            ]);
+            let mut scene = SpaceScene {
+                record: true,
+                waypoint: mark,
+                ..SpaceScene::default()
+            };
+            let mut models = Models::default();
+            let player = objects.find(1, 1).map(|(key, _)| key);
+            scene.update(
+                &mut models,
+                &SceneFrame {
+                    player,
+                    ..frame(objects, &view, options)
+                },
+            );
+            let noted = scene.notes.iter().any(|n| n.id == 7);
+            let model = models.made.iter().position(|f| f == b"nav.3db").unwrap();
+            let shown = !models.hidden.contains(&model);
+            assert_eq!(shown, models.markers.contains_key(&model));
+            assert!(
+                !models.lighting.contains_key(&model),
+                "no lights of its own"
+            );
+            (noted, models.markers.get(&model).copied(), models, model)
+        };
+        let view = View(Vec::new());
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(7, ClientObjectKind::Solar), &view);
+
+        let (noted, marker, models, model) = run(&objects, 2500.0, ALL, Some(mark));
+        assert!(noted);
+        let near = ModelMarker {
+            color: [0xce, 0x5a, 0xff, 0xff],
+            outline: Some([0xff, 0x80, 0xff, 0xff]),
+            size: 1.0,
+        };
+        assert_eq!(marker, Some(near));
+        assert_eq!(models.live[&model].rotation, turned, "the spin at the draw");
+        assert_eq!(models.passes[&model], (ModelPass::Near, 2500.0 * 2500.0));
+        // Out of the spatial query's reach, growing with the distance.
+        let (_, marker, ..) = run(&objects, 16_000.0, ALL, Some(mark));
+        assert_eq!(marker.unwrap().size, 8.0);
+        let (_, marker, models, model) = run(&objects, 1_000_000.0, ALL, Some(mark));
+        assert_eq!(marker.unwrap().size, 99.0);
+        assert_eq!(models.passes[&model].0, ModelPass::Far);
+        // Near it the marker fades; without the option it has no outline.
+        let faded = WaypointMark {
+            fade: 0.5,
+            outline: false,
+            ..mark
+        };
+        let (_, marker, ..) = run(&objects, 50.0, ALL, Some(faded));
+        assert_eq!(
+            marker,
+            Some(ModelMarker {
+                color: [0xce, 0x5a, 0xff, 127],
+                outline: None,
+                size: 1.0,
+            })
+        );
+        // Walked but not drawn: not active, or the cursor away.
+        for hidden in [
+            WaypointMark {
+                active: false,
+                ..mark
+            },
+            WaypointMark {
+                cursor_drawn: false,
+                ..mark
+            },
+        ] {
+            let (noted, marker, ..) = run(&objects, 100.0, ALL, Some(hidden));
+            assert!(noted && marker.is_none());
+        }
+        // Another waypoint solar than the HUD's, or solars off: not walked.
+        let other = WaypointMark { object: 8, ..mark };
+        let no_solars = SceneOptions {
+            solar: false,
+            ..ALL
+        };
+        for (options, mark) in [(ALL, None), (ALL, Some(other)), (no_solars, Some(mark))] {
+            let (noted, marker, ..) = run(&objects, 100.0, options, mark);
+            assert!(!noted && marker.is_none());
+        }
     }
 
     /// PT244: with the camera in a nebula's edge fog, an object fully in the
