@@ -942,6 +942,36 @@ fn the_intro_sets_the_audio_mode_ticks_the_mixer_and_draws_the_logo_in_order() {
     assert_eq!(*log.borrow(), ["release"]);
 }
 
+/// The base ticks the sound mixer with its own frame's time
+/// (`UpdateGameflowBaseFrame`'s `Dt`, `gameflow.cpp:373`), which is 0 in the
+/// frames a loaded room holds: the time of the load passes for no fade.
+#[test]
+fn a_held_base_frame_passes_no_time_for_the_sounds() {
+    let log = Calls::default();
+    let calls = Calls::default();
+    let mut start = starter(&calls);
+    let mut cx = ClientContext::new(
+        Recording {
+            ui: plain_ui(),
+            calls: Rc::clone(&log),
+        },
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        None,
+        &mut start,
+        request(),
+        Box::new(|| 0.0),
+    );
+    cx.core.frame_dt = 0.25;
+    let mut base = Gameflow::default();
+    base.state.base_entered = true;
+    for (time, tick) in [(0.0, "tick 0"), (0.25, "tick 0.25")] {
+        base.state.frame_time = time;
+        log.borrow_mut().clear();
+        let _ = Environment::update(&mut base, &mut cx, 0.25);
+        assert!(log.borrow().iter().any(|c| c == tick), "{:?}", log.borrow());
+    }
+}
+
 /// The script's quit (state 1) destroys the current state in the frame;
 /// the exit's teardown (`ClientAtExitTeardown`) then has none to destroy,
 /// shuts the server down, runs the space state's `Shutdown` (its `Destroy`,

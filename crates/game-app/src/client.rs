@@ -8902,12 +8902,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for Gameflow {
             // orientation and position. No velocity: the sound listener
             // object is the space state's camera, which leaving space
             // cleared (`InstallSpaceCamera(nullptr)`), so the listener keeps
-            // the one it had (PT73).
+            // the one it had (PT73). `Dt` is the base frame's: 0 in the
+            // frames a loaded room holds (`HoldGameflowTime`), so that the
+            // time of the load passes for no fade.
             let pose = self.room_camera.map(|c| room_listener_pose(&c));
             #[allow(clippy::cast_possible_truncation)]
             if cx
                 .interface
-                .tick_sound_mixer(frame_dt as f32, pose.as_ref())
+                .tick_sound_mixer(self.state.frame_time as f32, pose.as_ref())
             {
                 cx.core.sounds_ticked = true;
             }
