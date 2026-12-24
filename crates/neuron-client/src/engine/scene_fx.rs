@@ -38,14 +38,6 @@ pub trait SceneEffects<B: Backend + 'static> {
     /// The owner's effects for this frame.
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>);
 
-    /// The owner's backdrop fans for this frame, drawn after the star
-    /// sphere and before the models ([`SceneFan`]): the suns' billboards
-    /// (`FStarSphere::DrawBillboard`). `camera` is the frame's camera.
-    fn backdrop_fans(&mut self, camera: &mut dyn Camera) -> Vec<SceneFan> {
-        let _ = camera;
-        Vec::new()
-    }
-
     /// What the owner puts among the models for this frame
     /// ([`SceneDrain`]): the fans queued in the models' passes, the field
     /// controller's exterior and fog, and the order of the passes.
@@ -132,8 +124,8 @@ pub struct SceneDrain {
     /// Its `DrawFogOverlay`: a quad of this colour and alpha over the
     /// camera's viewport.
     pub overlay: Option<[f32; 4]>,
-    /// In a field, the suns' billboards, which [`SceneEffects::backdrop_fans`]
-    /// has otherwise.
+    /// In a field, the star list's suns, drawn after the overlay; the
+    /// suns' own draws are among [`Self::queued`].
     pub stars: Vec<SceneFan>,
     /// The field controller's `DrawBoltsPass`.
     pub bolts: Option<FanRun>,
@@ -265,8 +257,8 @@ impl BillboardFans {
     }
 }
 
-/// A textured triangle fan in world space for the backdrop pass
-/// ([`SceneEffects::backdrop_fans`]): drawn as `Win3DBegin(TRIANGLE_FAN)`
+/// A textured triangle fan in world space (a sun's glow, a nebula's
+/// exterior, a field's band piece): drawn as `Win3DBegin(TRIANGLE_FAN)`
 /// with blending on and the given blend factors, through the frame's
 /// camera with its far plane at [`BACKDROP_FAR`], without culling, depth
 /// test or depth writes.
@@ -309,7 +301,7 @@ pub struct ScreenBatch {
     pub vertices: Vec<FanVertex>,
 }
 
-/// The far plane of the backdrop pass (`DrawBillboard`'s 250000).
+/// The far plane such fans draw with (`DrawBillboard`'s 250000).
 pub const BACKDROP_FAR: f32 = 250_000.0;
 
 /// What a [`SceneEffects`] draw phase reaches: the engine's particle

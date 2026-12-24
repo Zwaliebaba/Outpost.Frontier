@@ -83,8 +83,8 @@ pub struct SpaceEffects {
     /// object's watch: the effects spawned on it that it owns.
     pub object_lists: std::collections::BTreeMap<u32, crate::effect_spawn::EffectList>,
     /// The suns to draw as billboards this frame
-    /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn in the
-    /// engine's backdrop pass.
+    /// ([`crate::space_scene::SpaceScene::star_billboards`]), drawn at
+    /// their solars' nodes ([`Self::drain`]).
     pub star_billboards: Vec<crate::star_sphere::StarBillboard>,
     /// Their `DrawBillboard` alpha and scale
     /// ([`crate::space_scene::SpaceScene::star_factors`]).
@@ -926,23 +926,12 @@ impl SpaceEffects {
             .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some())
     }
 
-    /// The suns' billboards for the backdrop pass: outside every field.
-    /// In one `DrawScene` draws them after its fog overlay
-    /// ([`Self::drain`]).
-    fn backdrop_stars(
-        &self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        if self.in_field() {
-            return Vec::new();
-        }
-        self.star_fans(camera)
-    }
-
-    /// The suns' own draws in a field (`FClientSolarGameobj::Slot188`'s
-    /// `DrawSimple`, whole and at full strength), each at its solar's node:
-    /// partly inside a nebula a far sun is drawn in the far bucket, under
-    /// the fog overlay, and again by the star list after it.
+    /// The suns' own draws (`FClientSolarGameobj::Slot188`'s `DrawSimple`,
+    /// whole and at full strength), each at its solar's node: without a
+    /// depth test the glow covers what its bucket and those before drew
+    /// farther away, and what is nearer covers it (PT239). Partly inside a
+    /// nebula a far sun is drawn in the far bucket, under the fog overlay,
+    /// and again by the star list after it.
     fn own_stars(
         &self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -968,7 +957,7 @@ impl SpaceEffects {
 
     /// The owner's part of `DrawScene`'s drain (D1724): the nebulae's
     /// exteriors, the asteroid fields' band pieces, the planet rings'
-    /// pieces, and in a field the suns' own draws, the fog overlay and the
+    /// pieces, the suns' own draws, and in a field the fog overlay and the
     /// star list's suns.
     pub fn drain(
         &mut self,
@@ -976,9 +965,7 @@ impl SpaceEffects {
     ) -> SceneDrain {
         let in_field = self.in_field();
         let (mut queued, shell, bolts) = self.exteriors(camera);
-        if in_field {
-            queued.extend(self.own_stars(camera));
-        }
+        queued.extend(self.own_stars(camera));
         queued.extend(self.band_pieces.iter().cloned());
         SceneDrain {
             in_field,
@@ -1153,12 +1140,6 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceEffects {
     fn draw_phase(&mut self, scene: &mut SceneDraw<'_, B>) {
         self.draw_frame(scene, &FreeStanding);
     }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        self.backdrop_stars(camera)
-    }
     fn scene_drain(
         &mut self,
         camera: &mut dyn neuron_client::render::appearance::Camera,
@@ -1215,12 +1196,6 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
     #[cfg(feature = "volumetric-nebula")]
     fn volumes_refused(&mut self) {
         self.effects.volumes_refused = true;
-    }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        self.effects.backdrop_stars(camera)
     }
     fn scene_drain(
         &mut self,
@@ -1437,15 +1412,6 @@ impl<B: Backend + 'static> SceneEffects<B> for Frame<'_> {
         match self {
             Frame::Free(effects) => SceneEffects::<B>::volumes_refused(*effects),
             Frame::Objects(space) => SceneEffects::<B>::volumes_refused(space),
-        }
-    }
-    fn backdrop_fans(
-        &mut self,
-        camera: &mut dyn neuron_client::render::appearance::Camera,
-    ) -> Vec<SceneFan> {
-        match self {
-            Frame::Free(effects) => effects.backdrop_stars(camera),
-            Frame::Objects(space) => space.effects.backdrop_stars(camera),
         }
     }
     fn scene_drain(
@@ -1905,9 +1871,9 @@ mod tests {
         assert_eq!(face_b, 4.0);
         assert!(!notes[0].in_view, "no anchors");
 
-        // A far sun: outside the field its solar's draw alone, in the
-        // backdrop; partly inside, at its node under the overlay and again
-        // by the star list, with the controller's factors.
+        // A far sun: outside the field its solar's draw alone, at its node
+        // (PT239); partly inside, there under the overlay and again by the
+        // star list, with the controller's factors.
         let shape = neuron_client::engine::StarShape {
             texture: 1,
             has_alpha: false,
@@ -1934,7 +1900,9 @@ mod tests {
             SceneEffects::<RecordingBackend>::scene_drain(&mut Frame::Free(effects), &mut camera)
         };
         let drain = frame(&mut effects, 0);
-        assert!(drain.queued.is_empty() && drain.stars.is_empty());
+        assert!(drain.stars.is_empty());
+        assert_eq!(drain.queued.len(), 1);
+        assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));
         let drain = frame(&mut effects, 1);
         assert_eq!(drain.queued.len(), 1);
         assert_eq!((drain.queued[0].pass, drain.queued[0].key), (far, 2.5e9));

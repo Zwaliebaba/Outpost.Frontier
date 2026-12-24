@@ -293,7 +293,7 @@ pub struct FrameReport {
     /// game: every space effect is the walk's).
     pub unowned_effects: usize,
     /// Model instance trees drawn (the backdrop and star sphere included).
-    /// The scene owner's backdrop fans drawn ([`SceneEffects::backdrop_fans`]).
+    /// The scene owner's fans drawn ([`super::SceneDrain`]).
     pub backdrop_fans: usize,
     pub models: usize,
     /// Room objects drawn ([`Engine::set_room_scene`]).
@@ -675,19 +675,6 @@ impl<B: Backend + 'static> Engine<B> {
                         appearance.draw_backdrop(&mut services, camera, instance);
                     }
                     report.models += 1;
-                }
-            }
-            // The owner's backdrop fans (the suns' billboards).
-            if let Some(scene) = scene.as_deref_mut() {
-                let fans = scene.backdrop_fans(camera);
-                if !fans.is_empty() {
-                    let shading = &mut services.stack.shading;
-                    let mut pipe = FfPipeline {
-                        device: &mut shading.device,
-                        handles: &shading.handles,
-                    };
-                    draw_backdrop_fans(&mut self.win3d, &mut pipe, camera, &fans);
-                    report.backdrop_fans += fans.len();
                 }
             }
             // `DrawScene`'s drain: the models in their buckets with the
