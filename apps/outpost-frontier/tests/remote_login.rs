@@ -2573,7 +2573,8 @@ fn a_jump_leaves_the_old_system_behind() {
     let (he01, he03) = (create_id(b"he01"), create_id(b"he03"));
     let hole = create_id(b"he01_to_he03_hole");
     let install = real_clients::install_dir(&server, false);
-    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
         enter(ann, "Ann");
         let shared = Rc::clone(&ann.remote);
         run_on("bob", shared, |bob, _| {
