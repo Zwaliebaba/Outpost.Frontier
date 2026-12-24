@@ -254,6 +254,18 @@ impl Remote {
     /// [`Remote::real`] started in `install_dir`, whose INI files say what
     /// it runs, from the random `seed`.
     fn real_in(install_dir: PathBuf, user_data: PathBuf, seed: u32) -> Self {
+        let identity = ServerIdentity::generate().unwrap();
+        Self::real_at(any_port(), identity, install_dir, user_data, seed)
+    }
+
+    /// [`Remote::real_in`] at an `address` of its own, with its certificate.
+    fn real_at(
+        address: SocketAddr,
+        identity: ServerIdentity,
+        install_dir: PathBuf,
+        user_data: PathBuf,
+        seed: u32,
+    ) -> Self {
         let info = StartupInfo {
             install_dir,
             user_data,
@@ -264,7 +276,7 @@ impl Remote {
         };
         let mut machine = PortableMachine::default();
         let started = startup(&info, &mut machine, &mut ClockSeed::default()).unwrap();
-        let mut remote = Self::start(any_port(), ServerIdentity::generate().unwrap(), "");
+        let mut remote = Self::start(address, identity, "");
         remote.host.borrow_mut().set_settings(HostSettings {
             max_players: 4,
             new_players: true,
@@ -3408,6 +3420,88 @@ fn players_fight_with_missiles_and_mines_and_repair_their_ships() {
             });
             assert_eq!(count(ann, "ge_s_cm_01_ammo"), left - 1);
         });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// A server that is stopped (`quit` logs everybody out) starts again with
+/// the player's ship, hold and money where they were; one that died has
+/// them as they were last saved (at the login's save, here). The client
+/// goes back to the server page each time and joins again.
+#[test]
+fn a_character_outlives_its_server() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-restart-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let identity = ServerIdentity::generate().unwrap();
+    let start = |address: SocketAddr| {
+        let outdir = real_clients::outdir();
+        Remote::real_at(address, identity.clone(), outdir, server.clone(), 1)
+    };
+    let remote = start(any_port());
+    let address = remote.host.borrow().local_address();
+    run("restart", remote, |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.frames(30);
+        let commodities = Dealer::open(game, 1, 0);
+        assert!(commodities.buy(game, 0).is_some_and(|money| money < 0));
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        game.frames(200);
+        let at = |g: &Game<'_, '_>| {
+            let world = g.cx.core.session.as_ref().unwrap().world_ref();
+            let ship = world.get(world.find(g.ship()).unwrap());
+            ship.unwrap().engine.position
+        };
+        let far = |a: Vector, b: Vector| {
+            let d = [a.x - b.x, a.y - b.y, a.z - b.z];
+            d.iter().map(|d| d * d).sum::<f32>().sqrt()
+        };
+        put(game, Vector::new(15000.0, 3000.0, -25000.0), Vector::ZERO);
+        let mut saved = (0, Vec::new(), Vector::ZERO);
+        for quit in [true, false, true] {
+            game.frames(60);
+            let link = game.cx.core.link.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            {
+                let mut remote = game.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                game_logic::api::player::adjust_cash(&mut logic.cx(), id, 1000).unwrap();
+            }
+            game.frames(30);
+            if quit {
+                saved = (purse(game), hold(game), at(game));
+                let mut remote = game.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                game_logic::login::logout(&mut logic.cx(), id);
+            }
+            game.lose_the_server();
+            *game.remote.borrow_mut() = Some(start(address));
+            game.click(server_select::CMD_REFRESH);
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["Juni"]);
+            game.ask_for_row(1);
+            game.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            game.frames(5);
+            assert_eq!((purse(game), hold(game)), (saved.0, saved.1.clone()));
+            assert!(
+                far(at(game), saved.2) < 200.0,
+                "{:?} {:?}",
+                at(game),
+                saved.2
+            );
+        }
     });
     let _ = fs::remove_dir_all(server);
 }
