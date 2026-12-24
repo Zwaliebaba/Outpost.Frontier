@@ -40,7 +40,7 @@ use neuron_server::account::AccountsRoot;
 
 use crate::cheats::LocalTime;
 use crate::host_clock::HostClock;
-use crate::save_writer::{SaveOutcome, serialize_to_file};
+use crate::save_writer::{Draft, SaveOutcome, serialize_to_file};
 use crate::server::Cx;
 
 /// The text id of the autosave's description (`0x65c`), which
@@ -355,7 +355,10 @@ pub fn mission_save(cx: &mut Cx<'_>, session: u32, descrip_strid: u32) -> bool {
     let destination = accounts
         .account_dir(&account)
         .join(format!("{AUTOSAVE_NAME}.fl"));
-    std::fs::copy(source, destination).is_ok()
+    let Ok(text) = std::fs::read(source) else {
+        return false;
+    };
+    Draft::beside(&destination).is_ok_and(|draft| draft.finish(&text).is_ok())
 }
 
 /// `PlayerData_AutoSave(slot)`.
