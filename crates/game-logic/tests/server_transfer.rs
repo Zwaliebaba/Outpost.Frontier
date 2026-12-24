@@ -596,6 +596,89 @@ fn a_player_jumps_from_he01_to_he02() {
     assert!(heard().is_empty());
 }
 
+/// PT293: a hole that leads to another place of its own system, with three
+/// players on a dedicated server. The one that jumps is out of the system
+/// and in it again; the ones that stay, one at each hole, keep the system
+/// and its objects, and the one at the other hole hears of the ship there.
+#[test]
+fn a_player_jumps_to_another_place_of_the_system() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a jump in a system", WorldConfig::default(), &sink)
+    else {
+        return;
+    };
+    let he01 = create_id(b"he01");
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    content(&mut cx);
+    let ship = player(&mut cx, 1, he01, Vector::new(35329.0, 0.0, 75783.0));
+    let left = player(&mut cx, 2, he01, Vector::new(35329.0, 0.0, 74783.0));
+    let waits = player(&mut cx, 3, he01, Vector::new(68033.0, -5000.0, 38720.0));
+    let ship_id = id(&cx, ship);
+    let hole = solar(&cx, b"he01a_to_he01b_hole");
+    let arrival = solar(&cx, b"he01b_to_he01a_hole");
+    let (hole_position, hole_rotation) = pose(&cx, arrival);
+    tick(&mut cx, 0.01);
+    assert!(tracks(&cx, he01, 2, ship));
+    let solars = |cx: &Cx<'_>| {
+        let all = cx.world.objects_in(he01).into_iter();
+        all.filter(|&h| {
+            cx.world
+                .get(h)
+                .is_some_and(|o| o.kind == game_sim::object::ObjectKind::Solar)
+        })
+        .collect::<Vec<_>>()
+    };
+    let before = solars(&cx);
+
+    game_logic::dock::complete_dock(&mut cx, he01, ship, hole);
+    let _ = (heard(), sink.take());
+    transfer::system_switch_out_complete(&mut cx, ship_id, 1);
+    let (at, _) = pose(&cx, ship);
+    assert!(on_arrival_ring(hole_position, hole_rotation, at), "{at:?}");
+    assert_eq!(
+        heard(),
+        [
+            format!("Msg0x25 {ship_id} {} {he01}", id(&cx, hole)),
+            format!("SystemExit {he01} {he01} 1"),
+            format!(
+                "SystemEnter {he01} {he01} 1 {} {} {} {}",
+                id(&cx, arrival),
+                at.x,
+                at.y,
+                at.z
+            ),
+        ]
+    );
+    let sys = cx.logic.server_world.system(he01).unwrap();
+    assert!(sys.loaded && (1..=3).all(|p| sys.has_player(p)));
+    assert_eq!(solars(&cx), before, "nothing was unloaded");
+    assert_eq!(cx.logic.players.get(1).unwrap().system_id, he01);
+    let alive = |h| cx.world.get(h).is_some_and(|o| !o.dead);
+    assert!([ship, left, waits].into_iter().all(alive));
+
+    // The switch-in to the player that jumped, a create to the one there.
+    // The one left behind hears nothing more: its record of the ship went
+    // with the switch-out, and the other hole is out of its sight.
+    let mut sent = sink.take();
+    tick(&mut cx, 0.01);
+    sent.extend(sink.take());
+    let of_the_ship: Vec<(u32, &str)> = sent
+        .iter()
+        .filter_map(|(c, m)| match m {
+            ServerMessage::SystemSwitchIn(s) if s.field_00 == ship_id => Some((*c, "in")),
+            ServerMessage::CreateShip(s) if s.object.obj_id == ship_id => Some((*c, "create")),
+            ServerMessage::DestroyObject(_) => Some((*c, "destroy")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(of_the_ship, [(1, "in"), (3, "create")]);
+    transfer::jump_in_complete(&mut cx, he01, ship_id);
+    assert!(!cx.logic.objects.get(ship).unwrap().invincible);
+}
+
 #[test]
 fn jump_in_and_relocate() {
     let sink = Shared::default();
