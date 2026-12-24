@@ -2482,6 +2482,22 @@ mod tests {
         assert!(keeps(5990.0, 0.0) && !keeps(6010.0, 0.0));
         // The root of 6000 squared plus 1500 squared is 6184.7.
         assert!(keeps(6180.0, 1500.0) && !keeps(6190.0, 1500.0));
+
+        // The scene asks so for a planet, and for a station without it.
+        let view = View(vec![
+            (1, pose(6100.0, 1500.0, 1), b"solar/planet.sph"),
+            (2, pose(-6100.0, 1500.0, 0x100), b"solar/station.cmp"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let planet = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let station = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let f = SceneFrame {
+            fields: Some(&fields),
+            ..frame(&objects, &view, ALL)
+        };
+        let mut scene = SpaceScene::default();
+        scene.update(&mut Models::default(), &f);
+        assert!(scene.object_drawn(planet) && !scene.object_drawn(station));
     }
 
     /// `SpaceObjDrawPass`'s far plane: the draw range plus 1000, or fully

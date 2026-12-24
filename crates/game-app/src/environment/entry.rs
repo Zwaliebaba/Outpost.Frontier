@@ -123,6 +123,15 @@ impl EntryFields {
         }
     }
 
+    /// `FindPerfOptionByIds(0x658)->Applied` for the planet rings, which
+    /// read it at each load, the space entry's and each jump's; `None`
+    /// without the option keeps the value.
+    pub fn set_texture_detail(&mut self, applied: Option<f32>) {
+        if let Some(applied) = applied {
+            self.texture_detail = applied;
+        }
+    }
+
     /// `CliAsteroidApplyGlobalDetail(detail)` after the system entry: the
     /// detail kept and every field's `CliAsteroidApplyDetail`, in order,
     /// its draws from `rand` (the camera's cut is the caller's).

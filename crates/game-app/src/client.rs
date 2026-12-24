@@ -6081,18 +6081,6 @@ fn apply_space_perf(app: &mut space_state::SpaceApp, perf: &crate::perf_options:
     }
 }
 
-/// `FindPerfOptionByIds(0x658)->Applied` for the planet rings'
-/// `FTexturePanels::Load`, which reads it at each load: the space entry's
-/// and each jump's (PT240).
-fn apply_ring_detail(
-    fields: &mut crate::environment::entry::EntryFields,
-    perf: &crate::perf_options::PerfOptions,
-) {
-    if let Some(applied) = perf.applied(b"high_detail_textures") {
-        fields.texture_detail = applied;
-    }
-}
-
 /// `FindPerfOption("cockpit")->Applied`: -1 until applied.
 fn cockpit_option(perf: &crate::perf_options::PerfOptions) -> f32 {
     perf.applied(b"cockpit").unwrap_or(-1.0)
@@ -6902,7 +6890,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         let perf = &core.preferences.perf;
         core.entry_fields
             .set_details(perf.applied(b"Asteroids"), perf.applied(b"Nebula"));
-        apply_ring_detail(&mut core.entry_fields, perf);
+        core.entry_fields
+            .set_texture_detail(perf.applied(b"high_detail_textures"));
         core.entry_fields.record = core.oracle.is_some();
         let loading_screen = &mut core.loading_screen;
         let entry_wait = &mut core.entry_wait;
@@ -7329,7 +7318,6 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if std::mem::take(&mut core.space_perf_due) {
             apply_space_perf(app, &core.preferences.perf);
             let perf = &core.preferences.perf;
-            apply_ring_detail(&mut core.entry_fields, perf);
             space_state::apply_field_details(
                 app,
                 link,
@@ -7337,6 +7325,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                 &mut core.entry_fields,
                 perf.applied(b"Asteroids"),
                 perf.applied(b"Nebula"),
+                perf.applied(b"high_detail_textures"),
             );
         }
         // In single player the client's asteroid fields are the ones the

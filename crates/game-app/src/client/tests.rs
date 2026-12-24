@@ -1950,23 +1950,6 @@ fn the_options_screens_moved_options_are_queued_for_their_applies() {
     });
 }
 
-/// PT240: a planet ring reads `high_detail_textures` when it loads, which a
-/// jump does without a new space entry, so an option moved in space reaches
-/// the next ring.
-#[test]
-fn a_texture_option_moved_in_space_reaches_the_next_ring() {
-    use crate::perf_options::PerfOptions;
-
-    let mut fields = crate::environment::entry::EntryFields::default();
-    let mut perf = PerfOptions::default();
-    let textures = PerfOptions::find(b"high_detail_textures").expect("the option");
-    for value in [0.0, 1.0] {
-        perf.set_value(textures, value);
-        apply_ring_detail(&mut fields, &perf);
-        assert_eq!(fields.texture_detail, value);
-    }
-}
-
 /// PT9 (ng1's hudgate at f119): the script camera the space entry sets up
 /// has its letterbox and cursor applied at once. Under the entry's opaque
 /// fade the bars are full (`SetLetterboxTarget`'s snap) and the script

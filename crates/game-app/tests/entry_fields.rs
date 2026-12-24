@@ -539,10 +539,13 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         &mut fields,
         Some(1.0),
         Some(1.0),
+        Some(0.25),
     );
     let drawn = take_draws();
     assert!(app.cameras.active_camera().expect("a camera").cut);
     assert_eq!((fields.asteroid_detail, fields.nebula_detail), (1.0, 1.0));
+    // The rings a jump loads next read the textures' option (PT240).
+    assert_eq!(fields.texture_detail, 0.25);
     assert!(fields.rock_count() > low.0 && fields.puff_count() > low.1);
     // The nebulae's draws come before the rocks' five each.
     let first_rock = drawn
@@ -593,6 +596,7 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         &mut fields,
         Some(1.0),
         Some(1.0),
+        None,
     );
     assert!(take_draws().is_empty());
     assert!(!app.cameras.active_camera().expect("a camera").cut);
@@ -610,7 +614,15 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         n.clouds.clone_from(clouds);
     }
     app.nebulae = Some(nebulae);
-    apply_field_details(&mut app, &mut link, None, &mut fields, None, Some(0.0));
+    apply_field_details(
+        &mut app,
+        &mut link,
+        None,
+        &mut fields,
+        None,
+        Some(0.0),
+        None,
+    );
     let drawn = take_draws();
     log_draws(false);
     assert!(

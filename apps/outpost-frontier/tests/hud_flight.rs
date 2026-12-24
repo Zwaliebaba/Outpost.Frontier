@@ -2758,6 +2758,9 @@ struct ProbeOut {
     /// The player's ship's speed after each frame it was in a jump's
     /// tunnel.
     tunnel: Vec<f32>,
+    /// The star sphere's layer names in the space scene at the last frame in
+    /// space, and in the client once the run is over (PT248).
+    stars: [game_app::star_system::Background; 2],
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
     /// The server's single-player autosave (`AutoSave.fl`), empty without
@@ -2881,6 +2884,7 @@ fn fly_probe_with(
             landing_seen: 0,
             landing_speed: 0.0,
             tunnel: Vec::new(),
+            stars: Default::default(),
             base: 0,
             marks: Marks::default(),
             autosave: String::new(),
@@ -2903,6 +2907,7 @@ fn fly_probe_with(
     let mut landing_seen = 0;
     let mut landing_speed = 0.0;
     let mut tunnel = Vec::new();
+    let mut stars = game_app::star_system::Background::default();
     let mut base = 0;
     let mut marks = Marks::default();
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
@@ -3034,6 +3039,9 @@ fn fly_probe_with(
             p.x, p.y, p.z
         ))
     };
+    if name == STAR_RUN {
+        cx.core.star_layers = star_layers();
+    }
     let mut frame = FrameState::default();
     let mut camera = (None, 0.0);
     let mut listener = ListenerCheck::default();
@@ -3114,6 +3122,7 @@ fn fly_probe_with(
             last = Some(pose);
         }
         if let Some(app) = states.space_app() {
+            stars = app.scene.layer_names();
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
             let drawn = &app.effects.tractor_beams;
             beams.extend(drawn.first().map(|b| b.lines.len()));
@@ -3500,6 +3509,7 @@ fn fly_probe_with(
         }
     }
     let last = player_pose(&mut cx).or(last);
+    let kept_stars = cx.core.star_layers.clone();
     let calls = |method: &str| -> Vec<String> {
         let log = cx.core.link.as_ref().and_then(|l| l.receiver.log.as_ref());
         log.map_or_else(Vec::new, |log| {
@@ -3546,6 +3556,7 @@ fn fly_probe_with(
         landing_seen,
         landing_speed,
         tunnel,
+        stars: [stars, kept_stars],
         base,
         marks,
         autosave,
@@ -4659,6 +4670,56 @@ fn dropped_cargo_leaves_the_hold() {
     assert!(!opened(DROPS[2], DROPS[3]), "a drop of nothing");
     assert!(opened(DROPS[3], DROPS[4]));
     assert!(!opened(DROPS[4], holds.len()), "a second drop of nothing");
+}
+
+/// The run that begins with [`star_layers`] from an earlier flight.
+const STAR_RUN: &str = "m01-stars";
+
+/// Star sphere layers of a system that has them.
+fn star_layers() -> game_app::star_system::Background {
+    game_app::star_system::Background {
+        basic_stars: b"solar\\starsphere\\starsphere_stars_basic.cmp".to_vec(),
+        complex_stars: b"solar\\starsphere\\starsphere_li01_stars.cmp".to_vec(),
+        nebulae: b"solar\\starsphere\\starsphere_li01.cmp".to_vec(),
+    }
+}
+
+/// PT248: he05 has no `[Background]`. A flight there takes the star sphere's
+/// layers that the last one left and leaves them to the next.
+#[test]
+fn a_flight_without_a_background_keeps_the_last_ones_stars() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-stars-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let text = String::from_utf8_lossy(&fs::read(&save).expect("the launch save")).into_owned();
+    assert!(text.contains("\nsystem = he01\n") && text.contains("\nbase = he01_01_Base\n"));
+    let text = text
+        .replace("\nsystem = he01\n", "\nsystem = he05\n")
+        .replace(
+            "\nbase = he01_01_Base\n",
+            "\npos = 60000, 0, 33000\nrotate = 0, 0, 0\n",
+        );
+    fs::write(&save, text).expect("the save in space");
+    let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\n\
+                  waitscreen menu 18 300\nwait 60\nrow CharSelDesc 0\n\
+                  click LoadCharacter\nwaitscreen client 2 900\nwait 30\nquit\n";
+    let run = fly_probe_with(
+        STAR_RUN,
+        script,
+        Some(&made),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        2000,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    assert!(run.last.is_some(), "the player flew");
+    assert_eq!(run.stars, [star_layers(), star_layers()]);
 }
 
 /// Jumps through each of `docks` in turn from a save in he01 at `pos`,
