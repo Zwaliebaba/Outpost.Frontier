@@ -302,6 +302,9 @@ pub fn server_requests(cx: &mut Cx<'_>, requests: Vec<ServerRequest>) {
                 results,
                 guided,
             } => crate::equip_fire::ai_fired(cx, ship, aim, &results, &guided),
+            ServerRequest::Dropped { ship, equip, shots } => {
+                crate::equip_fire::ai_dropped(cx, ship, equip, &shots);
+            }
             lane @ (ServerRequest::GoTradeLane { .. } | ServerRequest::StopTradeLane { .. }) => {
                 crate::tradelane::server_request(cx, lane);
             }
