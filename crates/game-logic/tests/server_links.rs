@@ -11,6 +11,8 @@
 //!   the mine;
 //! - the behaviour manager's events 3 (`GameObject::on_object_left_system`),
 //!   5 (`pub::SpaceObj::Dock`) and 7 (`Ship::light_fuse`, `EqObj::destroy`);
+//! - a shot at a transport's pod and a jettison from one (`CECargo::Init`'s
+//!   link, `EqObj::destroy_cargo`);
 //! - a blast's damage to objects without equipment
 //!   (`GameObject::explosion_hit`): loot, mines, counter-measures and
 //!   guided munitions;
@@ -27,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use game_logic::api::ai::{self, BaseOp, CallbackArg, Op, OpRType, SetPersonalityParams};
-use game_logic::api::space_obj::{self, ShipInfo};
+use game_logic::api::space_obj::{self, CargoDesc, ShipInfo};
 use game_logic::events::ControllerMessage;
 use game_logic::loot::LootState;
 use game_logic::server::{ClientSink, CreateParams, Cx, Logic};
@@ -486,6 +488,123 @@ fn a_gun_adrift_keeps_the_damage_it_takes() {
     let crate_ = food(&mut cx, at, 2);
     cx.world.client_apply_damage_entries(crate_, &[root], false);
     assert_eq!(state(&cx, crate_), (full / 4.0, 100.0));
+}
+
+/// The loot of `good` in the system: the container's archetype, its units.
+fn containers(cx: &Cx<'_>, good: u32) -> Vec<(u32, u32)> {
+    cx.world
+        .objects_in(he01())
+        .into_iter()
+        .filter_map(|h| cx.world.get(h))
+        .filter_map(|o| match &o.data {
+            KindData::Loot(l) if l.contents_arch == good => Some((o.archetype, l.units)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PT279: a transport's stacks hang in its pods (`CECargo::Init`,
+/// `CECargoPod::FillPod`). A pod shot off drops its goods, a jettison from
+/// a pod sends the pod off with them, and either way they are not in the
+/// ship any more.
+#[test]
+fn a_transports_pod_holds_its_goods() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("cargo pods", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let gold = create_id(b"commodity_gold");
+    let arch = cx.world.data().goods.good_to_arch(gold);
+    let transport = |cx: &mut Cx<'_>, at: Vector| {
+        let mut info = ShipInfo::new(
+            controller,
+            he01(),
+            create_id(b"ge_transport"),
+            create_id(b"ge_transport"),
+            at,
+            Matrix::IDENTITY,
+        );
+        info.cargo = vec![CargoDesc {
+            good: gold,
+            count: 7,
+        }];
+        let id = space_obj::create(cx, &info).expect("the transport is made");
+        cx.world.find(id).expect("the transport")
+    };
+    // Each stack of 3 and 4 in its own pod, described at the pod's
+    // hardpoint.
+    let pods = |cx: &Cx<'_>, h: ObjHandle| -> Vec<(SubObjId, SubObjId, u32)> {
+        let eq = cx.world.get(h).unwrap().equipped.as_deref().unwrap();
+        eq.equipment
+            .traverse(types::CARGO_POD, false)
+            .into_iter()
+            .filter_map(|slot| eq.equipment.get(slot))
+            .filter_map(|pod| {
+                let stack = eq.equipment.by_id(eq.equipment.pod_contents(pod.id)?)?;
+                match &stack.kind {
+                    EquipKind::Cargo(c) => Some((pod.id, stack.id, c.count)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let shot = transport(&mut cx, at);
+    let held = pods(&cx, shot);
+    assert_eq!(held.iter().map(|p| p.2).collect::<Vec<_>>(), [3, 4]);
+    let desc = cx.world.equip_desc(shot, held[0].1).unwrap();
+    assert_eq!(
+        cx.world.strings().get(desc.hardpoint).to_ascii_lowercase(),
+        b"hpcargo01"
+    );
+
+    // Shots at the first pod until it is gone.
+    let ammo = create_id(b"li_gun01_mark01_ammo");
+    for _ in 0..1000 {
+        if !pods(&cx, shot).iter().any(|p| p.0 == held[0].0) {
+            break;
+        }
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world
+            .munition_collision_hooked(shot, 0, ammo, held[0].0, at, &mut hooks);
+    }
+    let dropped = containers(&cx, arch);
+    assert_eq!(dropped.iter().map(|c| c.1).sum::<u32>(), 3, "{dropped:?}");
+    frames(&mut cx, 2);
+    assert_eq!(pods(&cx, shot), [held[1]]);
+    assert_eq!(stack(&cx, shot, arch).map(|s| s.0), Some(held[1].1));
+
+    // A jettison from a pod: the pod flies off as the container of its
+    // whole stack.
+    let other = transport(&mut cx, Vector::new(15000.0, 5000.0, -25000.0));
+    let held = pods(&cx, other);
+    assert_eq!(
+        game_logic::cargo::jettison(&mut cx, other, held[1].1, 1, 0),
+        0
+    );
+    let pod = cx.world.data().archetypes.equipment[&arch].clone();
+    let game_sim::data::archetype::equipment::EquipmentKind::Commodity {
+        pod_appearance: Some(pod),
+        ..
+    } = pod.kind
+    else {
+        panic!("gold has a pod");
+    };
+    assert_eq!(
+        containers(&cx, arch)
+            .into_iter()
+            .filter(|c| c.0 == pod)
+            .collect::<Vec<_>>(),
+        [(pod, 4)]
+    );
+    assert_eq!(pods(&cx, other), [held[0]]);
 }
 
 #[test]

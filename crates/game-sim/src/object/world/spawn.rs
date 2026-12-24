@@ -932,12 +932,15 @@ impl World {
         if desc.equipped == 0 {
             let count = u32::try_from(desc.count).unwrap_or(0);
             let cargo = Equip::cargo(desc.id, &arch, desc.mission, desc.health, count);
+            let hp = hp_name(&self.strings, desc.hardpoint);
+            let internal = desc.is_internal(&self.strings);
             if let Some(eq) = self
                 .objects
                 .get_mut(owner)
                 .and_then(|o| o.equipped.as_deref_mut())
             {
-                eq.equipment.add(cargo);
+                eq.equipment
+                    .add_cargo(cargo, (!internal).then_some(hp.as_slice()));
             }
             return;
         }

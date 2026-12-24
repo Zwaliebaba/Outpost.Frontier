@@ -504,10 +504,7 @@ impl World {
             let eq = self.get(h)?.equipped.as_deref()?;
             let e = eq.equipment.by_id(id)?;
             let attached = e.attached.as_ref()?;
-            let pod_cargo = match &e.kind {
-                EquipKind::CargoPod(p) => p.contents,
-                _ => None,
-            };
+            let pod_cargo = eq.equipment.pod_contents(id);
             (
                 e.arch_id,
                 e.hit_points(),
