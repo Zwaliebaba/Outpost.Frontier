@@ -2997,10 +2997,7 @@ fn hold(game: &Game<'_, '_>) -> Vec<(u32, i32, bool)> {
     let slot = logic.players.get(receiver.login.connection_id).unwrap();
     let server = slot.equipment.iter();
     let mut server: Vec<_> = server
-        .map(|e| {
-            let count = i32::try_from(e.count).unwrap();
-            (e.arch_id, count, e.equipped != 0)
-        })
+        .map(|e| (e.arch_id, e.count, e.equipped != 0))
         .collect();
     let client = receiver.player.equipment.iter();
     let mut client: Vec<_> = client
@@ -3105,6 +3102,28 @@ impl Dealer {
         self.deal(game)
     }
 
+    /// Buys the good of an equipment archetype under the filter shown: the
+    /// list scrolled to its row, which is clicked. What it brought.
+    fn buy_good(&self, game: &mut Game<'_, '_>, name: &str) -> i32 {
+        let arch = create_id(name.as_bytes());
+        for index in 0..100 {
+            let first = (index - 4).max(0);
+            let window = game.ui().widget_mut::<NnInventory>(self.dealer).unwrap();
+            (window.first_row, window.selected_index) = (first, index);
+            game.frames(1);
+            let ui = game.ui();
+            let window = ui.widget::<NnInventory>(self.dealer).unwrap();
+            let good = window.selected_market_good(ui);
+            let market = window.input.market.as_ref().unwrap();
+            let mut goods = market.stocked.iter().filter(|g| g.good_id == good);
+            if goods.any(|g| g.arch_id == arch) {
+                let row = usize::try_from(index - first).unwrap();
+                return self.buy(game, row).expect(name);
+            }
+        }
+        panic!("no {name}");
+    }
+
     /// Sells the first of the player's items the dealer takes.
     fn sell(&self, game: &mut Game<'_, '_>) -> Option<i32> {
         (0..5).find_map(|row| {
@@ -3198,6 +3217,197 @@ fn a_player_deals_with_the_traders_of_a_base() {
         let world = game.cx.core.session.as_ref().unwrap().world_ref();
         let flown = world.get(world.find(game.ship()).unwrap()).unwrap();
         assert_eq!(flown.archetype, ship(game));
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Two players and everything the equipment dealer sells for a fight: Ann
+/// buys a missile launcher, a mine dropper and a counter-measure dropper
+/// with their ammunition. Her missile finds Bob, whom it does not hurt on a
+/// server without fights between players and does on another; a mine hits
+/// him too; Bob's repair kits and shield batteries mend his ship. Both
+/// clients see the same munitions and the same hull and shield as the
+/// server.
+#[test]
+fn players_fight_with_missiles_and_mines_and_repair_their_ships() {
+    /// What the server and both clients have of a ship: the hull, the
+    /// shield.
+    type Views = [(f64, f32); 3];
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-weapons-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.frames(30);
+    };
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let world = |g: &Game<'_, '_>, look: &mut dyn FnMut(&World)| {
+        look(g.cx.core.session.as_ref().unwrap().world_ref());
+    };
+    let served = |g: &Game<'_, '_>, look: &mut dyn FnMut(&World)| {
+        look(
+            &g.remote
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .logic
+                .as_ref()
+                .unwrap()
+                .world,
+        );
+    };
+    let count = |g: &Game<'_, '_>, name: &str| {
+        let arch = create_id(name.as_bytes());
+        let hold = hold(g).into_iter();
+        hold.filter(|i| i.0 == arch).map(|i| i.1).sum::<i32>()
+    };
+    run("ann", Remote::real(server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        {
+            let link = ann.cx.core.link.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            let mut remote = ann.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            game_logic::api::player::adjust_cash(&mut logic.cx(), id, 100_000).unwrap();
+        }
+        let dealer = Dealer::open(ann, 3, 0);
+        let window = dealer.window(ann, false);
+        let (weapons, ammunition) = (window.filter_weapons, window.filter_ammo);
+        dealer.click(ann, false, weapons);
+        for name in ["missile01_mark01", "mine01_mark01", "ge_s_cm_01"] {
+            assert!(dealer.buy_good(ann, name) < 0, "{name}");
+            assert_eq!(count(ann, name), 1);
+        }
+        dealer.click(ann, false, ammunition);
+        assert!(dealer.buy_good(ann, "mine01_mark01_ammo") < 0);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 200);
+            let (a, b) = (ann.ship(), bob.ship());
+            let views = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| -> Views {
+                let mut views = Vec::new();
+                let mut look = |w: &World| {
+                    let ship = w.get(w.find(b).unwrap()).unwrap();
+                    views.push((ship.simple.relative_health(), shield_of(w, b).1));
+                };
+                served(ann, &mut look);
+                world(ann, &mut look);
+                world(bob, &mut look);
+                [views[0], views[1], views[2]]
+            };
+            // The munitions of a kind: the same ones everywhere.
+            let flying = |ann: &Game<'_, '_>, bob: &Game<'_, '_>, kind: ObjectKind| {
+                let mut all: Vec<Vec<u32>> = Vec::new();
+                let mut look = |w: &World| {
+                    let objects = w.objects_in(create_id(b"he01")).into_iter();
+                    let objects = objects.filter_map(|h| w.get(h));
+                    let objects = objects.filter(|o| o.kind == kind);
+                    all.push(objects.map(|o| o.simple.id).collect());
+                };
+                served(ann, &mut look);
+                world(ann, &mut look);
+                world(bob, &mut look);
+                (all[0] == all[1] && all[0] == all[2]).then(|| all[0].len())
+            };
+            // The server's hull and shield of Bob, both clients' the same
+            // but for a frame of the shield's recovery.
+            let state = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
+                let [server, own, other] = views(ann, bob);
+                assert_eq!(own, other, "the two clients");
+                assert!(own.0 == server.0 && (own.1 - server.1).abs() < 1.0);
+                server
+            };
+            const WHOLE: (f64, f32) = (1.0, 600.0);
+            assert_eq!(state(ann, bob), WHOLE);
+            let place = Vector::new(15000.0, 3000.0, -25000.0);
+            put(ann, place, Vector::ZERO);
+            put(
+                bob,
+                Vector::new(place.x, place.y, place.z - 300.0),
+                Vector::ZERO,
+            );
+            ann.ui().cursor = (512, 384);
+            wait(ann, bob, 60);
+            let list = ann.ui().find_by_name(contact_list::NAME).unwrap();
+            let list = ann.ui().widget_mut::<contact_list::HudContactList>(list);
+            list.unwrap().pending_select = Some(b);
+            wait(ann, bob, 10);
+
+            for pvp in [false, true] {
+                {
+                    let mut remote = ann.remote.borrow_mut();
+                    let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                    logic.logic.server_world.forbid_pvp = !pvp;
+                }
+                let left = count(ann, "missile01_mark01_ammo");
+                ann.press("USER_LAUNCH_MISSILES");
+                let missiles =
+                    |ann: &Game<'_, '_>, bob: &Game<'_, '_>| flying(ann, bob, ObjectKind::Guided);
+                both(ann, bob, "missile", 60, |a, b| missiles(a, b) == Some(1));
+                both(ann, bob, "blast", 300, |a, b| missiles(a, b) == Some(0));
+                let (hull, shield) = state(ann, bob);
+                assert!(hull >= 1.0 && (shield < 500.0) == pvp, "{shield}");
+                assert_eq!(count(ann, "missile01_mark01_ammo"), left - 1);
+            }
+
+            // Ann's guns on his hull, then a kit and a battery.
+            while state(ann, bob).0 > 0.7 {
+                shoot(ann, b);
+                wait(ann, bob, 5);
+            }
+            for (key, name) in [
+                ("USER_REPAIR_HEALTH", "ge_s_repair_01"),
+                ("USER_REPAIR_SHIELD", "ge_s_battery_01"),
+            ] {
+                let left = count(bob, name);
+                bob.press(key);
+                wait(ann, bob, 5);
+                assert_eq!(state(ann, bob).0, 1.0);
+                assert_eq!(count(bob, name), left - 1);
+            }
+            assert_eq!(state(ann, bob), WHOLE);
+
+            // Bob flies into Ann's mine.
+            let mut at = Vector::ZERO;
+            world(ann, &mut |w| {
+                at = w.get(w.find(a).unwrap()).unwrap().engine.position
+            });
+            put(bob, Vector::new(at.x, at.y, at.z + 200.0), Vector::ZERO);
+            wait(ann, bob, 20);
+            ann.press("USER_LAUNCH_MINES");
+            let mines = |a: &Game<'_, '_>, b: &Game<'_, '_>| flying(a, b, ObjectKind::Mine);
+            both(ann, bob, "mine", 60, |a, b| mines(a, b) == Some(1));
+            both(ann, bob, "blast", 300, |a, b| mines(a, b) == Some(0));
+            assert!(state(ann, bob).1 < 500.0, "the mine's blast");
+            assert_eq!(count(ann, "mine01_mark01_ammo"), 10);
+
+            let left = count(ann, "ge_s_cm_01_ammo");
+            ann.press("USER_LAUNCH_COUNTERMEASURES");
+            both(ann, bob, "flare", 60, |a, b| {
+                flying(a, b, ObjectKind::CounterMeasure) == Some(1)
+            });
+            assert_eq!(count(ann, "ge_s_cm_01_ammo"), left - 1);
+        });
     });
     let _ = fs::remove_dir_all(server);
 }
