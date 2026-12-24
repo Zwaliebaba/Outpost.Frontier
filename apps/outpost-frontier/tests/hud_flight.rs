@@ -5246,6 +5246,64 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT294 in the whole client: the inventory opened by its key and the one
+/// beside the equipment dealer list the ship's mounts. The mouse takes a
+/// gun off its mount in both and puts it back; the dealer buys it.
+#[test]
+fn a_mounted_gun_comes_off_and_is_sold() {
+    use game_app::neuronet::inventory;
+    use neuron_core::id::create_id;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-mounts-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.load_the_first();
+        // The guns of the new game's ship, those mounted, and the money.
+        let gun = create_id(b"li_gun01_mark01");
+        let guns = |g: &Played<'_, '_>| {
+            let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+            let guns = player.equipment.iter().filter(|e| e.arch_id == gun);
+            let mounted = guns.clone().filter(|e| e.equipped != 0);
+            (guns.count(), mounted.count(), player.credits)
+        };
+        let (count, mounted, money) = guns(game);
+        assert_eq!((count, mounted), (2, 2));
+
+        for dealer in [false, true] {
+            if dealer {
+                let input = game.cx.core.panel_inputs.borrow().inventory.clone();
+                let ui = game.ui();
+                let button = ui.find_by_name(b"NNInventoryButton").unwrap();
+                inventory::open_dealer(ui, button, 3, 0, &input).expect("the windows");
+            } else {
+                game.key(0x66);
+            }
+            game.until("the inventory", |g| g.shows("NN_Inventory"));
+            game.frames(60);
+            // The gun of the first mount, whose row then has no item.
+            game.click("EquipToggle1");
+            assert_eq!(guns(game), (2, 1, money), "off its mount");
+            if dealer {
+                game.click("BuySellTradeButton");
+                let (count, mounted, credits) = guns(game);
+                assert_eq!((count, mounted), (1, 1));
+                assert!(credits > money, "sold");
+            } else {
+                game.click("EquipToggle5");
+                assert_eq!(guns(game), (2, 2, money), "on a mount again");
+                game.click("Inventory_Close");
+                game.frames(60);
+            }
+        }
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT215 in the whole client: Escape in a base finishes the room camera's
 /// move at once. The move holds the open panel, which the first Escape
 /// leaves alone; the next one closes it. (No room of the original data
@@ -5645,6 +5703,33 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
     let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// PT293: a hole that leads to another place of its own system, as Mission
+/// 11 sends the player through. The ship comes out at the other hole, and
+/// goes back the same way.
+#[test]
+fn a_jump_hole_leads_to_another_place_of_its_system() {
+    let there = ("he01a_to_he01b_hole", 1500);
+    let back = ("he01b_to_he01a_hole", 1500);
+    let far = |out: &ProbeOut, hole: [f64; 3]| {
+        let (p, _) = out.last.expect("the player's ship");
+        let d = |a: usize| f64::from(p[a]) - hole[a];
+        (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+    };
+    for (docks, hole) in [
+        (&[there][..], [68033.0, -5000.0, 36720.0]),
+        (&[there, back][..], [36040.0, 0.0, 76380.0]),
+    ] {
+        let name = format!("m01-rt-same-system-{}", docks.len());
+        let out = jump_through(&name, [35329, 0, 75783], docks, &[]);
+        if !outdir().join("data").is_dir() {
+            return;
+        }
+        assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+        let far = far(&out, hole);
+        assert!((far - 610.3).abs() < 2.0, "{far} m from the hole");
+    }
 }
 
 /// PT204: space left in the middle of a jump takes the NeuroNet's screen
