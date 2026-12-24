@@ -2532,6 +2532,14 @@ fn behavior_ticks_against_the_oracle() {
     }
     print!("{summary}");
     let _ = fs::write(dir.join("rust-behavior-replay.txt"), &summary);
+    for (what, compared) in [
+        ("behaviour ticks", totals.compared),
+        ("combat states", totals.state_compared),
+        ("dock, launch and lane fields", totals.beh_compared),
+        ("zone probes", totals.zone_compared),
+    ] {
+        assert!(compared > 0, "no {what} in {}", dir.display());
+    }
     assert_eq!(totals.mismatched, 0, "{summary}");
     assert_eq!(totals.state_mismatched, 0, "{summary}");
     assert_eq!(totals.unanswered, 0, "{summary}");

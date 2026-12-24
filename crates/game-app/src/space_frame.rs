@@ -653,6 +653,7 @@ fn munition_hit(
         _ => return,
     };
     hits.munition(MunitionHit {
+        shot: munition,
         target,
         target_sub,
         munition: arch,

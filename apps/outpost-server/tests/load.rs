@@ -14,9 +14,10 @@
 //! - `OUTPOST_LOAD_SLOW`: the bytes a second of the last pilots' lines, a
 //!   list with commas; these pilots fly and talk.
 //!
-//! It prints the run's figures and writes them to `summary.txt`. It also
-//! writes `server.json` once the server runs (its address, fingerprint
-//! and both process ids), the server's own `server_load.jsonl`
+//! It prints the run's figures and writes them to `summary.txt`, among them
+//! the times of two fixed pieces of work before and after, for comparing
+//! machines. It also writes `server.json` once the server runs (its
+//! address, fingerprint and both process ids), the server's own `server_load.jsonl`
 //! (`neuron_server::load`), `pilots.jsonl` (a line a second) and
 //! `server.log`. A file `stop` in the folder ends the run early.
 //!
@@ -30,6 +31,8 @@
 )]
 
 mod support;
+#[path = "load/yardstick.rs"]
+mod yardstick;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -739,6 +742,24 @@ fn behind(line: &str) -> Vec<(u32, f64, f64)> {
         .collect()
 }
 
+/// The mean work of the lines' frames, in milliseconds.
+fn mean_work(lines: &[&str]) -> f64 {
+    let work = |l: &&str| figure(l, "mean") * figure(l, "frames");
+    let frames: f64 = lines.iter().map(|l| figure(l, "frames")).sum();
+    lines.iter().map(work).sum::<f64>() / frames.max(1.0)
+}
+
+/// The machine's [`yardstick`] at one end of the run, its two pieces in
+/// milliseconds, and the run's mean as a multiple of each.
+fn machine(when: &str, [flight, plain]: [f64; 2], mean: f64) -> String {
+    format!(
+        "the machine {when}: a tick of the fixed flight {flight:.2} ms, the fixed look-ups \
+         {plain:.2} ms; the mean is {:.2} and {:.2} times that\n",
+        mean / flight,
+        mean / plain
+    )
+}
+
 /// The run in a few lines: the frames from `from`, the record's first line
 /// with all pilots in space, to `to`, and the queues of the whole run.
 fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String {
@@ -750,10 +771,6 @@ fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String 
         figures.fold(0.0, f64::max)
     };
     let frames = sum("frames").max(1.0);
-    let work: f64 = steady
-        .iter()
-        .map(|l| figure(l, "mean") * figure(l, "frames"))
-        .sum();
     let mut p99: Vec<f64> = steady.iter().map(|l| figure(l, "p99")).collect();
     p99.sort_by(f64::total_cmp);
     let clients = most(&lines, "clients");
@@ -763,7 +780,7 @@ fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String 
          second's (median), {:.0} ms at worst; {:.1} % late (over 33 ms); at worst {:.0} ms while \
          they joined; {sent:.0} KB/s sent, {:.1} a client\n",
         steady.len(),
-        work / frames,
+        mean_work(steady),
         p99.get(p99.len() / 2).copied().unwrap_or(0.0),
         most(steady, "worst"),
         100.0 * sum("late") / frames,
@@ -822,6 +839,13 @@ fn the_summary_reads_the_record() {
          3 s, at worst 3.5 s and 9 KB\nthe other lines: 1 client seconds behind by more than 1 s, \
          at worst 1.2 s and 0 KB\n"
     );
+    let text = record.concat();
+    let mean = mean_work(&text.lines().skip(1).collect::<Vec<_>>());
+    assert_eq!(
+        machine("before", [6.0, 10.0], mean),
+        "the machine before: a tick of the fixed flight 6.00 ms, the fixed look-ups 10.00 ms; the \
+         mean is 2.50 and 1.50 times that\n"
+    );
 }
 
 #[test]
@@ -837,6 +861,13 @@ fn the_server_carries_its_pilots() {
     std::fs::create_dir_all(&dir).expect("the output's folder");
     let user = dir.join("user");
     let _ = std::fs::remove_dir_all(&user);
+
+    // Before the server runs, on a machine at rest.
+    let measure = || {
+        step("the machine's yardstick");
+        [yardstick::flight_ms(&root, &dir), yardstick::plain_ms()]
+    };
+    let before = settings.folder.is_some().then(measure);
 
     step("the server starts");
     let options = format!(
@@ -866,7 +897,7 @@ fn the_server_carries_its_pilots() {
         gate: Mutex::new(()),
         ships: Mutex::new(vec![(0, [0.0; 3]); settings.pilots]),
         doors: Mutex::new(Vec::new()),
-        root,
+        root: root.clone(),
         tally: Tally::default(),
         launches: Mutex::new(Vec::new()),
         turns: Mutex::new(Vec::new()),
@@ -934,13 +965,13 @@ fn the_server_carries_its_pilots() {
     println!("{}", pilots_line(&shared, 0, 0, &mut 0));
     let record = recorded();
     let cores = std::thread::available_parallelism().map_or(0, usize::from);
-    let text = format!(
+    let mut text = format!(
         "{cores} cores, shared by the server and the pilots; the last pilot launched after \
          {ramp:.0} s\n{}",
         summary(&record, steady, record.lines().count(), &lock(&shared.slow))
     );
     print!("{text}");
-    std::fs::write(dir.join("summary.txt"), text).expect("summary.txt");
+    std::fs::write(dir.join("summary.txt"), &text).expect("summary.txt");
 
     step("the pilots leave and the server stops");
     shared.stop.store(true, Ordering::Relaxed);
@@ -951,6 +982,16 @@ fn the_server_carries_its_pilots() {
         .count();
     if ended.is_none() {
         server.quit();
+    }
+    if let Some(before) = before {
+        // Once more at rest: a shared machine can change its speed in an
+        // hour.
+        let after = measure();
+        let mean = mean_work(&record.lines().skip(steady).collect::<Vec<_>>());
+        let lines = machine("before", before, mean) + &machine("after", after, mean);
+        print!("{lines}");
+        text += &lines;
+        std::fs::write(dir.join("summary.txt"), text).expect("summary.txt");
     }
     std::fs::write(dir.join("server.log"), server.log.join("\n")).expect("server.log");
     for (what, times) in [

@@ -144,12 +144,13 @@ fn a_bullet_reports_its_hit_and_ends() {
     };
     assert_eq!(
         (
+            effects.shot,
             effects.target,
             effects.munition,
             effects.owner,
             effects.beam
         ),
-        (target, munition, shooter_id, true)
+        (bullet, target, munition, shooter_id, true)
     );
     assert_eq!(effects.target_sub, hit.field_0c);
     assert_eq!(effects.velocity, Vector::new(0.0, 0.0, -600.0));
@@ -841,6 +842,7 @@ fn an_object_never_shows_more_than_three_surface_hits() {
         h
     });
     let hit = |target: ObjHandle, target_sub: u16| MunitionHit {
+        shot: target,
         target,
         target_sub,
         munition: create_id(b"veilborn_torpedo01_rtc_ammo"),
@@ -1157,6 +1159,7 @@ fn a_shot_dynamic_rock_takes_the_splash() {
     world.beam_object(rock, at, neuron_core::math::Matrix::IDENTITY);
     let point = Vector::new(1002.0, 200.0, -3000.0);
     let hit = MunitionHit {
+        shot: rock,
         target: rock,
         target_sub: 1,
         munition: create_id(b"veilborn_torpedo01_rtc_ammo"),
