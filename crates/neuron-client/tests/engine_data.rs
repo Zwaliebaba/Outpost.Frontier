@@ -20,6 +20,7 @@ use neuron_client::render::ff::state::PipelineProperty;
 use neuron_client::render::particles::PoolKind;
 use neuron_client::render::stack::StackEngine;
 use neuron_client::text::font::fake::FakeBackend;
+use neuron_client::text::rdl::{Justify, RdlNode};
 use neuron_client::window::DisplayMode;
 use neuron_core::image::format::PixelFormat;
 use neuron_core::scene::InstanceId;
@@ -197,6 +198,23 @@ fn the_engine_draws_frames_of_the_original_data() {
     let styles = engine.fonts().map_or(0, |f| f.styles.ids().count());
     assert!(fonts > 0, "fonts.ini gives fonts");
     assert!(styles > 0, "rich_fonts.ini gives styles");
+    // PT151: a style of `rich_fonts.ini` is the file's, not the client's
+    // compiled-in one of the same name: `STYLE_BUTTON` in font 6, and
+    // `STYLE_TITLE` centred.
+    let style = |id| {
+        let fonts = engine.fonts().expect("the fonts");
+        fonts.styles.get(id).nodes.clone()
+    };
+    let font = |nodes: &[RdlNode]| {
+        let mut fonts = nodes.iter().filter_map(|n| match n {
+            RdlNode::Attributes(a) => Some(a.attrs >> 3 & 0x1F),
+            _ => None,
+        });
+        fonts.next()
+    };
+    let (button, title) = (style(0x828B), style(0x1DF5));
+    assert_eq!((font(&button), font(&title)), (Some(6), Some(3)));
+    assert!(title.contains(&RdlNode::Justify(Justify::Center)));
     assert!(
         engine.cursors().ready && engine.cursors().cursors.len() > 1,
         "mouse.ini's cursors"

@@ -225,6 +225,12 @@ impl<Out, In> QuicClient<Out, In> {
         self.link.since_last_receive()
     }
 
+    /// QUIC's smoothed round-trip time, once connected.
+    #[must_use]
+    pub fn round_trip(&self) -> Option<Duration> {
+        self.link.round_trip()
+    }
+
     fn close(&mut self, reason: DisconnectReason) {
         if self.state == State::Closed {
             return;

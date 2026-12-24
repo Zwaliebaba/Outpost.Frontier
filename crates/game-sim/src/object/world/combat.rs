@@ -2522,7 +2522,10 @@ impl World {
     }
 
     /// The sphere of an object's body (centre of mass and the core's
-    /// radius), or its position and centred radius without one.
+    /// radius); without one, the sphere around its instance tree
+    /// (`get_physical_radius_r`, `common_cobject.cpp:548`: the extent
+    /// placed by the object's own frame), and without an instance either,
+    /// the object's own radius at its position.
     pub(crate) fn body_sphere(&self, h: ObjHandle) -> (f32, Vector) {
         let Some(o) = self.objects.get(h) else {
             return (0.0, Vector::ZERO);
@@ -2532,15 +2535,20 @@ impl World {
         {
             return (core.upper_limit_radius, center);
         }
+        if let Some((radius, centre)) = self.scene.subtree_extent(o.engine.instance) {
+            let frame = neuron_core::math::Transform::new(o.engine.orientation, o.engine.position);
+            return (radius, neuron_core::math::transform_xform(&frame, centre));
+        }
         (o.engine.radius, o.engine.position)
     }
 
     /// Whether the blast's sphere query can find `h`: not while its body's
     /// collisions are off (`PhysicsWorld::in_queries`), as for a missile
     /// that has had its contact in the step whose collisions set off the
-    /// blast. An object without a body is measured by its engine sphere.
+    /// blast, and not an object without a body, which the physics does not
+    /// know.
     fn blast_finds(&self, h: ObjHandle) -> bool {
-        self.body(h).is_none_or(|(system, body)| {
+        self.body(h).is_some_and(|(system, body)| {
             self.physics
                 .world(system)
                 .is_none_or(|w| w.in_queries(body))

@@ -18,13 +18,15 @@ use game_sim::object::{KindData, ObjHandle, ObjectKind, World};
 use game_sim::protocol::common::{
     ActivateCruise, ActivateEquip, FireWeapon, JettisonCargo, SetTarget,
 };
+use game_sim::protocol::fmtstr::FmtStr;
 use game_sim::protocol::records::{CreateObject, DamageEntry, DamageList};
 use game_sim::protocol::to_client::{
     ActivateObject, CharacterRecord, CreateCounter, CreateGuided, CreateLoot, CreateMine,
-    CreateShip, CreateSolar, DamageObject, DestroyObject, LootRecord, MiscObjUpdate,
-    ObjectCargoUpdate, RemoteObjectCargoUpdate, UseItem,
+    CreateShip, CreateShipOwner, CreateSolar, DamageObject, DestroyObject, LootRecord,
+    MiscObjUpdate, ObjectCargoUpdate, RemoteObjectCargoUpdate, UseItem,
 };
 use game_sim::protocol::{ClientMessage, CommonMessage, ServerMessage, ToClient, ToServer};
+use neuron_core::catalog::{TextCatalog, TextCatalogs};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::vfs::Host;
@@ -780,4 +782,49 @@ fn a_marked_create_joins_the_watch_list() {
     assert!(all.iter().all(|&id| c.r.objects.find(id, 0).is_some()));
     assert_eq!(c.r.objects.watch_list, [0x300, 0x310, 0x320]);
     assert!(c.r.objects.watch_listed.iter().eq(&[0x300, 0x310, 0x320]));
+}
+
+/// PT170: the server sends a player's name with the player's ship, and of
+/// an NPC's pilot the name's format string alone. The client prints it as
+/// the display name, cut to 23 characters, which the HUD's rows and
+/// captions show.
+#[test]
+fn an_npc_pilots_name_is_printed() {
+    let mut c = client!();
+    let mut catalog = TextCatalog::new();
+    let text = "Hawkins of the Far Reaches".encode_utf16().collect();
+    catalog.add_string(77, text).unwrap();
+    let mut catalogs = TextCatalogs::new();
+    catalogs.register(Some(catalog));
+    c.r.catalogs = Some(std::rc::Rc::new(catalogs));
+    let archetypes = &c.world.data().archetypes;
+    let fighter = archetypes.large_to_small(create_id(b"ge_fighter"));
+    let name = |ids| FmtStr::new(ids).flatten().unwrap();
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let ship = |n: u32, x| CreateObject {
+        obj_id: 0x310 + n,
+        archetype: fighter,
+        position: [x, 0.0, 0.0],
+        orientation: [0x80, 0x80, 0x80, 0xff],
+        hull: 0xff,
+        vibe_group_id: 900 + n,
+        ..CreateObject::default()
+    };
+    c.deliver(CreateShip {
+        object: ship(0, 40_000.0),
+        names: (name(0), name(77)),
+        ..CreateShip::default()
+    });
+    c.deliver(CreateShip {
+        object: ship(1, 50_000.0),
+        owner: Some(CreateShipOwner {
+            player: 2,
+            display_name: wide("Trent"),
+            ..CreateShipOwner::default()
+        }),
+        ..CreateShip::default()
+    });
+    let mut shown = |vibe| c.world.vibes().0.name(vibe).expect("the vibe").2;
+    assert_eq!(shown(900), wide("Hawkins of the Far Reac"));
+    assert_eq!(shown(901), wide("Trent"));
 }

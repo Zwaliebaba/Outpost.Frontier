@@ -11,7 +11,7 @@
 
 use game_sim::object::World;
 use game_sim::protocol::to_server::{Login, ReqDifficultyScale, RequestCharInfo};
-use game_sim::protocol::{ClientMessage, ToClient, ToServer};
+use game_sim::protocol::{ClientMessage, CommonMessage, ToClient, ToServer};
 use neuron_core::diag::{self, DumpFlags};
 use neuron_core::net::transport::Transport;
 
@@ -470,7 +470,41 @@ pub fn apply_selected_character<T>(
         selected.system_id = 0;
         crate::receiver::set_player_base(&mut selected, record.base_id, world);
     }
+    let system = selected.system_id;
     link.receiver.login.selected = Some(selected);
+    if let Some(world) = world {
+        mark_system_visited(link, world, system);
+    }
+}
+
+/// `MarkPlayerSystemVisited` (`character_select_equip.cpp:448-458`), the
+/// end of `SetPlayerStarSystemIdbaseline` and `SetPlayerBaseIdbaseline`:
+/// the player's system, unless its own visit byte has 0x80 (never on the
+/// map) or 0x01 (always there), is marked visited and the server told,
+/// which keeps it in the save. The universe map shows its star from then
+/// on. Entering a base marks its system too (`base::gameflow`).
+pub fn mark_system_visited<T>(link: &mut ClientLink<T>, world: &World, system: u32)
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let Some(system_visit) = world.data().universe.systems.get(&system).map(|s| s.visit) else {
+        return;
+    };
+    if system_visit & 0x81 != 0 {
+        return;
+    }
+    let mut notices = Vec::new();
+    crate::hud::visits::set_visit_flags(
+        &mut link.receiver.player.visited,
+        system,
+        system_visit | 1,
+        &mut notices,
+    );
+    for data in notices {
+        link.send(ToServer::Common(CommonMessage::SetVisitedState(
+            game_sim::protocol::common::SetVisitedState { data },
+        )));
+    }
 }
 
 /// `wcsncpy(dst, src, n + 1)` then `dst[n] = 0`: at most `n` units, up to

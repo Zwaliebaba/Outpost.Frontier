@@ -601,6 +601,12 @@ impl StaticControl {
                 self.wire_colour = wire;
                 0
             }
+            // The engine instance -1: the mesh released, nothing drawn. No
+            // caller hands in another instance.
+            Property::Other(0x17, usize::MAX, _) => {
+                self.bind_instance(ui, id, None);
+                0
+            }
             Property::Other(0x19, a, b) => {
                 self.no_mesh_render = a & 0xFFFF != 0;
                 self.no_wire_render = a >> 16 != 0;

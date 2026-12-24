@@ -13,12 +13,9 @@
 //! data and the player's visit flags: [`build_rows`];
 //! `SortCommodityByBaseRows`: [`sort_rows`]), `IsCommodityByBaseListedName`,
 //! the construction and `Create`, `RefreshRows`, `SetProperty`'s scroll,
-//! sort, close and row clicks, `Update`'s colours and the closes it can
-//! test, `OnEvent`'s close. Left for later (D1240): the inventory's button
-//! opening the window, a row click's `NavMapRequestFocus`, `Update`'s
-//! closes on the navigation bar's service window or animation, an active
-//! NeuroNet panel and a NeuroNet screen, and `OnEvent`'s pick-block tests
-//! of a NeuroNet screen and a location transition.
+//! sort, close and row clicks, `Update`'s colours and closes, `OnEvent`'s
+//! close. A row click's `NavMapRequestFocus` waits for the bar, which opens
+//! the navigation map on it.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -321,8 +318,6 @@ pub struct CommodityByBaseInput {
     pub equipment_name_ids: Option<i32>,
     /// The tables `Create` builds ([`build_rows`]), unsorted.
     pub table: Table,
-    /// The player is docked (`IsPlayerDockedbaseline`).
-    pub docked: bool,
 }
 
 /// One visible line's four text controls.
@@ -612,13 +607,18 @@ impl NnCommodityByBase {
         ]
     }
 
-    /// `CommodityByBaseMustClose`'s tests the port can make: in space
-    /// without the player's ship, a mission message, trade or scanner
-    /// window, the server's tick held, the letterbox, the cursor hidden.
-    /// (The navigation bar's service window and animation, an active
-    /// NeuroNet panel and a NeuroNet screen: D1240.)
-    fn must_close(&self, ui: &mut Ui) -> bool {
-        if !self.input.docked && !ui.services.player_ship() {
+    /// `CommodityByBaseMustClose`: in a base a service's window or a moving
+    /// navigation bar, in space no player's ship; a mission message, trade
+    /// or scanner window, an open panel of the NeuroNet bar, a NeuroNet
+    /// screen, the server's tick held, the letterbox, the cursor hidden.
+    fn must_close(ui: &mut Ui) -> bool {
+        if ui.services.docked() {
+            if crate::base::nav_services::has_service_window(ui)
+                || crate::base::nav_services::bar_is_animating(ui)
+            {
+                return true;
+            }
+        } else if !ui.services.player_ship() {
             return true;
         }
         for name in [
@@ -630,7 +630,12 @@ impl NnCommodityByBase {
                 return true;
             }
         }
-        ui.services.skip_local_server_tick() || ui.services.letterbox_visible() || !ui.cursor_drawn
+        let bar = ui.find_by_name(super::main_button::CLASS);
+        super::main_button::has_active_panel(ui, bar)
+            || ui.services.nn_screen_up()
+            || ui.services.server_tick_paused()
+            || ui.services.letterbox_visible()
+            || !ui.cursor_drawn
     }
 
     /// `Update`'s colours: each visible column title idle, the sorted
@@ -754,7 +759,7 @@ impl Widget for NnCommodityByBase {
     /// `NN_CommodityByBase::Update`: closed when it may not stand, else the
     /// children updated and the colours.
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
-        if self.must_close(ui) {
+        if Self::must_close(ui) {
             ui.lend(id, self, |ui| delete_self(ui, id));
             return;
         }
@@ -866,20 +871,6 @@ pub fn on_event(ui: &mut Ui, id: NodeId, msg: u32, pick_blocked: bool) -> bool {
     true
 }
 
-/// `HudIsMousePickBlocked` as far as the port has it for this window:
-/// the cursor hidden or the server's tick held; docked, nothing more
-/// blocks; in space, no player ship. (A NeuroNet screen and a location
-/// transition: D1240.)
-pub fn mouse_pick_blocked(ui: &mut Ui, id: NodeId) -> bool {
-    if !ui.cursor_drawn || ui.services.skip_local_server_tick() {
-        return true;
-    }
-    let docked = ui
-        .widget::<NnCommodityByBase>(id)
-        .is_some_and(|w| w.input.docked);
-    !docked && !ui.services.player_ship()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,7 +910,6 @@ mod tests {
             &mut ui,
             CommodityByBaseInput {
                 table,
-                docked: true,
                 ..CommodityByBaseInput::default()
             },
         )
@@ -945,6 +935,71 @@ mod tests {
             }
         });
         assert_eq!(asked, [0x22]);
+    }
+
+    /// The client as the window's closes ask it.
+    #[derive(Clone, Default)]
+    struct Client(std::rc::Rc<std::cell::Cell<(bool, bool, bool)>>);
+
+    impl neuron_client::ui::services::UiServices for Client {
+        fn docked(&mut self) -> bool {
+            self.0.get().0
+        }
+        fn player_ship(&mut self) -> bool {
+            self.0.get().1
+        }
+        fn nn_screen_up(&mut self) -> bool {
+            self.0.get().2
+        }
+    }
+
+    /// PT174: the table goes when a service of the base opens, with a panel
+    /// of the NeuroNet bar and with a NeuroNet screen.
+    #[test]
+    fn the_table_closes_for_another_window() {
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        neuron_client::ui::controls::register(&mut ui.factory);
+        crate::neuronet::register(&mut ui.factory);
+        crate::base::nav_bar::register(&mut ui.factory);
+        ui.cursor_drawn = true;
+        let client = Client::default();
+        ui.services = Box::new(client.clone());
+        let stays = |ui: &mut Ui| {
+            let id = open(ui, CommodityByBaseInput::default()).expect("the window");
+            ui.with_widget(id, (), |w, ui| w.update(ui, id));
+            let stays = ui.contains(id);
+            if stays {
+                ui.delete_tree(id);
+            }
+            stays
+        };
+        client.0.set((true, false, false));
+        assert!(stays(&mut ui), "docked");
+        client.0.set((true, false, true));
+        assert!(!stays(&mut ui), "a NeuroNet screen");
+        client.0.set((false, false, false));
+        assert!(!stays(&mut ui), "in space without a ship");
+        client.0.set((true, false, false));
+        let bar = crate::base::nav_bar::ensure(&mut ui).expect("the bar");
+        let slide = |ui: &mut Ui, on: bool| {
+            let nav = ui.widget_mut::<crate::base::nav_bar::NavBar>(bar);
+            nav.unwrap().mover.active = on;
+        };
+        slide(&mut ui, true);
+        assert!(!stays(&mut ui), "the bar moves");
+        slide(&mut ui, false);
+        let repair = crate::neuronet::repair::open(&mut ui).expect("the repair window");
+        assert!(!stays(&mut ui), "a service's window");
+        ui.delete_tree(repair);
+        assert!(stays(&mut ui));
+        let mut main = None;
+        super::super::main_button::system_init(&mut ui, &mut main, true, true);
+        let main = main.expect("the NeuroNet bar");
+        assert!(stays(&mut ui));
+        let button = ui.children(main).first().copied();
+        let panel = ui.widget_mut::<super::super::main_button::NnMainButton>(main);
+        panel.unwrap().open_button = button;
+        assert!(!stays(&mut ui), "an open panel");
     }
 
     #[test]

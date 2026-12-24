@@ -1056,6 +1056,10 @@ impl<B: Backend + 'static> Engine<B> {
         log(Stage::Input);
         particles.create_vertex_buffer(&mut render.borrow_mut().stack);
         log(Stage::ParticleVertexBuffer);
+        // `InitializeEngine`: `ChatRegisterTextStyles`, then
+        // `LoadClientIniData`, which loads the fonts, so a style that
+        // `rich_fonts.ini` names is the file's (PT151).
+        fonts.register_chat_styles();
         for (rich, path) in &client.fonts {
             match data.read_file(path) {
                 Ok(file) if *rich => fonts.load_rich_fonts(&file.data),
@@ -1065,9 +1069,6 @@ impl<B: Backend + 'static> Engine<B> {
                 Err(_) => notices.push(format!("{}: not loaded", lossy(path))),
             }
         }
-        // `InitializeEngine`: once `DataConfig::startup` has loaded the
-        // fonts, `ChatRegisterTextStyles`.
-        fonts.register_chat_styles();
         log(Stage::Fonts);
         let mut ui = Ui::new(Surface::new(surface_width, surface_height));
         ui.fonts = Some(fonts);

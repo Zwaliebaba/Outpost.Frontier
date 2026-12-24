@@ -820,10 +820,8 @@ fn or03s_ring_dust_draws_as_the_oracle_draws() {
         println!("OUTPOST_CLIENT_ORACLE_ROOT is not set: the draws are not compared");
         return;
     };
-    let Ok(rand) = std::fs::read_to_string(oracle.join("rg2").join("rand.jsonl")) else {
-        println!("notice: no run rg2: the draws are not compared");
-        return;
-    };
+    let rand = std::fs::read_to_string(oracle.join("rg2").join("rand.jsonl"));
+    let rand = rand.expect("run rg2's rand.jsonl");
     let cpp = to_the_dust(
         rand.lines()
             .filter_map(|line| text(line, "fn"))

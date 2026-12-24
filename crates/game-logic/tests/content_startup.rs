@@ -720,7 +720,7 @@ fn oracle_start_up_and_heartbeats() {
     };
     let mut summary = String::new();
     let mut failures = Vec::new();
-    let mut scenarios = 0;
+    let (mut scenarios, mut all_beats, mut all_timers) = (0, 0, 0);
     let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
         .map(|d| {
             d.flatten()
@@ -837,6 +837,7 @@ fn oracle_start_up_and_heartbeats() {
             .filter(|d| d.msg == 0x20 && content_ids.contains(&d.flid))
             .map(|d| (d.tick, d.flid, d.elapsed.map_or(0, f32::to_bits)))
             .collect();
+        all_beats += their_beats.len();
         let our_beats: Vec<(u32, u32, u32)> = port
             .beats
             .iter()
@@ -891,6 +892,7 @@ fn oracle_start_up_and_heartbeats() {
             );
             continue;
         };
+        all_timers += their_timers.len();
         let logic = run_logic.as_ref().unwrap_or(&port.logic);
         for (i, &(tick, flid, p1, p2)) in their_timers.iter().enumerate().take(20) {
             let _ = writeln!(
@@ -941,6 +943,9 @@ fn oracle_start_up_and_heartbeats() {
     );
     print!("{summary}");
     let _ = fs::write(dir.join("rust-content-startup.txt"), &summary);
+    assert!(scenarios > 0, "no start-ups in {}", dir.display());
+    assert!(all_beats > 0, "no heartbeats in {}", dir.display());
+    assert!(all_timers > 0, "no timers in {}", dir.display());
     assert!(failures.is_empty(), "{failures:?}");
 }
 

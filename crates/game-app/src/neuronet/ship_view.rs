@@ -15,8 +15,9 @@
 //! in the screen box, the depth clear and the instance),
 //! `LoadEquipment`'s models on the ship's hardpoints (`FEquipVisualSet`),
 //! the mouse's drag (`DragRotate`, `SetDragYpr`, `SetObjectYpr`) and the
-//! player's ship's damaged parts (`crate::ship_damage`). The mountpoint
-//! markers remain (D1143); the selected instance is never seen (D1148).
+//! player's ship's damaged parts (`crate::ship_damage`). The
+//! reference loads the mountpoint markers and never draws them (D1143);
+//! the selected instance is never seen (D1148).
 
 use neuron_client::engine::light::EngineLight;
 use neuron_client::render::ff::lights::LightData;
@@ -443,7 +444,7 @@ impl ShipViewControl {
     /// (`MiscUtilLoadEngineInstance`) and joined to the ship's hardpoint:
     /// its `HP_child` connected to it (`ConnectHardpoints`), or a fixed
     /// joint at the hardpoint's frame (`CreateJoint`). The mountpoint
-    /// markers are not made yet (D1143).
+    /// markers, which the reference never draws, are not made (D1143).
     pub fn load_equipment_models(
         &mut self,
         ui: &mut Ui,

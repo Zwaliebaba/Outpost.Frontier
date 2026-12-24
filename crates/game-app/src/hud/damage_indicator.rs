@@ -7,9 +7,9 @@
 //!
 //! The constructor (whose reader is not read) with the four arrows'
 //! meshes and placement, `Create`, `Update`, `UpdateInactive`, `Draw` and
-//! the hits (`FlashFromPosition`, `FlashAlongRay`, `FlashTowards`). The
-//! client's callers of the hits (a ship's contact and munition hit, an
-//! explosion reaching the player) are not wired yet (D1117).
+//! the hits (`FlashFromPosition`, `FlashAlongRay`, `FlashTowards`), which
+//! the client makes for a contact or a munition that hits the player's
+//! ship and for an explosion that reaches it (D1117).
 
 use neuron_client::ui::control::{ControlMesh, WinControl, base};
 use neuron_client::ui::message::MouseButton;

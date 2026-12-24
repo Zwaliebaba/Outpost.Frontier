@@ -213,7 +213,7 @@ impl LookReader<'_> {
         let center = world.center_of_mass(h);
         let world = &mut *self.world;
         let affiliated = ship && vibe.is_some_and(|v| world.vibes().0.affiliation(v, false).0 == 0);
-        let (radius, _) = world.object_radius_r(h);
+        let (radius, _) = world.physical_radius_r(h);
         let projection =
             project_contact_writes(self.listener, self.surface, center, radius, player_pos);
         let local = inverse_transform(&self.listener.world_transform(), center);

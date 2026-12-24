@@ -29,6 +29,20 @@ pub struct Listener {
     pub cone: *const c_void,
 }
 
+/// `X3DAUDIO_CONE`.
+#[repr(C, packed(1))]
+#[derive(Clone, Copy)]
+pub struct Cone {
+    pub inner_angle: f32,
+    pub outer_angle: f32,
+    pub inner_volume: f32,
+    pub outer_volume: f32,
+    pub inner_lpf: f32,
+    pub outer_lpf: f32,
+    pub inner_reverb: f32,
+    pub outer_reverb: f32,
+}
+
 /// `X3DAUDIO_DISTANCE_CURVE_POINT`.
 #[repr(C, packed(1))]
 #[derive(Clone, Copy)]
@@ -49,7 +63,7 @@ pub struct Curve {
 #[repr(C, packed(1))]
 #[derive(Clone, Copy)]
 pub struct Emitter {
-    pub cone: *const c_void,
+    pub cone: *const Cone,
     pub orient_front: [f32; 3],
     pub orient_top: [f32; 3],
     pub position: [f32; 3],
@@ -138,8 +152,9 @@ impl X3dAudio {
     }
 
     /// `X3DAudioCalculate` with `X3DAUDIO_CALCULATE_MATRIX |
-    /// X3DAUDIO_CALCULATE_DOPPLER` for an omnidirectional emitter of
-    /// `channels` channels at one point, with `curve` scaled by `scaler`.
+    /// X3DAUDIO_CALCULATE_DOPPLER` for an emitter of `channels` channels at
+    /// one point, with `curve` scaled by `scaler`. X3DAudio takes a cone
+    /// of a single-channel emitter only.
     pub fn calculate(
         &self,
         listener: &ListenerInputs,
@@ -168,10 +183,21 @@ impl X3dAudio {
             velocity: listener.velocity,
             cone: core::ptr::null(),
         };
+        let cone = emitter.cone.filter(|_| channels == 1).map(|c| Cone {
+            inner_angle: c.inner_angle,
+            outer_angle: c.outer_angle,
+            inner_volume: 1.0,
+            outer_volume: c.outer_volume,
+            // The filter and reverb terms are not calculated.
+            inner_lpf: 1.0,
+            outer_lpf: 1.0,
+            inner_reverb: 1.0,
+            outer_reverb: 1.0,
+        });
         let raw_emitter = Emitter {
-            cone: core::ptr::null(),
-            orient_front: [0.0, 0.0, 1.0],
-            orient_top: [0.0, 1.0, 0.0],
+            cone: cone.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
+            orient_front: emitter.frame.front,
+            orient_top: emitter.frame.top,
             position: emitter.position,
             velocity: emitter.velocity,
             inner_radius: 0.0,
@@ -211,8 +237,8 @@ impl X3dAudio {
             listener_velocity_component: 0.0,
         };
         // SAFETY: every pointer in the listener, the emitter and the settings
-        // points at a local that outlives the call: the curve points, the
-        // curve, the azimuth table of `channels` entries and the matrix of
+        // points at a local that outlives the call: the cone, the curve
+        // points, the curve, the azimuth table of `channels` entries and the matrix of
         // `channels * output_channels` entries, the sizes the settings state.
         // The handle was initialised by X3DAudioInitialize.
         unsafe {
@@ -237,6 +263,7 @@ mod tests {
     fn layouts_are_packed_as_the_header_declares() {
         let ptr = core::mem::size_of::<*const c_void>();
         assert_eq!(core::mem::size_of::<Listener>(), 48 + ptr);
+        assert_eq!(core::mem::size_of::<Cone>(), 32);
         assert_eq!(core::mem::size_of::<CurvePointRaw>(), 8);
         assert_eq!(core::mem::size_of::<Curve>(), ptr + 4);
         assert_eq!(core::mem::size_of::<Emitter>(), 7 * ptr + 48 + 24);

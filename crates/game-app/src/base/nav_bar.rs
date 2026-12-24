@@ -900,8 +900,15 @@ impl Widget for NavBar {
     fn on_delete(&mut self, ui: &mut Ui, id: NodeId) {
         base::on_delete(ui, id, &mut self.control);
     }
+    /// `NavBar::Draw`: nothing without the cursor, during a fade or while the
+    /// mouse pick is blocked, as it is behind the pause menu (PT152); a look
+    /// around in walk mode needs neither the cursor nor the pick.
     fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
-        ui.draw_children(id, host);
+        let walk = super::base_walk::draws_interface(ui);
+        let pick = ui.cursor_drawn && !crate::hud::contact_list::mouse_pick_blocked(ui);
+        if (walk || pick) && !self.fading() {
+            ui.draw_children(id, host);
+        }
     }
     fn mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         base::mouse_event(ui, id, self, event)
@@ -922,7 +929,7 @@ impl Widget for NavBar {
             if ui.services.nn_screen_up() {
                 return 0;
             }
-            if self.mover.is_active() {
+            if self.is_animating() {
                 return 1;
             }
             let Some(index) = self.buttons.iter().position(|b| b.control == from) else {
@@ -982,7 +989,7 @@ impl NavBar {
         {
             return;
         }
-        let _ = self.mover.finish(ui);
+        self.finish_slide(ui);
         if self.pending_character.is_some() {
             self.character_due = true;
         }
@@ -1561,9 +1568,7 @@ impl NavBar {
         if self.repair_redirect {
             return;
         }
-        if self.mover.is_active() {
-            let _ = self.mover.finish(ui);
-        }
+        self.finish_slide(ui);
         let Some(index) = self.buttons.iter().position(|b| b.kind == kind) else {
             return;
         };

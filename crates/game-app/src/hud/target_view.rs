@@ -165,6 +165,7 @@ pub fn read(
         None => 0,
     };
     let reputation = super::reputation::hud_reputation_colour(world, Some(ship), Some(target));
+    let hostile = super::contact_list::source::attitude_class(world, target, Some(ship)) == -1;
     let o = world.get(target)?;
     let id = o.simple.id;
     let ship_view = o.is(class::SHIP);
@@ -230,6 +231,7 @@ pub fn read(
         far,
         // The client's objects are the caller's (`hud::update_flight`).
         lost: false,
+        hostile,
         geometry: view_geometry(world, ship, target, sub_target),
         info,
     })
