@@ -89,6 +89,21 @@ The second PC needs the same state of the game as the server.
 Both PCs have to be in the same network, by cable or in the same Wi-Fi, and
 not in its guest network.
 
+## What to know while you play
+
+- **Your character is saved** when you land, launch, jump to another system or
+  leave the game, not in between. If the server's PC or program stops without
+  `quit`, everybody goes on from there.
+- **Players cannot hurt each other** as the server comes. Whoever wants to
+  fight sets `allow_pvp = true` in `OutpostServer.toml` and starts the server
+  again.
+- **Chat:** a line as you type it goes to the players near you, `/s` before it
+  sends it to everybody in the system. `/u`, to everybody on the server, works
+  only for administrators, and the game does not say so; at the server's
+  window `say` does the same.
+- **Missiles need their target in front of them.** One fired while the mouse
+  is at the edge of the screen flies straight on.
+
 ## 4. Join over the internet (not needed for the gate)
 
 Read this first: it lets everybody on the internet knock at one program on
