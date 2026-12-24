@@ -1681,7 +1681,9 @@ impl World {
             eq.space_costume.clone_from(&s.costume);
             eq.docking_base = s.base;
             eq.docking_point_base = s.dock_with;
-            if !self.config.single_player {
+            // A mission's solar has its weapons, and can be destroyed
+            // (`CSolar::init`, `common_csolar.cpp:107`).
+            if !self.config.single_player && !s.dynamic {
                 eq.weapons_offline = true;
             }
         }

@@ -4103,3 +4103,45 @@ fn a_gates_moving_arm_belongs_to_the_gate() {
     assert_eq!(shots, [0]);
     assert!(crashes > 0);
 }
+
+/// `CSolar::init` switches the weapons of a system's own solars off outside
+/// single player, which also keeps them from being destroyed; a mission's
+/// solar (`bDynamic`) stays as in single player.
+#[test]
+fn a_missions_platform_can_be_destroyed_on_a_server() {
+    use game_sim::object::damage::DamageList;
+    use game_sim::object::world::SolarSpawn;
+    let system = create_id(b"he01");
+    let survives = |single_player, dynamic| {
+        let mut world = support::world::world(WorldConfig {
+            single_player,
+            ..WorldConfig::default()
+        })?;
+        world.load_system(system);
+        let spawn = SolarSpawn {
+            archetype: create_id(b"wplatform"),
+            nickname: create_id(b"test_platform"),
+            position: Vector::new(15000.0, 3000.0, -25000.0),
+            destructible: true,
+            dynamic,
+            ..SolarSpawn::default()
+        };
+        let platform = world.spawn_solar(system, &spawn).expect("it spawns");
+        world.apply_damage_list(
+            platform,
+            &DamageList {
+                destroyed: true,
+                ..DamageList::default()
+            },
+        );
+        Some(world.get(platform).is_some_and(|o| !o.dead))
+    };
+    let Some(alone) = survives(true, false) else {
+        println!("outdir/ is missing: no platform");
+        return;
+    };
+    assert!(!alone, "single player");
+    assert_eq!(survives(true, true), Some(false), "single player's mission");
+    assert_eq!(survives(false, false), Some(true), "a server's own");
+    assert_eq!(survives(false, true), Some(false), "a server's mission");
+}
