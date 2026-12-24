@@ -6873,6 +6873,34 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             });
             write_field_files(&mut core.entry_fields, core.oracle.as_mut());
         }
+        if !space_state::finish_camera(app, link, session.world()) {
+            return;
+        }
+        // What the camera's switch changes at once in the C++, before the
+        // next frame's interface and input: the views it closes, the bars
+        // and the cursor, the HUD camera's and the turret's handlers, and
+        // the sound listener.
+        if let Some(ui) = interface.ui() {
+            close_hud_views(app, ui);
+        }
+        apply_camera_effects(
+            app,
+            &mut core.cinema,
+            &mut core.cursor_drawn,
+            interface.ui(),
+        );
+        core.services.borrow_mut().letterbox = core.cinema.letterbox.visible();
+        sync_hud_camera(
+            &mut self.hud_camera_active,
+            Some(&*app),
+            &mut core.keymap,
+            &core.events,
+        );
+        sync_turret_face(&mut self.turret_face_active, Some(&*app), &core.events);
+        core.sound_listener = listener_view(app);
+        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
+        // log at once.
+        cx.apply_story_events();
     }
 
     /// The controller's effects, walked in the engine's draw phase
@@ -7647,12 +7675,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .active()
             .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
         let watching = watched.is_some() && hud_camera;
-        core.sound_listener = app.cameras.active_camera().map(|c| {
-            let mut view = [0.0; 12];
-            view[..9].copy_from_slice(&c.camera.world.to_words());
-            view[9..].copy_from_slice(&c.camera.world_pos.to_words());
-            view
-        });
+        core.sound_listener = listener_view(app);
         // `HudElementListSetTarget`: a HUD camera's attach targets the HUD
         // at the watched object when it is a client ship; another camera
         // (the script camera) leaves the target as it was. The watchers
@@ -8084,8 +8107,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let now = (core.now)();
             core.loading_screen.reset(interface.ui(), now);
         }
-        // The ship-lost message (`NnExitPostShipLostMessage`) opens the
-        // log in the frame that posts it.
+        // The frame's messages open the log in the frame that posts them.
         cx.apply_story_events();
         next
     }
@@ -9046,6 +9068,18 @@ pub fn client_states<'a, I: Interface + 'a, C: Clock + 'a>() -> ClientStates<Cli
         Box::new(IntroFocus::default()),
         Box::new(MissionBriefing::default()),
     )
+}
+
+/// The active space camera as the sound listener
+/// (`GetClientSoundListenerObject`): its orientation's nine floats, then its
+/// position.
+fn listener_view(app: &space_state::SpaceApp) -> Option<[f32; 12]> {
+    app.cameras.active_camera().map(|c| {
+        let mut view = [0.0; 12];
+        view[..9].copy_from_slice(&c.camera.world.to_words());
+        view[9..].copy_from_slice(&c.camera.world_pos.to_words());
+        view
+    })
 }
 
 /// The space camera's queued effects applied to the client's cinema and
