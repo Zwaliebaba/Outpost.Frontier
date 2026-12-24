@@ -1108,6 +1108,22 @@ fn a_shot_at_a_fields_rock_shows_on_it() {
         (fired + 5..fired + 20).contains(hit),
         "300 m of flight: fired {fired}, hit {hit}"
     );
+    // PT286: the field's mines and its drifting rocks load their
+    // explosions as the client makes them, long before one explodes, in
+    // the C++ client's order (run 51535063532).
+    let loaded = |file: &str| {
+        run.effects
+            .iter()
+            .filter(|l| l.contains(r#""rec":"aleload""#))
+            .enumerate()
+            .find(|(_, l)| l.contains(file))
+            .and_then(|(at, l)| Some((at, frame_of(l)?)))
+            .unwrap_or_else(|| panic!("{file} is not loaded"))
+    };
+    let (mine, met) = loaded("gf_explosion_mine01.ale");
+    let (rock, drifting) = loaded("gf_blsmallasteroidexplode.ale");
+    assert!(met <= entered + 2, "{entered}: {met}");
+    assert_eq!((rock, drifting), (mine + 1, met));
     // PT102: each drifting rock about the ship trails its dust, on it in
     // every frame (the C++ client's 18 at f220, run 51124733715).
     println!("{:?}", run.rock_dust);

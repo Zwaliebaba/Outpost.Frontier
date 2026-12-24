@@ -13,13 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use game_sim::data::archetype::ArchetypeDb;
 use game_sim::data::archetype::root::Root;
 use game_sim::equip::{Equip, EquipKind, types};
-use game_sim::object::{Object, ObjectKind, World};
+use game_sim::object::{ObjHandle, Object, ObjectKind, World};
 use neuron_client::render::effects::host::ParticleHost;
 
 use crate::cli_arch::EqCompanion;
 use crate::client_fuse::{ClientActionKind, ClientFuseDb};
 use crate::effect_arch::EffectArchDb;
 use crate::effect_spawn::particle_vis;
+use crate::environment::billboards::ClientAsteroidField;
 use crate::objects::{ClientObjects, GameobjKey, Made};
 use crate::star_system::Preload;
 use crate::weapons_fx::WeaponData;
@@ -29,6 +30,8 @@ use crate::weapons_fx::WeaponData;
 pub struct EffectRefs {
     /// Each object's effects, until it goes.
     held: BTreeMap<GameobjKey, Vec<u32>>,
+    /// Each drifting asteroid's effects, until the world has lost it.
+    rocks: BTreeMap<ObjHandle, Vec<u32>>,
     /// The archetypes whose companion is loaded (`CliObjFlagSlot12Done`);
     /// their references stay.
     companions: BTreeSet<u32>,
@@ -52,25 +55,102 @@ impl EffectRefs {
         fx: &mut dyn ParticleHost,
     ) {
         for made in objects.take_made() {
-            let key = match made {
-                Made::Object(key) => key,
-                Made::DebrisExplosion(key, explosion) => {
-                    let mut effects = Vec::new();
-                    explosion_effects(&cx.world.data().archetypes, explosion, &mut effects);
-                    self.hold(key, effects, cx, fx);
+            self.made(made, objects, cx, fx);
+        }
+        self.end_gone(objects, cx, fx);
+    }
+
+    /// The asteroid fields' update (`CliAsteroidUpdate`): the rocks and
+    /// mines of the cubes that filled reference their explosions
+    /// (`FCliAsteroidCube::ApplyEvent`), then the drifting asteroids it made
+    /// theirs (`CliDynamicAsteroidSpawn`), field by field. Before the
+    /// effects those carry start.
+    pub fn follow_fields(
+        &mut self,
+        fields: &[ClientAsteroidField],
+        objects: &mut ClientObjects,
+        cx: &RefsCx<'_>,
+        fx: &mut dyn ParticleHost,
+    ) {
+        let made = objects.take_made();
+        let mut of_field = vec![Vec::new(); fields.len()];
+        if !made.is_empty() {
+            let field_of: BTreeMap<GameobjKey, usize> = fields
+                .iter()
+                .enumerate()
+                .flat_map(|(at, f)| f.rocks.keys().map(move |key| (key, at)))
+                .collect();
+            for m in made {
+                match field_of.get(&m.key()) {
+                    Some(&at) => of_field[at].push(m),
+                    None => self.made(m, objects, cx, fx),
+                }
+            }
+        }
+        for (field, made) in fields.iter().zip(of_field) {
+            for m in made {
+                self.made(m, objects, cx, fx);
+            }
+            for rock in field.dynamic.iter().flat_map(|m| &m.placed) {
+                if self.rocks.contains_key(&rock.handle) {
                     continue;
                 }
-            };
-            // One that is gone already has no record to read.
-            let Some(o) = objects
-                .get(key)
-                .and_then(|o| o.handle)
-                .and_then(|h| cx.world.get(h))
-            else {
-                continue;
-            };
+                let Some(o) = cx.world.get(rock.handle) else {
+                    continue;
+                };
+                let effects = object_effects(o, cx);
+                for &id in &effects {
+                    reference(&cx.data.effects, id, fx);
+                }
+                self.rocks.insert(rock.handle, effects);
+            }
+        }
+        self.rocks.retain(|&rock, effects| {
+            let there = cx.world.get(rock).is_some();
+            if !there {
+                for &id in effects.iter() {
+                    release(&cx.data.effects, id, fx);
+                }
+            }
+            there
+        });
+        self.end_gone(objects, cx, fx);
+    }
+
+    /// What one object's making references.
+    fn made(
+        &mut self,
+        made: Made,
+        objects: &ClientObjects,
+        cx: &RefsCx<'_>,
+        fx: &mut dyn ParticleHost,
+    ) {
+        let key = match made {
+            Made::Object(key) => key,
+            Made::DebrisExplosion(key, explosion) => {
+                let mut effects = Vec::new();
+                explosion_effects(&cx.world.data().archetypes, explosion, &mut effects);
+                self.hold(key, effects, cx, fx);
+                return;
+            }
+        };
+        // One that is gone already has no record to read.
+        if let Some(o) = objects
+            .get(key)
+            .and_then(|o| o.handle)
+            .and_then(|h| cx.world.get(h))
+        {
             self.make(key, o, cx, fx);
         }
+    }
+
+    /// The objects gone since the last call release theirs.
+    fn end_gone(
+        &mut self,
+        objects: &mut ClientObjects,
+        cx: &RefsCx<'_>,
+        fx: &mut dyn ParticleHost,
+    ) {
         for key in objects.take_gone() {
             for id in self.held.remove(&key).unwrap_or_default() {
                 release(&cx.data.effects, id, fx);
@@ -91,7 +171,9 @@ impl EffectRefs {
     /// The space state's objects go (`~FClientGameobj`): their references
     /// released.
     pub fn release_all(&mut self, db: &EffectArchDb, fx: &mut dyn ParticleHost) {
-        for id in std::mem::take(&mut self.held).into_values().flatten() {
+        let held = std::mem::take(&mut self.held).into_values();
+        let rocks = std::mem::take(&mut self.rocks).into_values();
+        for id in held.chain(rocks).flatten() {
             release(db, id, fx);
         }
     }

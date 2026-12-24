@@ -766,6 +766,15 @@ pub(crate) enum Made {
     DebrisExplosion(GameobjKey, u32),
 }
 
+impl Made {
+    /// The object made.
+    pub(crate) fn key(self) -> GameobjKey {
+        match self {
+            Made::Object(key) | Made::DebrisExplosion(key, _) => key,
+        }
+    }
+}
+
 /// `FClientGameobj`'s `AttitudeCountdown` and `CachedAttitude` for each
 /// registered object (`client_gameobj.cpp:884`), shared with the contact
 /// list's source for one rebuild ([`AttitudeCache::share`]). A clone of
