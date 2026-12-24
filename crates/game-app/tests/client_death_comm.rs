@@ -2,7 +2,8 @@
 //! original data (`outdir/`, decision O15; D2031): `FClientShipGameobj::
 //! Slot1c0` tells a formation follower that is the player's ship
 //! (`IBehaviorManager` slot 0 with 7 and the leader's id), whose manager
-//! then hides its formation leader (`SuppressCurrentLeader`).
+//! then hides its formation leader (`SuppressCurrentLeader`), and makes the
+//! player let go of the ship as his target (PT183).
 //!
 //! Without the data it prints a notice.
 
@@ -88,6 +89,10 @@ fn a_leaders_death_comm_reaches_the_following_players_manager() {
     };
     assert!(!suppressed(&world));
 
+    // The player has the leader targeted (PT183).
+    let targeted = game_app::player_target::set_target(&mut world, player, Some(leader), 0);
+    assert_eq!(targeted.map(|p| p.target_id), Some(leader_id));
+
     let mut objects = ClientObjects::default();
     let key = objects.register(
         ClientObject {
@@ -135,4 +140,14 @@ fn a_leaders_death_comm_reaches_the_following_players_manager() {
         suppressed(cx.world),
         "the player's manager hides its leader (event 7 with another id)"
     );
+
+    // The end of `Slot1c0`: he lets go of it, once, and of no other ship.
+    let let_go = game_app::client_fuse::let_go_of_the_dying;
+    assert_eq!(fuses.dying, [leader]);
+    assert_eq!(let_go(&mut world, player, &[player]), None);
+    let packet = let_go(&mut world, player, &fuses.dying).expect("the packet");
+    assert_eq!((packet.target_id, packet.sub_obj_id), (0, 0));
+    let target = world.get(player).and_then(|o| o.as_ship()).expect("ship");
+    assert_eq!(target.target, None);
+    assert_eq!(let_go(&mut world, player, &fuses.dying), None);
 }

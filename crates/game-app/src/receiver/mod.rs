@@ -3512,12 +3512,14 @@ impl ClientReceiver {
     /// state 1, [`crate::jump`]; the player's ship takes control exclusion
     /// 7); any other asks for the system switch at once
     /// (`RequestSystemSwitch`: the gate's destination becomes the pending
-    /// jump system). The player's behaviour event, another ship's hand-over
+    /// jump system). Before that the player's behaviour manager hears of the
+    /// ship that goes (event 3): in a formation behind it the player's ship
+    /// keeps the gate to follow through. Another ship's hand-over
     /// and control exclusion, the targets' drop and the effects are not
     /// ported yet (D1425).
     fn system_switch_out(
         &mut self,
-        world: Option<&mut World>,
+        mut world: Option<&mut World>,
         client_id: u32,
         info: &SystemSwitchOut,
     ) {
@@ -3553,6 +3555,17 @@ impl ClientReceiver {
             );
             return;
         };
+        let player = self.objects.find(self.player.character_id, 1);
+        if let Some(player) = player.and_then(|(_, o)| o.handle)
+            && let Some(world) = world.as_deref_mut()
+        {
+            let event = game_sim::ai::behavior::DockEvent {
+                dock: info.field_04,
+                dock_type: gate_type,
+                ship: info.field_00,
+            };
+            world.dock_event_of(player, &event);
+        }
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
             let player = info.field_00 == self.player.character_id;
             let frame =

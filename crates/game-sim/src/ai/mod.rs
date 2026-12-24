@@ -112,6 +112,7 @@ pub mod nav;
 pub mod pathfind;
 pub mod personality;
 pub mod raycast;
+pub mod repair;
 pub mod script;
 pub mod spline_move;
 pub mod state_graph;

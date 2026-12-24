@@ -604,11 +604,11 @@ pub fn try_start_docking(
     response
 }
 
-/// `IsGateLockedForShip(Ship, Gate)` (`Content/SpaceSupport.cpp:1320-1342`):
+/// `IsGateLockedForShip(Ship, Gate)` (`Content/SpaceSupport.cpp:1290-1309`):
 /// false for ship 0; a player's ship asks the player's gate locks; any
 /// other needs the gate's system record and is locked by the NPC locks,
-/// unless the record knows it as a ship that is not SpacePop's (P3.6c:
-/// the record knows no NPC ship yet).
+/// unless the record knows it as a ship that is not SpacePop's: a
+/// mission's ship passes a gate that is closed to the NPCs (PT167).
 #[must_use]
 pub fn is_gate_locked_for_ship(cx: &Cx<'_>, ship: u32, gate: u32) -> bool {
     if ship == 0 {
@@ -622,8 +622,11 @@ pub fn is_gate_locked_for_ship(cx: &Cx<'_>, ship: u32, gate: u32) -> bool {
     if system & 0x3fff_ffff == 0 || !state.systems.contains_key(&system) {
         return false;
     }
-    // A ship the record finds here is a player's, and players were asked
-    // above; the NPC ships' `IsSpacePopShip` test comes with P3.6c.
+    if let Some(found) = ships::find_in_system(cx, system, ship)
+        && ships::controller(state, found) != state.space_pop.0
+    {
+        return false;
+    }
     state.gate_locks.is_npc_locked(gate)
 }
 
@@ -972,10 +975,13 @@ pub fn handle_dock_request(
     if response == RESPONSE_BUSY {
         let time = now(cx);
         let state = &cx.logic.content.state;
-        // A ship of the record's space objects whose creation kind is 0 or
-        // 1 is placed behind the players too (P3.6c: none yet).
+        // An NPC ship of creation kind 0 or 1 is placed behind the
+        // players too (`:1426-1433`, PT167).
         let behind = players::find_by_ship(&state.players, ship).is_some()
-            || formations::is_player_in_ship_formation(cx, system, ship);
+            || formations::is_player_in_ship_formation(cx, system, ship)
+            || ships::find_space_obj(state, system, ship)
+                .and_then(|key| state.npc_ships.get(&key))
+                .is_some_and(|npc| matches!(npc.creation_kind, 0 | 1));
         let q = queues(cx);
         let mut entry = q.new_entry(time);
         entry.system = system;
