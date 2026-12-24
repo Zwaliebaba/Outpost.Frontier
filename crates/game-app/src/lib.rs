@@ -966,8 +966,10 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             w.destroy();
                         }
                         // The C++'s DirectSound buffers have no global focus:
-                        // they are silent behind another application.
+                        // they are silent behind another application. An
+                        // oracle run is not.
                         if gate.active() != was_active
+                            && cx.core.oracle.is_none()
                             && let Some(audio) = cx.interface.audio_device()
                         {
                             audio.set_muted(!gate.active());
