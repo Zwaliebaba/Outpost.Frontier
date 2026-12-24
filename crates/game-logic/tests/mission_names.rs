@@ -256,24 +256,32 @@ fn sections(text: &str) -> Sections {
     out
 }
 
-/// A path of the data as this host's files have it, by its lower case.
+/// The data's files on this host, by their [`key`].
 fn files(root: &Path, dir: &Path, out: &mut BTreeMap<String, std::path::PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.is_dir() {
             files(root, &path, out);
         } else if let Ok(rest) = path.strip_prefix(root) {
-            out.insert(rest.to_string_lossy().to_ascii_lowercase(), path);
+            out.insert(key(&rest.to_string_lossy()), path);
         }
     }
 }
 
+/// A path of the data in lower case and with `/`, whatever the host separates
+/// with.
 fn key(path: &str) -> String {
     let parts: Vec<_> = path
         .split(['/', '\\'])
         .filter(|part| !part.is_empty())
         .collect();
     parts.join("/").to_ascii_lowercase()
+}
+
+#[test]
+fn a_file_has_one_key_on_every_host() {
+    assert_eq!(key(r"MISSIONS\M01A\m01a.ini"), "missions/m01a/m01a.ini");
+    assert_eq!(key("missions/M01A/M01A.ini"), "missions/m01a/m01a.ini");
 }
 
 /// The data every mission shares.
