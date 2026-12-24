@@ -203,6 +203,18 @@ enum GolemKind {
     Remote(Box<RemotePhysicsController>),
 }
 
+/// How far a body whose collisions were switched on has come
+/// (`PhyCollisionStateManager`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// Nothing is inside it, or was when it was last asked.
+    Solid,
+    /// A phantom until a PSI finds it free.
+    Phantom,
+    /// A phantom until its collisions are switched on anew.
+    Held,
+}
+
 #[derive(Clone, Debug)]
 struct Body {
     core: Index,
@@ -220,6 +232,11 @@ struct Body {
     /// The body is an IVP phantom for good
     /// ([`PhysicsWorld::make_body_phantom`]).
     phantom: bool,
+    /// Whether it is solid since its collisions were switched on
+    /// ([`PhysicsWorld::set_collision_state`]).
+    entry: Entry,
+    /// Its object is never updated ([`PhysicsWorld::never_updated`]).
+    never_updated: bool,
     name: [u8; 8],
     detached_parts: std::collections::BTreeSet<u32>,
     single_contact: bool,
@@ -800,6 +817,8 @@ impl PhysicsWorld {
             collisions_enabled: parms.enable_collisions,
             contacts_stopped: false,
             phantom: false,
+            entry: Entry::Phantom,
+            never_updated: false,
             name: short_name(&parms.name),
             detached_parts: Default::default(),
             single_contact: false,
@@ -1036,8 +1055,18 @@ impl PhysicsWorld {
     /// the body has no contacts and the queries over all bodies, which walk
     /// the OV tree, do not find it ([`PhysicsWorld::in_queries`]). On also
     /// ends [`PhysicsWorld::stop_contacts`].
+    ///
+    /// Switched on, a body is a phantom until it is free
+    /// (`PhyCollisionStateManager::enable_collisions`: `convert_to_phantom`,
+    /// then `convert_phantom_to_object` at once without an intruder, else at
+    /// an update of its object that finds none): it gives no contacts
+    /// ([`PhysicsWorld::settle_entering`]). So is a body that is made with
+    /// its collisions on.
     pub fn set_collision_state(&mut self, h: BodyHandle, enable: bool) {
         if let Some(body) = self.bodies.get_mut(h.0) {
+            if enable && !body.collisions_enabled {
+                body.entry = Entry::Phantom;
+            }
             body.collisions_enabled = enable;
             if enable {
                 body.contacts_stopped = false;
@@ -1066,6 +1095,15 @@ impl PhysicsWorld {
         }
     }
 
+    /// The body's object is never updated, as a drifting rock's: made or
+    /// switched on inside another body it stays a phantom until its
+    /// collisions are switched off and on again.
+    pub fn never_updated(&mut self, h: BodyHandle) {
+        if let Some(body) = self.bodies.get_mut(h.0) {
+            body.never_updated = true;
+        }
+    }
+
     /// The collision state of `from`, for a body split off it.
     pub fn copy_collision_state(&mut self, from: BodyHandle, to: BodyHandle) {
         let state = self.body(from).map_or((false, false), |b| {
@@ -1073,6 +1111,7 @@ impl PhysicsWorld {
         });
         if let Some(body) = self.bodies.get_mut(to.0) {
             (body.collisions_enabled, body.contacts_stopped) = state;
+            body.entry = Entry::Phantom;
         }
     }
 

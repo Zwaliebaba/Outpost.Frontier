@@ -6,8 +6,8 @@ use parry3d::query::{Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, inters
 use parry3d::shape::Ball;
 
 use super::{
-    Body, BodyHandle, CollisionEvent, ControllerContext, ControllerHost, ControllerKind, GolemKind,
-    IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom, PhantomEvent, PhantomHandle,
+    Body, BodyHandle, CollisionEvent, ControllerContext, ControllerHost, ControllerKind, Entry,
+    GolemKind, IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom, PhantomEvent, PhantomHandle,
     PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e, names_collide, r, revive_core,
     short_name, unit_psi_begin, unit_psi_end,
 };
@@ -88,6 +88,16 @@ struct UnitProgress {
     before: Option<crate::physics::replay::CoreRecord>,
     motion_check: bool,
     controllers: Vec<ControllerKind>,
+}
+
+/// The body's shape when it is a single convex one.
+fn one_shape(body: &Body) -> Option<&shape::Ledge> {
+    let mut shown = body
+        .geometry
+        .ledges
+        .iter()
+        .filter(|l| !body.detached_parts.contains(&l.part_id));
+    shown.next().filter(|_| shown.next().is_none())
 }
 
 impl PhysicsWorld {
@@ -450,9 +460,11 @@ impl PhysicsWorld {
 
     // ---- contacts (the port's solver, decision O19) --------------------
 
-    /// A body that can give a contact: present, and no phantom itself.
+    /// A body that can give a contact: present, and no phantom itself, for
+    /// good or until it is free.
     fn collidable(&self, h: BodyHandle) -> Option<&Body> {
-        self.present(h).filter(|body| !body.phantom)
+        self.present(h)
+            .filter(|body| !body.phantom && body.entry == Entry::Solid)
     }
 
     /// A body with mindists, which a phantom reports: a solid one or a
@@ -575,7 +587,74 @@ impl PhysicsWorld {
         (best, overlapping)
     }
 
+    /// The bodies whose collisions were switched on turn solid at the first
+    /// PSI that finds them free (`PhyCollisionStateManager::update`). What
+    /// counts as inside is known from the reference's records (D87): another
+    /// body with collisions that may meet it and overlaps it, when each of
+    /// the two is one convex shape; two fixed ones never
+    /// (`PhySys_CountsAsIntruder`). A body inside a compound, as a piece of
+    /// a dome in its base's arm, is solid at once.
+    fn settle_entering(&mut self, clock: &PsiClock) {
+        let all = || self.bodies.indices().into_iter().map(BodyHandle);
+        let entering: Vec<_> = all()
+            .filter(|&h| {
+                self.body(h)
+                    .is_some_and(|b| b.collisions_enabled && b.entry == Entry::Phantom)
+            })
+            .collect();
+        if entering.is_empty() {
+            return;
+        }
+        let single: Vec<_> = all()
+            .filter(|&h| {
+                self.body(h)
+                    .is_some_and(|b| b.collisions_enabled && one_shape(b).is_some())
+            })
+            .map(|h| (h, self.is_fixed(h)))
+            .collect();
+        let settled: Vec<_> = entering
+            .into_iter()
+            .map(|h| (h, self.has_intruder(h, &single, clock)))
+            .collect();
+        for (h, inside) in settled {
+            if let Some(body) = self.bodies.get_mut(h.0) {
+                body.entry = match (inside, body.never_updated) {
+                    (false, _) => Entry::Solid,
+                    (true, false) => Entry::Phantom,
+                    // No update will ask again.
+                    (true, true) => Entry::Held,
+                };
+            }
+        }
+    }
+
+    fn has_intruder(&self, h: BodyHandle, single: &[(BodyHandle, bool)], clock: &PsiClock) -> bool {
+        let (Some(body), Some((iso, _))) = (self.body(h), self.body_motion(h, clock)) else {
+            return false;
+        };
+        let Some(own) = one_shape(body) else {
+            return false;
+        };
+        let fixed = self.is_fixed(h);
+        single.iter().any(|&(o, other_fixed)| {
+            if o == h || fixed && other_fixed {
+                return false;
+            }
+            let (Some(other), Some((other_iso, _))) = (self.body(o), self.body_motion(o, clock))
+            else {
+                return false;
+            };
+            let apart = (iso.translation.vector - other_iso.translation.vector).norm();
+            apart <= (body.bound_radius + other.bound_radius) * 1.001 + 0.01
+                && self.pair_allowed(body, other)
+                && one_shape(other).is_some_and(|shape| {
+                    intersection_test(&iso, &*own.shape, &other_iso, &*shape.shape).unwrap_or(false)
+                })
+        })
+    }
+
     fn contacts(&mut self, clock: &PsiClock) {
+        self.settle_entering(clock);
         // Every collidable body once: whether its core is still, and its
         // swept bounding sphere (origin, radius plus the PSI's motion).
         struct Candidate {

@@ -28,6 +28,33 @@ fn ball(world: &mut PhysicsWorld, key: u64, radius: f32, position: Vector) -> Bo
     })
 }
 
+/// A wall 4 m thick of two halves, one above the other.
+fn two_piece_wall(world: &mut PhysicsWorld, key: u64) -> BodyHandle {
+    let half = |y: f32| crate::physics::shape::Ledge {
+        part_id: 0,
+        shape: parry3d::shape::SharedShape::convex_hull(
+            &[-2.0, 2.0]
+                .into_iter()
+                .flat_map(|x| [y, y + 9.0].map(|y| (x, y)))
+                .flat_map(|(x, y)| [-9.0, 9.0].map(|z| [x, y, z].into()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+    };
+    let geometry = Geometry {
+        ledges: std::sync::Arc::new(vec![half(-9.0), half(0.0)]),
+        ..Geometry::cuboid(Vector::new(-2.0, -9.0, -9.0), Vector::new(2.0, 9.0, 9.0))
+    };
+    world.create_body(BodyDesc {
+        user_key: key,
+        geometry,
+        parms: parms(10.0, key.to_string().as_bytes()),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        pin_mass_center: false,
+    })
+}
+
 fn step(world: &mut PhysicsWorld, host: &mut dyn ControllerHost, random: &mut IvpRandom, dt: f32) {
     world.clear_collisions();
     world.simulate_dtime(dt, host, random);
@@ -332,6 +359,82 @@ fn fast_small_bodies_do_not_tunnel() {
     );
     assert!(world.transform(bullet).unwrap().0.x < 10.0);
     assert!(world.contains(wall));
+}
+
+/// `PhyCollisionStateManager`: a body whose collisions are switched on, or
+/// that is made, inside another one is not pushed until it has been free of
+/// it; then it collides with it as with any other.
+#[test]
+fn a_body_is_solid_once_it_is_free() {
+    for made_off in [false, true] {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        let big = ball(&mut world, 1, 10.0, Vector::ZERO);
+        let small = ball(&mut world, 2, 1.0, Vector::new(5.0, 0.0, 0.0));
+        if made_off {
+            world.set_collision_state(small, false);
+            world.set_collision_state(small, true);
+        }
+        assert!(world.collision_state(small));
+        world.add_to_velocity(small, Vector::new(20.0, 0.0, 0.0));
+        for _ in 0..20 {
+            step(&mut world, &mut NoControllers, &mut random, 0.05);
+            assert!(world.collisions().is_empty(), "off {made_off}");
+        }
+        assert!(world.transform(small).unwrap().0.x > 12.0, "outside");
+        // Back again: now it is solid.
+        world.add_to_velocity(small, Vector::new(-60.0, 0.0, 0.0));
+        let mut hits = 0;
+        for _ in 0..20 {
+            step(&mut world, &mut NoControllers, &mut random, 0.05);
+            hits += world.collisions().len();
+        }
+        assert!(hits > 0 && world.contains(big), "off {made_off}");
+    }
+}
+
+/// A piece of debris in a station's arm (bp1 f1452): a body of several
+/// shapes does not count as one that is in the way.
+#[test]
+fn a_body_in_a_compound_is_solid_at_once() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let wall = two_piece_wall(&mut world, 1);
+    world.deactivate(wall);
+    let small = ball(&mut world, 2, 4.0, Vector::new(5.0, 0.7, -0.4));
+    world.add_to_velocity(small, Vector::new(-20.0, 0.0, 0.0));
+    step(&mut world, &mut NoControllers, &mut random, 0.1);
+    assert_eq!(world.collisions().len(), 1);
+}
+
+/// A drifting rock that is placed in another one (neb1 f295) stays a
+/// phantom, out of it too, until it is placed anew.
+#[test]
+fn a_body_without_updates_is_solid_only_when_switched_on_free() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let _big = ball(&mut world, 1, 10.0, Vector::ZERO);
+    let rock = ball(&mut world, 2, 1.0, Vector::new(5.0, 0.0, 0.0));
+    world.never_updated(rock);
+    world.add_to_velocity(rock, Vector::new(20.0, 0.0, 0.0));
+    let mut fly = |world: &mut PhysicsWorld, steps: u32| {
+        let mut hits = 0;
+        for _ in 0..steps {
+            step(world, &mut NoControllers, &mut random, 0.05);
+            hits += world.collisions().len();
+        }
+        hits
+    };
+    assert_eq!(fly(&mut world, 20), 0);
+    assert!(world.transform(rock).unwrap().0.x > 12.0, "outside");
+    world.add_to_velocity(rock, Vector::new(-60.0, 0.0, 0.0));
+    assert_eq!(fly(&mut world, 30), 0, "through the other one");
+    assert!(world.transform(rock).unwrap().0.x < -12.0, "and out");
+    world.set_collision_state(rock, false);
+    world.set_collision_state(rock, true);
+    fly(&mut world, 1);
+    world.add_to_velocity(rock, Vector::new(80.0, 0.0, 0.0));
+    assert!(fly(&mut world, 30) > 0, "placed anew");
 }
 
 /// The impacts of one PSI come in the order of their times, as IVP's events
@@ -693,21 +796,7 @@ fn phantoms_report_the_overlap_of_the_step_before() {
 fn a_ball_inside_a_body_is_hit_on_its_own_surface() {
     let mut world = PhysicsWorld::new(1, &constants());
     let mut random = IvpRandom::default();
-    let geometry = Geometry {
-        ledges: std::sync::Arc::new(vec![crate::physics::shape::Ledge {
-            part_id: 0,
-            shape: parry3d::shape::SharedShape::cuboid(2.0, 9.0, 9.0),
-        }]),
-        ..Geometry::cuboid(Vector::new(-2.0, -9.0, -9.0), Vector::new(2.0, 9.0, 9.0))
-    };
-    let wall = world.create_body(BodyDesc {
-        user_key: 1,
-        geometry,
-        parms: parms(10.0, b"1"),
-        position: Vector::ZERO,
-        orientation: Matrix::IDENTITY,
-        pin_mass_center: false,
-    });
+    let wall = two_piece_wall(&mut world, 1);
     world.deactivate(wall);
     // Off the box's axis, where `parry3d`'s cast finds nothing.
     let small = ball(&mut world, 2, 4.0, Vector::new(5.0, 0.7, -0.4));
@@ -721,8 +810,12 @@ fn a_ball_inside_a_body_is_hit_on_its_own_surface() {
     assert_eq!(events.len(), 1, "{events:?}");
     let event = events[0];
     assert_eq!((event.object_a, event.object_b), (2, 1));
-    assert!((event.point.x - 1.0).abs() < 1e-3, "{event:?}");
-    assert!((event.surface_normal.x + 1.0).abs() < 1e-3, "{event:?}");
+    let (p, n) = (event.point, event.surface_normal);
+    let length = n.x.hypot(n.y).hypot(n.z);
+    assert!(n.x < -0.9 && (length - 1.0).abs() < 1e-3, "{event:?}");
+    for (at, center, along) in [(p.x, 5.0, n.x), (p.y, 0.7, n.y), (p.z, -0.4, n.z)] {
+        assert!((at - (center + along * 4.0)).abs() < 1e-3, "{event:?}");
+    }
 }
 
 /// D89: every contact in the reference's records has B's velocity minus
