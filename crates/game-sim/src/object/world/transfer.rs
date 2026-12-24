@@ -24,6 +24,10 @@ use crate::object::{KindData, ObjHandle, ObjectKind};
 
 use super::{ControllerRef, TickList, World};
 
+/// The lists of the objects that are the client's in single player: it makes
+/// the solars and the asteroid fields as it enters a system.
+const CLIENT_LISTS: [TickList; 2] = [TickList::Solars, TickList::Asteroids];
+
 impl World {
     /// `CObject::get_mass`: the body's mass, or the archetype's without a
     /// body (a solar always reads its archetype's).
@@ -368,6 +372,58 @@ impl World {
             self.physics.shutdown(system);
         }
         count
+    }
+
+    /// `StarSysLeave` in single player before a jump to another place of the
+    /// same system (`StarSysEnter` follows): the system's solars and its
+    /// rocks, which are the client's objects, go, and the entry makes them
+    /// anew. The server's ships and loot stay until its own unload
+    /// ([`World::unload_system_entered_anew`]).
+    pub fn leave_to_enter_anew(&mut self, system: u32) {
+        let Some(sys) = self.systems.get(&system) else {
+            return;
+        };
+        let mut handles: Vec<ObjHandle> = CLIENT_LISTS
+            .iter()
+            .filter_map(|list| sys.lists.get(list))
+            .flatten()
+            .copied()
+            .collect();
+        // The rocks the server took off its list, too.
+        let fields = self.asteroid_fields.remove(&system).unwrap_or_default();
+        let cubes = fields.into_iter().flat_map(|f| f.cubes.into_values());
+        handles.extend(cubes.flat_map(|c| c.objects));
+        for h in handles {
+            self.hand_over.remove(&h);
+            if self.objects.get(h).is_some() {
+                self.remove_object(h);
+            }
+        }
+    }
+
+    /// [`World::unload_system`] in single player for a system the client has
+    /// entered anew by then ([`World::leave_to_enter_anew`], PT293): the
+    /// reference's server deletes its wrappers, and the solars, the rocks
+    /// and the physics world the client has just made stay for the
+    /// server's load, which follows. Returns the number of objects removed.
+    pub fn unload_system_entered_anew(&mut self, system: u32) -> usize {
+        let Some(sys) = self.systems.get(&system) else {
+            return 0;
+        };
+        let handles: Vec<ObjHandle> = sys
+            .lists
+            .iter()
+            .filter(|(list, _)| !CLIENT_LISTS.contains(list))
+            .flat_map(|(_, handles)| handles.iter().copied())
+            .collect();
+        for &h in &handles {
+            if self.hand_over.remove(&h) {
+                self.hand_over_now(h);
+            } else {
+                self.remove_object(h);
+            }
+        }
+        handles.len()
     }
 
     /// Whether a system is loaded ([`World::load_system`]).

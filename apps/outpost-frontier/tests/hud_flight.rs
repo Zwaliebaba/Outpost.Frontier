@@ -5107,7 +5107,7 @@ fn the_comm_knows_a_scenes_camera_while_it_has_the_view() {
 }
 
 /// A ship that burns in a planet's atmosphere and that the server frees
-/// before it has told the client (Mission 5's flight past Leeds): the burn
+/// before it has told the client (PT259, Mission 5's flight past Leeds): the burn
 /// ends, and the client goes on.
 #[test]
 fn a_ship_that_vanishes_in_an_atmosphere_takes_its_burn_along() {
@@ -5732,6 +5732,33 @@ fn a_jump_hole_takes_the_player_to_the_next_system() {
     let (dx, dz) = (f64::from(x) + 26292.0, f64::from(z) - 72476.0);
     let far = (dx * dx + f64::from(y) * f64::from(y) + dz * dz).sqrt();
     assert!((far - 610.3).abs() < 2.0, "the ship at {x}, {y}, {z}");
+}
+
+/// PT293: a hole that leads to another place of its own system, as Mission
+/// 11 sends the player through. The ship comes out at the other hole, and
+/// goes back the same way.
+#[test]
+fn a_jump_hole_leads_to_another_place_of_its_system() {
+    let there = ("he01a_to_he01b_hole", 1500);
+    let back = ("he01b_to_he01a_hole", 1500);
+    let far = |out: &ProbeOut, hole: [f64; 3]| {
+        let (p, _) = out.last.expect("the player's ship");
+        let d = |a: usize| f64::from(p[a]) - hole[a];
+        (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+    };
+    for (docks, hole) in [
+        (&[there][..], [68033.0, -5000.0, 36720.0]),
+        (&[there, back][..], [36040.0, 0.0, 76380.0]),
+    ] {
+        let name = format!("m01-rt-same-system-{}", docks.len());
+        let out = jump_through(&name, [35329, 0, 75783], docks, &[]);
+        if !outdir().join("data").is_dir() {
+            return;
+        }
+        assert_eq!(saved(&out.autosave, "system"), Some("he01"));
+        let far = far(&out, hole);
+        assert!((far - 610.3).abs() < 2.0, "{far} m from the hole");
+    }
 }
 
 /// PT204: space left in the middle of a jump takes the NeuroNet's screen

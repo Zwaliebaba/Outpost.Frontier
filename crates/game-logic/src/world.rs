@@ -270,6 +270,9 @@ pub fn remove_player(cx: &mut Cx<'_>, system: u32, session: u32) {
 /// `StarSystem::player_switched_out`: `remove_player`, the player's pending
 /// visits flushed, `SystemExit` to the bus when there is a destination,
 /// and in single player the system unloaded (`SystemUnloaded`, `unload`).
+/// The client has entered the destination by then: when that is the same
+/// system, the unload leaves the client's new objects ([`Unload::Entered`],
+/// PT293).
 pub fn player_switched_out(cx: &mut Cx<'_>, system: u32, session: u32, destination: u32) {
     remove_player(cx, system, session);
     if let Some(slot) = cx.logic.players.get_mut(session) {
@@ -287,13 +290,32 @@ pub fn player_switched_out(cx: &mut Cx<'_>, system: u32, session: u32, destinati
     }
     let loaded = system_mut(cx, system).is_some_and(|s| s.loaded);
     if cx.world.config().single_player && loaded {
-        shutdown(cx, system);
+        let how = if destination == system {
+            Unload::Entered
+        } else {
+            Unload::Whole
+        };
+        shutdown_as(cx, system, how);
     }
+}
+
+/// What a system's unload takes from the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unload {
+    /// Everything.
+    Whole,
+    /// Not what the client's entry has made
+    /// ([`game_sim::object::World::unload_system_entered_anew`]).
+    Entered,
 }
 
 /// `StarSystem::shutdown`: a loaded system's flag cleared, `SystemUnloaded`
 /// to the bus, then `unload`.
 pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
+    shutdown_as(cx, system, Unload::Whole);
+}
+
+fn shutdown_as(cx: &mut Cx<'_>, system: u32, how: Unload) {
     let Some(s) = system_mut(cx, system) else {
         return;
     };
@@ -305,7 +327,7 @@ pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
         ControllerId::BROADCAST,
         &mut ControllerMessage::SystemUnloaded { system },
     );
-    unload(cx, system);
+    unload(cx, system, how);
 }
 
 /// `StarSystem::unload`: every observer goes, then the world's lists,
@@ -313,12 +335,15 @@ pub fn shutdown(cx: &mut Cx<'_>, system: u32) {
 /// `shutdown` it does not clear the loaded flag, as in the C++. In single
 /// player the C++ deletes only the server's wrappers and the client keeps
 /// its objects; the shared world loses them here (D613).
-fn unload(cx: &mut Cx<'_>, system: u32) {
+fn unload(cx: &mut Cx<'_>, system: u32, how: Unload) {
     if let Some(s) = system_mut(cx, system) {
         s.observers.clear();
     }
     cx.world.free_solar_partition(system);
-    cx.world.unload_system(system);
+    match how {
+        Unload::Whole => cx.world.unload_system(system),
+        Unload::Entered => cx.world.unload_system_entered_anew(system),
+    };
 }
 
 /// `StarSystem::queue_dock`: a ship joins the dock queue, which the next

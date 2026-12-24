@@ -443,7 +443,7 @@ where
         let keep: Vec<_> = player.into_iter().collect();
         objects.clear_except(&keep);
         w.keep_client_lights(ship);
-        crate::star_system::leave_own_system(w, left);
+        crate::star_system::leave_own_system(w, left, Some(system));
         let _ = crate::star_system::enter_system(w, objects, fields, system);
     };
     match ship {
