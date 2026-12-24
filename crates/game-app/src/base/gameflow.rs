@@ -572,8 +572,11 @@ pub fn base_frame(
     state.frame_time = dt;
     if skip_local_server_tick {
         // `DrawClientLocation` draws the room each frame, a paused one too,
-        // with the options as they are.
+        // with the options as they are. No character is hovered under what
+        // pauses it (`gameflow.cpp:347`, PT191).
         host.publish_room_scene(controller.current_room);
+        host.release_hovered_hotspot();
+        run_hotspot_events(controller, server, host);
     } else if tick_room_scene(&mut state.ms_remainder, controller, dt, true, server, host) {
         state.mission_briefing = true;
     }
@@ -706,6 +709,9 @@ mod tests {
         }
         fn publish_room_scene(&mut self, room: u32) {
             self.events.push(format!("room scene {room}"));
+        }
+        fn release_hovered_hotspot(&mut self) {
+            self.events.push("hover released".to_owned());
         }
         fn take_obj_selects(&mut self) -> Vec<u32> {
             if self.selects.is_empty() {
@@ -925,7 +931,11 @@ mod tests {
         assert_eq!(skipped, 0);
         // A paused frame ticks nothing and draws its room.
         assert!(server.sent.is_empty());
-        assert_eq!(std::mem::take(&mut host.events), ["room scene 0"]);
+        // The hovered character is let go of (PT191).
+        assert_eq!(
+            std::mem::take(&mut host.events),
+            ["room scene 0", "hover released"]
+        );
         // `SetClientAudioMode(3)` in every base frame, skipped or not.
         assert_eq!(host.sound.audio_mode, 3);
         host.sound.audio_mode = 1;

@@ -5,7 +5,7 @@
 # the way there would take 2400 frames more. No save is committed: it is made from the game data
 # (AGENTS.md, decision O15).
 # In the port's client the server lets the ship go in frame 1165, when the tunnel makes its
-# draws, and it is in ep03 from frame 1421 on.
+# draws, and it is in ep03 from the end of frame 1421 on.
 # The options are the owner's with DIFFICULTY_SCALE = 0.00, so nothing damages the player's ship:
 # this run shows the pictures, it proves nothing about the player surviving here.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\point_hole.txt <out>
@@ -40,6 +40,13 @@ waitframe 1165
 srand 1
 waitframe 1267
 shot tunnel
+# The arrival's draws, as in jump_gate.txt: the angle at which the server puts the ship on the circle
+# about the hole, and the ships there. IT HIDES NOTHING BEFORE THE SWITCH: up to here every record is
+# compared with the numbers the run itself has drawn. shipview: the player's place and attitude from
+# the switch to the picture, in the log.
+waitframe 1422
+srand 1
+shipview player 185
 waitframe 1607
 dump arrival
 

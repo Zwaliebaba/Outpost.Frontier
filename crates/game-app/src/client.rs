@@ -485,6 +485,19 @@ enum DeleteFailed {
     NoList,
 }
 
+/// How far the replacement of the player's own character has come: the old
+/// one is deleted, then the new one created (D1315).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Replacing {
+    /// The delete is asked for; the character to create after it.
+    Delete(CreateNewChar),
+    /// The old one is gone and the new one asked for.
+    Create,
+    /// A box says what failed; [`PageCharacterCreate::created`]'s answer
+    /// once it is gone.
+    Told(i32),
+}
+
 /// `NnErrorRunModal`'s ids of a failed delete and of the list that does not
 /// come after it.
 const IDS_DELETE_FAILED: u32 = 0x73b;
@@ -655,6 +668,10 @@ pub struct ClientCore<'a, C: Clock> {
     /// `G_SpaceColor`: the last system file's `space_color` (0, 0, 0x40
     /// until one sets it), kept from one space entry to the next (D1436).
     pub space_color: [u8; 3],
+    /// `SpaceApp::PlayerPreference` of the one controller the C++ keeps for
+    /// the process: 0 the cockpit's camera, 1 the chase camera, the
+    /// player's last choice.
+    pub camera_preference: i32,
     /// The client's asteroid fields and nebula clouds of the system, and
     /// the `Asteroids` and `Nebula` options' details; the space entry
     /// makes them.
@@ -744,6 +761,8 @@ pub struct ClientCore<'a, C: Clock> {
     /// again.
     create_page: Option<NodeId>,
     create_refused: bool,
+    /// The replacement under way on the creation page.
+    replacing: Option<Replacing>,
     /// The character whose selection the server is asked to verify.
     remote_selection: Option<game_sim::protocol::to_client::CharacterRecord>,
     pub account: Option<Rc<RefCell<dyn account_select::AccountStore>>>,
@@ -908,6 +927,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 intro_base_leave: false,
                 gate_tunnels: crate::environment::gate_tunnel::GateTunnels::default(),
                 space_color: space_state::SPACE_COLOR,
+                camera_preference: 1,
                 entry_fields: crate::environment::entry::EntryFields::default(),
                 nn_main_button: None,
                 panel_inputs,
@@ -941,6 +961,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 delete_failed: None,
                 create_page: None,
                 create_refused: false,
+                replacing: None,
                 remote_selection: None,
                 account: None,
                 options_page: None,
@@ -1579,18 +1600,44 @@ impl<C: Clock> ClientCore<'_, C> {
         lines
     }
 
+    /// `PreConnectReset` where the link stays, as the character page is
+    /// entered: nothing of the last character is left for the next one.
+    /// Another server has a new receiver.
+    fn pre_connect_reset(&mut self, ui: &mut Ui) {
+        if let Some(link) = self.link.as_mut() {
+            let player = &mut link.receiver.player;
+            player.ship_arch = 0;
+            let _ = player.waypoints.reset();
+            player.clear_connect_lists();
+        }
+        let mut host = ClientStoryHost {
+            ui: Some(ui),
+            world: None,
+            single: !self.multiplayer,
+            sends: Vec::new(),
+        };
+        self.story_star.reset(&mut host);
+        self.story_star.set_rank_up(0);
+    }
+
     /// `ShutdownServerConnection`: unless an intro mode is requested, the
     /// server shut down (its `Shutdown` calls the client's) and dropped.
     /// The login manager's `Logout` asks the server to drop the connection,
     /// which the dropped session does.
     pub fn shutdown_server_connection(&mut self) {
         if self.intro_mode_request != 0 {
+            // `TeardownConnectLists`: the link stays, the lists do not.
+            if let Some(link) = self.link.as_mut() {
+                link.receiver.player.clear_connect_lists();
+            }
             return;
         }
         // `ChatResetForDisconnect`.
         if self.multiplayer {
             self.chat.borrow_mut().reset();
         }
+        // `TeardownConnectLists`: no level is left to tell of.
+        self.story_star.set_rank_up(0);
         if let Some(mut link) = self.link.take() {
             link.receiver.shutdown();
             self.iclient_log = link.receiver.log.take();
@@ -1985,6 +2032,60 @@ impl<C: Clock> ClientCore<'_, C> {
             .and_then(|l| l.characters.as_ref())
             .map(|c| c.records.iter().map(|r| r.name.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// The id of the listed character the server keeps under `name`.
+    fn own_character(&self, name: &[u16]) -> Option<Vec<u8>> {
+        let login = &self.link.as_ref()?.receiver.login;
+        let records = &login.characters.as_ref()?.records;
+        let record = records
+            .iter()
+            .find(|r| char_create::same_character(&r.name, name))?;
+        Some(record.character_id.clone())
+    }
+
+    /// The delete that makes room for a new character has the answer
+    /// `result`: with the old one off the list the new one is asked for.
+    /// Otherwise nothing is created, and the player is told as the
+    /// character page tells it (0x73b) and goes back there; a cancelled
+    /// wait leaves for the server page as any other's does. The answer for
+    /// the page, if it has one already.
+    fn old_character_deleted(&mut self, ui: &mut Ui, result: i32) -> Option<i32> {
+        let Some(Replacing::Delete(new)) = self.replacing.take() else {
+            return Some(result);
+        };
+        if result == 2 || self.connection_lost() {
+            return Some(result);
+        }
+        if result == 1 && self.own_character(&new.name).is_none() {
+            login::send_create_character(self.link.as_mut()?, new);
+            self.replacing = Some(Replacing::Create);
+            self.begin_wait(ui, WaitKind::Create);
+        } else {
+            crate::neuronet::error::run_modal(ui, IDS_DELETE_FAILED);
+            self.replacing = Some(Replacing::Told(1));
+        }
+        None
+    }
+
+    /// The new character's answer. After a delete a missing one is not
+    /// passed over in silence, as `Confirm` does: the old character is
+    /// gone, so the box 0x73c comes before the server page.
+    fn replacement_answered(&mut self, ui: &mut Ui, answer: i32) -> Option<i32> {
+        let replaced = self.replacing.take() == Some(Replacing::Create);
+        if !replaced || matches!(answer, 1 | 2 | 4) || self.connection_lost() {
+            return Some(answer);
+        }
+        crate::neuronet::error::run_modal(ui, IDS_LIST_FAILED);
+        self.replacing = Some(Replacing::Told(answer));
+        None
+    }
+
+    /// The server is gone, which its own box (0x737) tells the player.
+    fn connection_lost(&self) -> bool {
+        self.link
+            .as_ref()
+            .is_none_or(|l| l.dropped.is_some() || l.receiver.login.server_disconnected)
     }
 
     /// The characters as the multiplayer page's table shows them.
@@ -3312,10 +3413,9 @@ impl RequestParts<'_> {
                     && !ui.services.skip_local_server_tick()
                     && let Some(target) = world.find(id)
                 {
-                    for p in
-                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub)
-                            .packets
-                    {
+                    let change =
+                        crate::player_target::set_target_with_guns(world, ship, Some(target), sub);
+                    for p in crate::hud::target::given(ui, change) {
                         link.send(ToServer::Common(CommonMessage::SetTarget(p)));
                     }
                 }
@@ -3904,6 +4004,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
         self.remote_answer.take()
     }
     fn enter_characters(&mut self, ui: &mut Ui) -> Option<NodeId> {
+        self.pre_connect_reset(ui);
         self.hide_chat_window();
         let info = self.current_server.as_ref()?.1.info.clone();
         let page = *self
@@ -3960,6 +4061,7 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
             .get_or_insert_with(|| char_create::make_page(ui));
         self.character_answer = None;
         self.create_refused = false;
+        self.replacing = None;
         char_create::enter_create_page(ui, page, pick).then_some(page)
     }
     fn serve_create(&mut self, ui: &mut Ui, page: NodeId) {
@@ -3971,32 +4073,54 @@ impl<C: Clock> MenuHost for ClientCore<'_, C> {
                 self.ask_characters(ui);
                 None
             }
+            Some((WaitKind::Delete, result)) => self.old_character_deleted(ui, result),
             Some((_, result)) => {
                 let refused = std::mem::take(&mut self.create_refused);
-                Some(if refused && result == 1 { 4 } else { result })
+                let answer = if refused && result == 1 { 4 } else { result };
+                self.replacement_answered(ui, answer)
             }
-            None => None,
+            // The box that told of a failed replacement is gone.
+            None => match self.replacing.take() {
+                Some(Replacing::Told(answer)) => Some(answer),
+                step => {
+                    self.replacing = step;
+                    None
+                }
+            },
         };
+        let names = (answer == Some(4)).then(|| self.character_names());
         let mut request = None;
         ui.with_widget(page, (), |w, ui| {
             if let Some(p) = w.as_any_mut().downcast_mut::<PageCharacterCreate>() {
                 if let Some(answer) = answer {
                     p.created(ui, answer);
                 }
-                request = p.create_requested.take().map(|name| (name, p.pick.clone()));
+                if let Some(names) = names {
+                    p.pick.taken = names;
+                }
+                request = p.create_requested.take().map(|r| (r, p.pick.clone()));
             }
         });
-        if let (Some((name, pick)), Some(link)) = (request, self.link.as_mut()) {
-            login::send_create_character(
-                link,
-                CreateNewChar {
-                    name,
-                    faction: pick.faction,
-                    base: pick.base,
-                    package: pick.package,
-                    pilot: pick.pilot,
-                },
-            );
+        let Some((request, pick)) = request else {
+            return;
+        };
+        let new = CreateNewChar {
+            name: request.name,
+            faction: pick.faction,
+            base: pick.base,
+            package: pick.package,
+            pilot: pick.pilot,
+        };
+        let old = request.replace.then(|| self.own_character(&new.name));
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        if let Some(Some(old)) = old {
+            login::send_destroy_character(link, &old);
+            self.replacing = Some(Replacing::Delete(new));
+            self.begin_wait(ui, WaitKind::Delete);
+        } else {
+            login::send_create_character(link, new);
             self.begin_wait(ui, WaitKind::Create);
         }
     }
@@ -5134,6 +5258,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                 crate::receiver::StoryEvent::PushPending(marker) => {
                     let _ = self.with_story_host(|star, host| star.push_pending(&marker, host));
                 }
+                crate::receiver::StoryEvent::RankUp(rank) => {
+                    self.core.story_star.set_rank_up(rank);
+                }
             }
         }
     }
@@ -5499,6 +5626,9 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
             };
             crate::hud::waypoint::apply_row_selections(ui, &mut host);
             let (packets, voices) = (std::mem::take(&mut host.packets), host.voices);
+            if !packets.is_empty() {
+                crate::hud::target::refresh_labels(ui);
+            }
             for message in packets {
                 link.send(message);
             }
@@ -5548,7 +5678,9 @@ fn refresh_pause_gates<I: Interface, C: Clock>(cx: &mut ClientContext<'_, I, C>)
             )
         });
     let core = &mut cx.core;
-    let docked = core.location.current_base != 0;
+    // `IsPlayerDockedbaseline`: the player's base, not the location's,
+    // which is the intro's room under the main menu (PT186).
+    let docked = core.player_base_id() & 0x3fff_ffff != 0;
     let pause = core.pause_input();
     let mut events = core.events.borrow_mut();
     events.main.pause_gates_open = !core.nn_screen_up
@@ -6593,10 +6725,22 @@ fn player_system_strid(session: Option<&mut (dyn Session + '_)>, system: u32) ->
 /// The controller once the ship launched: in `system`, for the surface,
 /// `bSpaceReady` raised and the "player" camera installed (`InitSpaceState`
 /// switches to it when no camera is active, which a new controller never
-/// has).
-fn launched_app(surface: Surface, system: u32) -> space_state::SpaceApp {
+/// has). It is the cockpit's camera when the save's session flags name it
+/// (`space_state.cpp:988`), else the last choice's (`preference`).
+fn launched_app(
+    surface: Surface,
+    system: u32,
+    preference: i32,
+    session_flags: u32,
+) -> space_state::SpaceApp {
     let mut app = space_state::SpaceApp::new(surface, system);
     app.space_ready = true;
+    app.cameras.player_preference =
+        if crate::session_flags::test_game_session_flags(session_flags, 8) {
+            0
+        } else {
+            preference
+        };
     let _ = app.cameras.switch_mode(b"player");
     app
 }
@@ -7029,11 +7173,12 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // left (the launch script's fade to black).
         core.cinema.fade.fade_in(true);
         let system = space_state::player_system(link);
+        let flags = link.receiver.player.session_flags;
         let surface = cx
             .interface
             .ui()
             .map_or_else(Surface::default, |ui| ui.camera.surface);
-        let mut app = launched_app(surface, system);
+        let mut app = launched_app(surface, system, cx.core.camera_preference, flags);
         if cx.core.multiplayer {
             cx.core.chat.borrow_mut().show_window(true);
         }
@@ -7199,6 +7344,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The scene's models go with the space state; `G_SpaceColor` stays.
         if let Some(app) = self.app.as_mut() {
             cx.core.space_color = app.space_color;
+            cx.core.camera_preference = app.cameras.player_preference;
             cx.interface
                 .with_scene(&mut |models| app.scene.release(models));
         }
@@ -7256,6 +7402,11 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         }
         if let (Some(session), Some(system)) = (cx.core.session.as_deref_mut(), system) {
             crate::star_system::leave_own_system(session.world(), system);
+        }
+        // The flight's cursor goes with it: the arrow, the default again
+        // (`space_state.cpp:1274`).
+        if let Some(ui) = cx.interface.ui() {
+            ui.set_mouse_cursor(b"Arrow", true);
         }
         // Deleting the game objects lets go of the last references on the
         // objects the server handed over to the client (O64): the world
@@ -7814,6 +7965,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         objects: &mut link.receiver.objects,
                         visited: Some(&link.receiver.player.visited),
                         radiation_warning: core.hud_hazard.radiation,
+                        ping: link.transport.ping_delay(),
                     }),
                     _ => None,
                 };
@@ -7857,6 +8009,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     app.hud_camera.borrow_mut().aim_point = aim;
                 }
             }
+            crate::hud::targetable_objects::hide_alerts_in_letterbox(ui);
         }
         // The space camera's scene (P5.4c): the star sphere and the
         // objects' models, posed after the frame's simulation.
@@ -8473,6 +8626,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
     let mut out = None;
     let mut change = None;
     let mut failed = false;
+    let mut forget_objective = false;
     let mut effects = crate::base::location_host::GameflowEffects::default();
     let mut voices = Vec::new();
     let mut gf_ship_stands = false;
@@ -8540,6 +8694,7 @@ fn location_host_step<I: Interface, C: Clock, R>(
         gf_ship_stands = host.gf_ship_stands();
         change = host.base_change;
         failed = host.sync_failed;
+        forget_objective = host.forget_objective;
         effects = host.effects;
         voices = std::mem::take(&mut host.voice_requests);
     });
@@ -8556,6 +8711,10 @@ fn location_host_step<I: Interface, C: Clock, R>(
     // The base's `NnVoiceEnqueue(id, 0)` lines, for the client's queue.
     core.nn_voice_requests
         .extend(voices.into_iter().map(|id| (id, false)));
+    // `StoryStarForgetLastObjective`: the base has loaded.
+    if forget_objective {
+        core.story_star.forget_last_objective();
+    }
     // `SetGameflowLocationBase`, on a base's entry (its leave keeps it).
     if let Some(c) = change
         && c.base != 0

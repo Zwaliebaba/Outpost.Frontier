@@ -359,7 +359,7 @@ fn the_login_asks_for_the_applied_difficulty_scale() {
 }
 
 #[test]
-fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
+fn a_server_that_does_not_start_ends_the_client() {
     let calls = Calls::default();
     let mut start = |_: &LocalServerRequest| None;
     run_with(
@@ -375,6 +375,9 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
                     .iter()
                     .any(|l| l.contains(r#""kind":"menu","id":13"#))
             );
+            // The state's poll asks for client state 1.
+            frames(states, cx, 1);
+            assert!(cx.core.quit_posted);
         },
     );
 }
@@ -384,9 +387,9 @@ fn a_server_that_does_not_start_leaves_the_menu_in_state_13() {
 /// opens it, and while it is up the frames are the modal loop's (the
 /// server pumped without elapsing, no state update: the menu's page 13 is
 /// not built); once it is dismissed the connection is shut down and the
-/// menu goes on to state 0xd.
+/// menu goes on to state 0xd, which quits.
 #[test]
-fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
+fn a_failed_login_shows_its_box_then_ends_the_client() {
     let calls = Calls::default();
     let mut start = starter_with(&calls, 6);
     let mut ui = plain_ui();
@@ -423,6 +426,8 @@ fn a_failed_login_shows_its_box_then_the_menu_reaches_state_13() {
         assert_eq!(cx.core.pending_error, None);
         assert!(cx.core.link.is_none(), "shut down after the box");
         assert!(menu_13(cx));
+        frames(states, cx, 1);
+        assert!(cx.core.quit_posted);
     });
 }
 
@@ -612,9 +617,16 @@ fn the_scripts_end_quits_through_state_one() {
 
 #[test]
 fn a_launched_controller_has_the_player_camera_and_the_system() {
-    let app = launched_app(Surface::new(1024, 768), 7);
-    assert!(app.cameras.active().is_some());
-    assert_eq!(app.system, 7);
+    let launched = |preference, flags| {
+        let app = launched_app(Surface::new(1024, 768), 7, preference, flags);
+        assert!(app.cameras.active().is_some());
+        assert_eq!(app.system, 7);
+        app.cameras.player_preference
+    };
+    // The cockpit's camera by the last choice or by the save's flag.
+    assert_eq!(launched(1, 3), 1);
+    assert_eq!(launched(0, 3), 0);
+    assert_eq!(launched(1, 3 | 8), 0);
 }
 
 #[test]
@@ -2138,6 +2150,14 @@ fn the_pause_menu_reads_whether_the_bases_scripts_can_be_skipped() {
     });
 }
 
+/// The player docked: the location's base and the selected character's.
+fn dock(cx: &mut Cx<'_>) {
+    let base = neuron_core::id::create_id(b"li01_01_base");
+    cx.core.location.current_base = base;
+    let login = &mut cx.core.link.as_mut().expect("the server").receiver.login;
+    login.selected.get_or_insert_default().base_id = base;
+}
+
 /// Without the oracle mode the frame still refreshes `NnPauseOpen`'s gates
 /// and the menu's input, so `USER_PAUSE` from the keys opens the pause
 /// menu in the shipped client (they were refreshed only in the oracle's
@@ -2149,8 +2169,13 @@ fn the_pause_gates_are_refreshed_without_the_oracle() {
     let mut start = starter(&calls);
     run_with(plain_ui(), "wait 1000\n", &calls, &mut start, |_, cx| {
         cx.core.oracle = None;
-        cx.core.events.borrow_mut().main.pause_gates_open = false;
+        cx.interface.ui().unwrap().cursor_drawn = true;
+        // The main menu's room is no base of the player's (PT186).
         cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        cx.core.events.borrow_mut().main.pause_gates_open = true;
+        cx.oracle_frame_tick(None);
+        assert!(!cx.core.events.borrow().main.pause_gates_open);
+        dock(cx);
         cx.oracle_frame_tick(None);
         let main = cx.core.events.borrow().main;
         assert!(main.pause_gates_open, "the gates read this frame");
@@ -2213,7 +2238,7 @@ fn the_pause_menus_save_window_closes_on_cancel() {
     let script = "wait 3\ncommand USER_PAUSE\nwait 5\nclickat PauseButtonBox1\nwait 5\n\
                   command USER_CANCEL\nwait 5\n";
     run_with(plain_ui(), script, &calls, &mut start, |states, cx| {
-        cx.core.location.current_base = neuron_core::id::create_id(b"li01_01_base");
+        dock(cx);
         frames(states, cx, 11);
         let ui = cx.interface.ui().unwrap();
         assert!(

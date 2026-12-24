@@ -134,6 +134,9 @@ pub struct NnPause {
     pub cursor_draw_flag: bool,
     /// `+0x331`: `Update` deletes the window.
     pub close_pending: bool,
+    /// The close is `ResumeAndDelete`'s, which deletes the window in the
+    /// reference: what is left of it here no longer forces the cursor on.
+    resumed: bool,
     /// `+0x334` "PauseTitle".
     pub title: Option<NodeId>,
     /// `+0x338` "PauseButtonBox0..4".
@@ -323,6 +326,7 @@ impl NnPause {
             ui.remove_capture(id);
         }
         self.close_pending = true;
+        self.resumed = true;
     }
 }
 
@@ -410,10 +414,11 @@ impl Widget for NnPause {
         base::on_delete(ui, id, &mut self.control);
     }
     /// `Update`: `WinControl`'s, the software cursor forced on, then a
-    /// pending close deletes the window.
+    /// pending close deletes the window. A window that `ResumeAndDelete`
+    /// closed leaves the cursor as it put it back (PT189).
     fn update(&mut self, ui: &mut Ui, id: NodeId) {
         ui.base_update(id);
-        if !ui.cursor_drawn {
+        if !ui.cursor_drawn && !self.resumed {
             ui.cursor_drawn = true;
         }
         if self.close_pending {
@@ -655,6 +660,29 @@ mod tests {
                 ModalTick(false)
             ]
         );
+    }
+
+    /// Resume by a click (PT189): the click's window is gone at its next
+    /// `Update`, and the cursor stays hidden where it was.
+    #[test]
+    fn a_click_on_resume_puts_the_cursor_back() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        register(&mut ui.factory);
+        ui.cursor_drawn = false;
+        let id = open(&mut ui, docked()).expect("the menu");
+        ui.update_all(0.03);
+        assert!(ui.cursor_drawn, "shown over the menu");
+        let from = ui.widget::<NnPause>(id).unwrap().button_box[0].unwrap();
+        let click = Property::FromChild {
+            msg: 0x26,
+            from,
+            value: 0,
+        };
+        ui.property(id, click);
+        assert!(!ui.cursor_drawn);
+        ui.update_all(0.03);
+        assert!(find(&ui).is_none());
+        assert!(!ui.cursor_drawn);
     }
 
     /// The quit's "yes" (`SetProperty(0x3006, 1)`): `USER_EXIT_GAME`, the

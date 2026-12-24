@@ -6,6 +6,10 @@
 # ElapseTime) marks the berth occupied while the ship is at the dock point and free once the
 # ship is inside, so station he01_11's docking point opens and closes: the only scenario with
 # records in dock.jsonl. Content's comm system is off, as in the skirmish. Multiplayer stepping.
+# The station's own behaviour ticks too and gives it some 5000 commands that only a ship carries
+# out (its throttle, for one). The C++ records these calls in Ship; on a station they end in
+# GameObject's bodies, which record nothing, do nothing and answer -3. behavior_replay counts them
+# as "unrecorded and skipped": no tick is left out, there is nothing to compare such a call with.
 
 # rust: server Content makes the ship and answers the dock request (content)
 

@@ -3,11 +3,9 @@
 //! in `Render` and `UpdateLagAlert`, each a blink timer over the capped
 //! frame time that shows or hides its icon.
 //!
-//! What the port does not feed yet (D2007): the behaviour manager's
-//! closest trailing ship (the trail alert
-//! never shows), the hazard warning's radiation zone (the radiation alert
-//! never shows) and the multiplayer ping (single player updates no lag
-//! alert).
+//! The frame's scene gives them the missiles, the closest trailing ship,
+//! the hazard warning's radiation zone and, on a remote server, the
+//! connection's ping ([`crate::remote::ClientEnd::ping_delay`]).
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 

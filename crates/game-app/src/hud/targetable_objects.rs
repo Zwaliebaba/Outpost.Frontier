@@ -12,9 +12,9 @@
 //! recorded as draw calls ([`draw`]) the window replays on the interface
 //! pass (D1284), and the pick of a click (`OnEvent` 6, [`pick`]).
 //!
-//! The target's caption and toughness strings are [`labels`]', `Render`'s
-//! cursor (with the fire attitude of [`aim::update_aim`]) and object
-//! tooltip [`cursor`]'s.
+//! The target's caption and toughness strings and the other players' name
+//! labels are [`labels`]', `Render`'s cursor (with the fire attitude of
+//! [`aim::update_aim`]) and object tooltip [`cursor`]'s.
 
 use neuron_client::ui::children::{
     StaticInit, TextInit, create_static_control, create_text_control,
@@ -128,7 +128,7 @@ pub struct HudTargetableObjects {
     /// camera, the star system and the player's ship, which nothing
     /// changes between that draw and the next frame's dispatch.
     pub pick_view: Option<PickView>,
-    /// The waypoints the rebuild reads (none kept yet).
+    /// The waypoints the rebuild reads.
     pub nav: contacts::NavInputs,
     /// The comm's watched speakers (`HudCommIsWatchedObjectId`), set each
     /// frame from the receiver.
@@ -590,6 +590,7 @@ fn update_alerts(
     };
     let mut alerts = t.alerts;
     let icons = (t.missile_alert, t.trail_alert, t.radiation_alert);
+    let lag_icon = t.lag_alert;
     let missile = alerts.update_missile(dt, &missiles);
     // `get_behavior_interface()->get_closest_trailing_ship()` of the
     // player's ship (none without a manager).
@@ -602,8 +603,8 @@ fn update_alerts(
         scene.world.closest_trailing_ship(ship)
     });
     let radiation = alerts.update_radiation(dt, scene.radiation_warning);
-    // Single player updates no lag alert.
-    let _ = alerts.update_lag(dt, None);
+    // `UpdateLagAlert`: single player has no ping and updates none.
+    let lag = alerts.update_lag(dt, scene.ping);
     t.alerts = alerts;
     // `QueueHazardVoiceLine`: `NnVoiceEnqueue(line, 0)`, queued by the
     // client after the render.
@@ -627,6 +628,38 @@ fn update_alerts(
     }
     if let (Some(hidden), Some(icon)) = (radiation, icons.2) {
         ui.property(icon, Property::Hidden(hidden));
+    }
+    if let (Some(lag), Some(icon)) = (lag, lag_icon) {
+        show_lag(ui, icon, lag);
+    }
+}
+
+/// The lag icon in red or amber, shown or hidden ([`alerts::Alerts::update_lag`]).
+fn show_lag(ui: &mut Ui, icon: NodeId, (red, hidden): (bool, bool)) {
+    let colour = if red { palette::RED } else { palette::AMBER }.to_le_bytes();
+    ui.property(icon, Property::Colours(colour, colour));
+    ui.property(icon, Property::Hidden(hidden));
+}
+
+/// `HudTargetableObjectsHideAlertsInLetterbox`, before each frame's draw:
+/// no alert icon is seen behind the letterbox.
+pub fn hide_alerts_in_letterbox(ui: &mut Ui) {
+    if !ui.services.letterbox_visible() {
+        return;
+    }
+    let alerts = ui
+        .find_by_name(SECTION)
+        .and_then(|w| ui.widget::<HudTargetableObjects>(w))
+        .map(|t| {
+            [
+                t.missile_alert,
+                t.trail_alert,
+                t.radiation_alert,
+                t.lag_alert,
+            ]
+        });
+    for alert in alerts.into_iter().flatten().flatten() {
+        ui.property(alert, Property::Hidden(true));
     }
 }
 
@@ -992,6 +1025,73 @@ mod tests {
             ui.win_control(children[3]).unwrap().half_extents,
             Vector::new(0.018, 0.018, 0.0)
         );
+    }
+
+    /// PT163: a slow connection lights the icon, amber above 600 ms, red
+    /// and blinking above 1200 ms.
+    #[test]
+    fn a_slow_connection_lights_the_lag_icon() {
+        use neuron_client::ui::controls::static_control::StaticControlWidget;
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let mut reader = IniReader::new();
+        let item = create(&mut reader, &mut ui).expect("an element");
+        let icon = ui.children(item.window().unwrap())[4];
+        let mut alerts = alerts::Alerts::default();
+        let mut second = |ping: Option<u32>| {
+            if let Some(lag) = alerts.update_lag(1.0, ping) {
+                show_lag(&mut ui, icon, lag);
+            }
+            let w = ui.widget::<StaticControlWidget>(icon).unwrap();
+            (ui.node(icon).unwrap().is(VISIBLE), w.control.mesh_colour)
+        };
+        let (amber, red) = (palette::AMBER.to_le_bytes(), palette::RED.to_le_bytes());
+        assert_eq!(second(None), (false, red), "single player");
+        assert_eq!(second(Some(600)), (false, amber));
+        assert_eq!(second(Some(601)), (true, amber));
+        assert_eq!(second(Some(1200)), (true, amber), "steady");
+        assert_eq!(second(Some(1201)), (false, red));
+        assert_eq!(second(Some(1201)), (true, red), "blinking");
+        assert_eq!(second(Some(80)), (false, amber));
+    }
+
+    /// PT190: the alerts go behind the letterbox, and a lit one is back at
+    /// its next blink after it.
+    #[test]
+    fn the_letterbox_hides_the_alerts() {
+        struct Letterbox(std::rc::Rc<std::cell::Cell<bool>>);
+        impl neuron_client::ui::services::UiServices for Letterbox {
+            fn letterbox_visible(&mut self) -> bool {
+                self.0.get()
+            }
+        }
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let up = std::rc::Rc::new(std::cell::Cell::new(false));
+        ui.services = Box::new(Letterbox(up.clone()));
+        let mut reader = IniReader::new();
+        let item = create(&mut reader, &mut ui).expect("an element");
+        let window = item.window().unwrap();
+        let icons = ui.children(window)[1..].to_vec();
+        let light = |ui: &mut Ui| {
+            for &icon in &icons {
+                ui.property(icon, Property::Hidden(false));
+            }
+        };
+        let lit = |ui: &Ui| {
+            icons
+                .iter()
+                .filter(|&&i| ui.node(i).unwrap().is(VISIBLE))
+                .count()
+        };
+        light(&mut ui);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 4);
+        up.set(true);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 0);
+        up.set(false);
+        light(&mut ui);
+        hide_alerts_in_letterbox(&mut ui);
+        assert_eq!(lit(&ui), 4);
     }
 
     /// The captions give their font pages back with the element.

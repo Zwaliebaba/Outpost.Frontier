@@ -459,7 +459,11 @@ difference or such a query fails the test like a mismatched tick (an
 bit (with `pathfind` and `thrust` where the record has them), the number
 of `rand()` draws, and the commands with the `affect` records whose `beh`
 is the tick's `seq` and whose `depth` is 0 (slots 0 to 3, 13, 16 to 21 and 23 to
-26, the slots `affect` records; floats bit for bit). Before each tick it
+26, the slots `affect` records; floats bit for bit). On an object that is not a
+ship the eleven slots that only `Ship` has are left out: the C++ records them in
+`Ship`, and there they end in `GameObject`'s bodies, which do nothing and answer
+-3. The summary counts them per scenario (5004 in `content_dock`, whose station
+ticks; 0 in the others); no tick is left out for them. Before each tick it
 also sets the `pathfind` and `thrust` fields of `ai_in`. The ship's motion
 model (slots 50 to 64), which no record holds, comes from the scenario's
 ship spawned into a `World` over `outdir/`; the snapshot's own state
