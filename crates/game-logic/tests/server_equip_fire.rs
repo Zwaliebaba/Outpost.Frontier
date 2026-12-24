@@ -527,6 +527,7 @@ fn a_jettison_makes_loot_at_the_computed_launch_point() {
     let mut draws = None;
     for _ in 0..400 {
         let before = cx.world.rng().clone();
+        cx.world.frame_anim(0.05);
         world::step_system(&mut cx, he01(), 0.05);
         cx.world.update_global_time(f64::from(0.05_f32));
         if !of_kind(&cx, ObjectKind::Loot).is_empty() {
@@ -588,6 +589,7 @@ fn a_jettison_makes_loot_at_the_computed_launch_point() {
     assert_eq!(state.pending_bay_closes, 1);
     assert_eq!(state.timer, game_sim::object::ship::JETTISON_CLEARANCE_TIME);
     for _ in 0..100 {
+        cx.world.frame_anim(0.05);
         world::step_system(&mut cx, he01(), 0.05);
         cx.world.update_global_time(f64::from(0.05_f32));
     }

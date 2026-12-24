@@ -217,6 +217,9 @@ struct Body {
     /// The body gives no contacts though its collisions are on
     /// ([`PhysicsWorld::stop_contacts`]).
     contacts_stopped: bool,
+    /// The body is an IVP phantom for good
+    /// ([`PhysicsWorld::make_body_phantom`]).
+    phantom: bool,
     name: [u8; 8],
     detached_parts: std::collections::BTreeSet<u32>,
     single_contact: bool,
@@ -796,6 +799,7 @@ impl PhysicsWorld {
             shift_core_f_object: neg(center),
             collisions_enabled: parms.enable_collisions,
             contacts_stopped: false,
+            phantom: false,
             name: short_name(&parms.name),
             detached_parts: Default::default(),
             single_contact: false,
@@ -1047,6 +1051,18 @@ impl PhysicsWorld {
     pub fn stop_contacts(&mut self, h: BodyHandle) {
         if let Some(body) = self.bodies.get_mut(h.0) {
             body.contacts_stopped = true;
+        }
+    }
+
+    /// The state of a body whose archetype has `phantom_physics`
+    /// (`PhyCollisionStateManager::enable_collisions` with a
+    /// `CollisionType`): IVP makes it a phantom and never a solid body
+    /// again, so it has mindists but no impact. Everything flies through
+    /// it; its collision state reads on (`get_desired_collision_state`) and
+    /// the queries find it.
+    pub fn make_body_phantom(&mut self, h: BodyHandle) {
+        if let Some(body) = self.bodies.get_mut(h.0) {
+            body.phantom = true;
         }
     }
 
@@ -1559,6 +1575,7 @@ impl PhysicsWorld {
         let made = body.made;
         let collisions_enabled = body.collisions_enabled;
         let contacts_stopped = body.contacts_stopped;
+        let phantom = body.phantom;
         let name = if parms.name.is_empty() {
             body.name.to_vec()
         } else {
@@ -1594,6 +1611,7 @@ impl PhysicsWorld {
             body.made = made;
             body.detached_parts = detached;
             body.contacts_stopped = contacts_stopped;
+            body.phantom = phantom;
         }
         if let Some(core) = self.core_of_mut(new) {
             core.add_speed_change(surface_speed);

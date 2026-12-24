@@ -866,6 +866,8 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                 // What the window said during an entry's waits (D1312).
                 let waited = cx.core.entry_wait.take_events();
                 cx.core.publish_script_events();
+                // What the window said during an entry's waits (D1312).
+                let waited = cx.core.entry_wait.take_events();
                 let pumped = {
                     let route = input_router::KeyRoute {
                         events: &cx.core.events,
@@ -930,6 +932,12 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     }
                     pumped
                 };
+                if let Some(run) = cx.core.oracle.as_mut() {
+                    let (Pump::Events(events) | Pump::Quit(_, events)) = &pumped;
+                    for event in waited.iter().chain(events) {
+                        run.script.note_window(event);
+                    }
+                }
                 // The sounds' pause or resume the dispatches' requests asked for.
                 client::apply_sound_pauses(&mut cx);
                 cx.core.apply_script_events();

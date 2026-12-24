@@ -137,6 +137,13 @@ namespace
 void OracleOnSoundCall(char const*, unsigned const*, unsigned, float const*, unsigned, int)
 {
 }
+bool OracleModeActive()
+{
+    return false;
+}
+void OracleOnSourceStart(unsigned, bool, bool, int)
+{
+}
 
 // The client's perf options (perf_options.cpp): only the slots the sound code reads.
 float GetPerfOptionSlot(int Index)

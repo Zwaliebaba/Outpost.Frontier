@@ -195,6 +195,8 @@ pub struct ClientSource {
     pub streamed: Option<super::streamed::Streamed>,
     /// The answers of this manager call.
     pub view: SourceView,
+    /// The archetype last asked for, for the oracle's record of starts.
+    pub(super) asked: Option<u32>,
 }
 
 impl ClientSource {
@@ -216,6 +218,7 @@ impl ClientSource {
             spatial: spatial.then(Spatial3d::default),
             streamed: None,
             view: SourceView::default(),
+            asked: None,
         }
     }
 

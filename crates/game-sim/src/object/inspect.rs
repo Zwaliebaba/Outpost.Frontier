@@ -248,7 +248,7 @@ impl World {
             }
             Command::SetHitPts(hp) => {
                 if let Some(o) = self.get_mut(h) {
-                    o.simple.hit_pts = hp;
+                    o.set_hit_pts(hp);
                 }
                 CommandResult::Ok
             }
@@ -351,6 +351,7 @@ impl World {
     fn activate_equip(&mut self, h: ObjHandle, id: SubObjId, on: bool) -> CommandResult {
         let now = self.time;
         let switch = self.cloak_switches + 1;
+        let consts = self.data.constants.engine.clone();
         let Some(eq) = self.get_mut(h).and_then(|o| o.equipped.as_deref_mut()) else {
             return CommandResult::Refused;
         };
@@ -358,6 +359,16 @@ impl World {
             return CommandResult::Refused;
         };
         let was_active = e.active;
+        // `CEEngine::Activate(false)` ends the cruise first
+        // (`EngageCruise(false, false)`): the charge is lost.
+        let mut set_throttle = false;
+        if !on {
+            let crate::equip::Equip { kind, events, .. } = &mut *e;
+            if let EquipKind::Engine(s) = kind {
+                (_, set_throttle) =
+                    s.engage_cruise(false, false, was_active, &consts, |_| 0.0, events);
+            }
+        }
         let active = e.activate_base(on);
         // `CEGun::Activate`: a change of a gun's state dirties the ship's
         // gun statistics.
@@ -366,9 +377,6 @@ impl World {
         let mut cloak_switched = false;
         match &mut e.kind {
             EquipKind::Engine(s) => {
-                if !on {
-                    s.cruise_active = false;
-                }
                 if active != s.controller_enabled {
                     s.controller_enabled = active;
                     register = Some(active);
@@ -402,6 +410,9 @@ impl World {
         }
         if cloak_switched {
             self.cloak_switches = switch;
+        }
+        if set_throttle && let Some(ship) = self.get_mut(h).and_then(|o| o.as_ship_mut()) {
+            ship.flight.throttle = 1.0;
         }
         if gun_changed && let Some(ship) = self.get_mut(h).and_then(|o| o.as_ship_mut()) {
             ship.gun_stats_dirty = true;

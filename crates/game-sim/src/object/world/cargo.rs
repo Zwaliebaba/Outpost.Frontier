@@ -86,7 +86,7 @@ impl World {
     /// archetype through null; here it is left out (D884). False for an
     /// object without equipment, where the C++ is called on a ship only.
     pub fn sync_cargo(&mut self, h: ObjHandle, list: &[EquipDesc]) -> bool {
-        let data = &self.data;
+        let (data, strings) = (&self.data, &self.strings);
         let Some(eq) = self
             .objects
             .get_mut(h)
@@ -115,8 +115,9 @@ impl World {
                 continue;
             };
             let count = u32::from_ne_bytes(d.count.to_ne_bytes());
+            let hp = (!d.is_internal(strings)).then(|| strings.get(d.hardpoint));
             eq.equipment
-                .add(Equip::cargo(d.id, arch, d.mission, d.health, count));
+                .add_cargo(Equip::cargo(d.id, arch, d.mission, d.health, count), hp);
         }
         true
     }

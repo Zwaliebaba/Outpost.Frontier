@@ -16,8 +16,8 @@
 
 use std::collections::BTreeMap;
 
-use game_sim::object::World;
 use game_sim::object::field::Marker;
+use game_sim::object::{ObjHandle, World};
 use neuron_core::diag::{self, DumpFlags};
 
 use super::billboards::ClientAsteroidField;
@@ -28,22 +28,25 @@ use crate::objects::{ClientObject, ClientObjectKind, ClientObjects, GameobjKey};
 pub(crate) const CLI_ASTEROID_CPP: &str = "Client\\Space\\CliAsteroid.cpp";
 
 /// A field's cubes (`FCliAsteroid` +0x08, `FCliAsteroidCube`): the records
-/// of each cube's rocks, by the cube's id and the rock's id in it.
+/// of each cube's rocks and the rocks themselves, by the cube's id and the
+/// rock's id in it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldRocks {
-    cubes: BTreeMap<u32, BTreeMap<u32, GameobjKey>>,
+    cubes: BTreeMap<u32, BTreeMap<u32, (GameobjKey, ObjHandle)>>,
 }
 
 impl FieldRocks {
     /// The records, in the cubes' and the rocks' order.
     pub fn keys(&self) -> impl Iterator<Item = GameobjKey> + '_ {
-        self.cubes.values().flat_map(|c| c.values().copied())
+        self.cubes.values().flat_map(|c| c.values().map(|r| r.0))
     }
 
     /// `CliAsteroidUpdate`'s events in list order, each to its cube
     /// (`FCliAsteroidCube::ApplyEvent`), then every cube without a rock
     /// left dropped. The records of the rocks that are done join `gone`,
-    /// for the caller to end.
+    /// for the caller to end. So do those whose rock went while nobody read
+    /// the events (`[OBJECTS]` off), which the reference, ending a record by
+    /// its event alone, keeps (D994).
     pub fn apply(
         &mut self,
         events: &[Marker],
@@ -51,11 +54,20 @@ impl FieldRocks {
         objects: &mut ClientObjects,
         gone: &mut Vec<GameobjKey>,
     ) {
+        for rocks in self.cubes.values_mut() {
+            rocks.retain(|_, (key, rock)| {
+                let there = world.get(*rock).is_some();
+                if !there {
+                    gone.push(*key);
+                }
+                there
+            });
+        }
         for event in events {
             let rocks = self.cubes.entry(event.cube).or_default();
             if !event.cube_active {
                 match rocks.remove(&event.asteroid_id) {
-                    Some(key) => gone.push(key),
+                    Some((key, _)) => gone.push(key),
                     None => warn(
                         0x739,
                         "asteroid cube told to delete asteroid that does not exist",
@@ -88,15 +100,26 @@ impl FieldRocks {
                 },
                 world,
             );
-            rocks.insert(event.asteroid_id, key);
+            rocks.insert(event.asteroid_id, (key, handle));
         }
         self.cubes.retain(|_, rocks| !rocks.is_empty());
     }
 }
 
+/// `CmnAsteroid::Update(GetClientObjDb(), dt)` before the fields' updates
+/// (`StarSysUpdate`): outside single player, with `ASTEROIDS` on, the client
+/// fills its common fields itself, about every ship it knows (PT242). With
+/// the option off the rocks stay as they are.
+pub fn fill(world: &mut World, system: u32, options: AsteroidOptions, dt: f32) {
+    if world.config().remote_client() && options.asteroids {
+        world.update_client_asteroid_fields(system, dt);
+    }
+}
+
 /// The cube events of every client field, in the fields' order, with
 /// `ASTEROIDS` and `[OBJECTS]` on. In single player a client field's
-/// common field is the one the server's walk fills. The records to end
+/// common field is the one the server's walk fills, on a remote server the
+/// one [`fill`] does. The records to end
 /// come back.
 #[must_use]
 pub fn update(

@@ -481,6 +481,19 @@ pub struct Object {
 }
 
 impl Object {
+    /// `set_hit_pts` (the virtual `CSimple::set_hit_pts`): the hull's hit
+    /// points; a container that is its own contents, as a gun or a shield
+    /// adrift is, gives them to the contents too (`CLoot::set_hit_pts`,
+    /// `common_cloot.cpp:129`; PT260).
+    pub fn set_hit_pts(&mut self, hit_pts: f32) {
+        if let KindData::Loot(l) = &mut self.data
+            && l.contents_arch == self.archetype
+        {
+            l.contents_hit_pts = hit_pts;
+        }
+        self.simple.hit_pts = hit_pts;
+    }
+
     /// `is_targetable` (the virtual `CSimple::is_targetable`,
     /// `common_csimple.cpp:250`): bit 0 of +0xa0; an equipped object
     /// (`CEqObj::is_targetable`, `common_ceqobj.cpp:540`) also answers false

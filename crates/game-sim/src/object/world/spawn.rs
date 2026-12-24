@@ -404,6 +404,9 @@ impl World {
         let kind = obj.kind;
         let (position, orientation) = (obj.engine.position, obj.engine.orientation);
         let path = self.archetype_path(kind, archetype);
+        let phantom = self
+            .archetype_root(kind, archetype)
+            .is_some_and(|r| r.phantom_physics);
         let geometry = match sphere {
             Some(radius) => Geometry::ball(radius),
             None => {
@@ -429,6 +432,9 @@ impl World {
             pin_mass_center: pin,
         });
         world.set_collision_state(body, enable);
+        if phantom {
+            world.make_body_phantom(body);
+        }
         world.set_client_class(body, kind.class());
         if fixed {
             // The construction template's fixed flag (+0x1c): the body
@@ -581,8 +587,19 @@ impl World {
     }
 
     pub(crate) fn archetype_path(&self, kind: ObjectKind, archetype: u32) -> Vec<u8> {
+        self.archetype_root(kind, archetype)
+            .map(|r| self.strings.get(r.da_archetype).to_vec())
+            .unwrap_or_default()
+    }
+
+    /// An object's archetype (`CObject::Archetype`).
+    fn archetype_root(
+        &self,
+        kind: ObjectKind,
+        archetype: u32,
+    ) -> Option<&crate::data::archetype::root::Root> {
         let a = &self.data.archetypes;
-        let root = match kind {
+        match kind {
             ObjectKind::Ship => a.ships.get(&archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Solar => a.solars.get(&archetype).map(|s| &s.eq_obj.root),
             ObjectKind::Asteroid => a.asteroids.get(&archetype).map(|s| &s.root),
@@ -595,9 +612,7 @@ impl World {
                 .get(&archetype)
                 .map(|e| &e.root)
                 .or_else(|| a.simples.get(&archetype)),
-        };
-        root.map(|r| self.strings.get(r.da_archetype).to_vec())
-            .unwrap_or_default()
+        }
     }
 
     /// The hardpoint ids of the part an instance stands for (a hardpoint in
@@ -934,12 +949,15 @@ impl World {
         if desc.equipped == 0 {
             let count = u32::try_from(desc.count).unwrap_or(0);
             let cargo = Equip::cargo(desc.id, &arch, desc.mission, desc.health, count);
+            let hp = hp_name(&self.strings, desc.hardpoint);
+            let internal = desc.is_internal(&self.strings);
             if let Some(eq) = self
                 .objects
                 .get_mut(owner)
                 .and_then(|o| o.equipped.as_deref_mut())
             {
-                eq.equipment.add(cargo);
+                eq.equipment
+                    .add_cargo(cargo, (!internal).then_some(hp.as_slice()));
             }
             return;
         }
@@ -1692,6 +1710,9 @@ impl World {
         self.set_collisions(h, true);
         self.init_animations(h);
         self.cache_solar_reach(h);
+        // `CSolar::init` ends with it: a solar stays in the zone it is made
+        // in, which hides it from scanners outside as it does a ship.
+        self.update_zones(h);
         Ok(h)
     }
 

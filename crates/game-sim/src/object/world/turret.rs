@@ -673,8 +673,8 @@ impl World {
     /// turn rate, through the engine's joint limits), the owners' instance
     /// trees are recomposed, the joint list empties and the finished
     /// playbacks leave theirs. The multiplayer server
-    /// calls it at the start of each frame ([`World::step`] does so outside
-    /// single player); a single-player client calls it from its own frame.
+    /// calls it at the start of each frame ([`World::frame_anim`]); a
+    /// single-player client calls it from its own frame.
     pub fn update_anim(&mut self, dt: f32) {
         self.advance_playbacks(dt);
         // Phase A: the ambient playbacks' roots (`MixerWalk`).

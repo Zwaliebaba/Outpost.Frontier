@@ -59,6 +59,12 @@ fn lines(type_bits: u32) -> &'static [&'static [u8]] {
 }
 
 impl AtmosphereBurns {
+    /// How many ships burn.
+    #[must_use]
+    pub fn burning(&self) -> usize {
+        self.burns.len()
+    }
+
     /// Each ship's part of the frame; the lines the player's ship `player`
     /// asks for go to `voices`.
     pub fn update(

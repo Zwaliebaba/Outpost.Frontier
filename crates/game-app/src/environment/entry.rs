@@ -174,9 +174,9 @@ impl EntryFields {
     /// its common field takes (`CliAsteroidCreateAndLoad`'s
     /// `set_fill_dist(ftol(fill * Scale230))` and `set_empty_freq`, the fill
     /// again at each `CliAsteroidApplyDetail`), at the current asteroid
-    /// detail. In single player the server's walk fills these fields (the
-    /// shared `CmnAsteroid` registry), so the shared world takes them
-    /// (PT57). A field whose file did not open (`Flag2C` 0) sets nothing.
+    /// detail. The world's fields take them: in single player the server's
+    /// walk fills these (the shared `CmnAsteroid` registry; PT57), on a
+    /// remote server the client's own (PT242). A field whose file did not open (`Flag2C` 0) sets nothing.
     #[must_use]
     pub fn common_fills(&self) -> Vec<(u32, i32, f32)> {
         let d = f64::from(self.asteroid_detail);

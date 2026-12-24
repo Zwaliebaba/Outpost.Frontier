@@ -113,6 +113,7 @@ where
     // StarSysEnter(GetPlayerStarSystemIdbaseline()): the system's physics
     // and its solars. Without a session there is no world: only the
     // physics flag is raised.
+    link.receiver.player.forget_music();
     let system = player_system(link);
     match session.as_deref_mut() {
         Some(s) => {
@@ -293,6 +294,19 @@ fn run_jump_steps<T>(
                 app.jump_presentation.push(step);
             }
             crate::jump::JumpStep::EnterTunnel { ship } => world.end_jump_out(ship),
+            crate::jump::JumpStep::Leave { ship } => {
+                let found = link.receiver.objects.find(ship, 1);
+                if let Some((key, h)) = found.and_then(|(k, o)| Some((k, o.handle?))) {
+                    world.set_collisions(h, false);
+                    // Its record goes in the frame's reap, and on a remote
+                    // server the client's own ship with it. In single player
+                    // the ship is the server's, which ends it now.
+                    app.destruction.landed(key, h, &mut link.receiver.objects);
+                    if world.config().single_player {
+                        world.mark_jumped_out(h);
+                    }
+                }
+            }
             crate::jump::JumpStep::DropTarget { ship } => {
                 let ship = link.receiver.objects.find(ship, 1);
                 if let Some(h) = ship.and_then(|(_, o)| o.handle) {
@@ -439,6 +453,7 @@ where
         }
         None => enter(world),
     }
+    link.receiver.player.forget_music();
     link.send(ToServer::Client(ClientMessage::SystemSwitchOutComplete(
         game_sim::protocol::to_server::SystemSwitchOutComplete { value: ship_id },
     )));
@@ -792,7 +807,9 @@ fn star_sys_asteroids<T>(
     }
 }
 
-/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]):
+/// The client's own walk of the common fields on a remote server, then
+/// `CliAsteroidUpdate`'s cube events ([`crate::environment::field_rocks`]),
+/// which stand for one frame:
 /// the rocks of the cubes that filled get their client records, those of
 /// the cubes that went far lose theirs (`Slot15c(true)`, whose collisions
 /// go off at once and whose record `ClientObjDb_Reap` drops at the frame's
@@ -803,12 +820,14 @@ fn field_rocks<T>(
     link: &mut ClientLink<T>,
     world: &mut World,
     fields: &mut crate::environment::entry::EntryFields,
+    dt: f32,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
     if app.cameras.active_camera().is_none() {
         return;
     }
+    crate::environment::field_rocks::fill(world, app.system, app.asteroid_options, dt);
     let gone = crate::environment::field_rocks::update(
         &mut fields.fields,
         app.asteroid_options,
@@ -3574,6 +3593,18 @@ where
     let single_player = session.single_player();
     let mut world = session.world();
     follow_hand_overs(app, link, world);
+    // An object the server's tick freed without a word to the client yet
+    // (`Act_Destroy ..., SILENT`, a despawn): its record goes with the next
+    // delivery. The reference's client keeps the object until then, and with
+    // it what its effects are attached to; here they leave its instance
+    // before anything of the frame stops or kills one of them.
+    app.effects
+        .detach_orphans(&crate::space_effects::ObjectEffects {
+            objects: &link.receiver.objects,
+            view: &*world,
+            lod: None,
+            fields: None,
+        });
     let player = link.receiver.login.connection_id;
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
@@ -3874,7 +3905,7 @@ where
         star_sys_music(app, world, ship, &music, battle_noted, jumping, dt);
         star_sys_nebulae(app, world, &mut link.receiver.objects.rand, dt);
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
-        field_rocks(app, link, world, fields);
+        field_rocks(app, link, world, fields, dt);
         star_sys_asteroids(app, link, world, ship, fields, dt);
         rock_effects(app, link, world, fields, &mut weapons);
     }
