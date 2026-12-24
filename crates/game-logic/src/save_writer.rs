@@ -16,7 +16,7 @@
 //! fix it.
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use game_sim::data::costume::Costume;
 use game_sim::data::equip_desc::EquipDesc;
@@ -548,7 +548,8 @@ pub enum SaveOutcome {
     /// The file could not be opened (`*** WARNING: Failed to open %s for
     /// writing`).
     OpenFailed(PathBuf),
-    /// Writing failed; the file was removed.
+    /// Writing failed; the file was removed. A multiplayer server's old save
+    /// is still there.
     WriteFailed(PathBuf),
     /// The save was written at this path (the C++'s `GServerLastSavePath`).
     Written(PathBuf),
@@ -557,9 +558,10 @@ pub enum SaveOutcome {
 /// `PlayerData_SerializeToFile(slot, file_name, description, strid)`: the
 /// save of `session`'s player in its account folder under `accounts`, with
 /// the extension `.fl` in single player (a multiplayer name carries its
-/// own); `now` is the local time a cheat report logs. A multiplayer server writes `temp.fl` in the accounts folder and
-/// renames it over the save, then refreshes the selected character's
-/// record from the slot.
+/// own); `now` is the local time a cheat report logs. A multiplayer server
+/// writes `temp.fl` in the accounts folder and puts it in the save's place
+/// ([`replace`]), then refreshes the selected character's record from the
+/// slot.
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_to_file(
     cx: &mut Cx<'_>,
@@ -602,16 +604,84 @@ pub fn serialize_to_file(
     let Some(written) = print(cx, session, description, descrip_strid, tstamp) else {
         return SaveOutcome::NoPlayer;
     };
-    let ok = file.write_all(&text_mode_write(&written.text)).is_ok() && file.flush().is_ok();
-    drop(file);
-    if !ok {
-        let _ = std::fs::remove_file(&write_path);
+    let text = text_mode_write(&written.text);
+    if single_player {
+        let ok = file.write_all(&text).is_ok();
+        drop(file);
+        if !ok {
+            let _ = std::fs::remove_file(&write_path);
+            return SaveOutcome::WriteFailed(write_path);
+        }
+        return SaveOutcome::Written(write_path);
+    }
+    if replace(file, &temp_path, &save_path, |file| file.write_all(&text)).is_err() {
+        let _ = std::fs::remove_file(&temp_path);
         return SaveOutcome::WriteFailed(write_path);
     }
-    if !single_player {
-        let _ = std::fs::remove_file(&save_path);
-        let _ = std::fs::rename(&temp_path, &save_path);
-        player::refresh_saved_record(cx, session, &written);
-    }
+    player::refresh_saved_record(cx, session, &written);
     SaveOutcome::Written(write_path)
+}
+
+/// The new save, which `write` writes to `file` at `temp`, in the place of
+/// `save`. Whatever stops it, the process's end or the machine's, leaves
+/// the whole old save or the whole new one: the text is on the disk before
+/// the file takes the save's name, in one step (PT310, D1325).
+fn replace(
+    mut file: std::fs::File,
+    temp: &Path,
+    save: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write(&mut file)?;
+    file.sync_data()?;
+    drop(file);
+    std::fs::rename(temp, save)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PT310: a save stopped at any point, or one that cannot take the old
+    /// one's place, leaves the old one whole.
+    #[test]
+    fn a_save_that_ends_halfway_leaves_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("outpost-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (temp, save) = (dir.join("temp.fl"), dir.join("character.fl"));
+        let start = || std::fs::File::create(&temp).unwrap();
+        let text = |path: &Path| std::fs::read(path).unwrap();
+        std::fs::write(&save, b"old").unwrap();
+
+        // The process ends in the middle of the text.
+        let killed = std::panic::catch_unwind(|| {
+            replace(start(), &temp, &save, |file| {
+                file.write_all(b"ne")?;
+                panic!("the server is killed");
+            })
+        });
+        assert!(killed.is_err());
+        assert_eq!(
+            (text(&temp), text(&save)),
+            (b"ne".to_vec(), b"old".to_vec())
+        );
+
+        // The disk is full.
+        let full = |_: &mut std::fs::File| Err(std::io::ErrorKind::StorageFull.into());
+        assert!(replace(start(), &temp, &save, full).is_err());
+        assert_eq!(text(&save), b"old");
+
+        // Something holds the old file (here a folder of its name).
+        let held = dir.join("held.fl");
+        std::fs::create_dir_all(held.join("inside")).unwrap();
+        let new = |file: &mut std::fs::File| file.write_all(b"new");
+        assert!(replace(start(), &temp, &held, new).is_err());
+        assert!(held.is_dir());
+
+        // The next save writes over what was left.
+        assert!(replace(start(), &temp, &save, new).is_ok());
+        assert_eq!(text(&save), b"new");
+        assert!(!temp.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

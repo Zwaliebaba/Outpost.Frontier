@@ -247,10 +247,17 @@ pub fn serialize(
         }
         // The C++ keeps the path once the file is open, before it writes.
         SaveOutcome::WriteFailed(path) => {
+            let text = format!("*** WARNING: Error writing {}", path.display());
+            cx.logic.reports.push(crate::login::PLAYER_DB, 0xc6d, text);
             cx.logic.saves.last_save_path = Some(path);
             false
         }
-        SaveOutcome::NoPlayer | SaveOutcome::Refused | SaveOutcome::OpenFailed(_) => false,
+        SaveOutcome::OpenFailed(path) => {
+            let text = format!("*** WARNING: Failed to open {} for writing", path.display());
+            cx.logic.reports.push(crate::login::PLAYER_DB, 0xad4, text);
+            false
+        }
+        SaveOutcome::NoPlayer | SaveOutcome::Refused => false,
     }
 }
 

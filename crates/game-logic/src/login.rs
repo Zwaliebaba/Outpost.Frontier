@@ -26,7 +26,7 @@ use crate::character_file::{CollisionGroupDesc, SaveData, SavedCharacter, load_s
 use crate::player::CharacterId;
 use crate::server::Cx;
 
-const PLAYER_DB: &str = "Server\\PlayerDB.cpp";
+pub(crate) const PLAYER_DB: &str = "Server\\PlayerDB.cpp";
 
 /// The files the server reads and writes outside the data tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
