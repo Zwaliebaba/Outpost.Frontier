@@ -121,7 +121,12 @@ impl World {
             return attached.attachment.as_ref()?.root_instance();
         }
         if ids::is_arch_group_id(sub) {
-            return eq.arch_groups.iter().find(|g| g.id == sub)?.root_instance;
+            // `CArchGroup::GetRootIndex`: none once the group is destroyed,
+            // also when its part stays on the ship.
+            let group = eq.arch_groups.iter().find(|g| g.id == sub)?;
+            return group
+                .root_instance
+                .filter(|_| group.state != crate::object::damage::GroupState::Destroyed);
         }
         if sub == 1 {
             return o.engine.instance;

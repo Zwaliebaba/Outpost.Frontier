@@ -200,7 +200,7 @@ pub fn load_single_player_state(cx: &mut Cx<'_>, reader: &mut IniReader) {
         }
     }
     reader.set_state(&saved);
-    cx.logic.clock.base = time;
+    cx.logic.clock.load(time);
     let reputation = cx.world.reputation_mut();
     reputation.free_feelings();
     reputation.load_feelings(reader, &mut cx.logic.reports);

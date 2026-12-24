@@ -15,8 +15,9 @@
 //! `GetLocalTime` is the caller's (the `tstamp` argument), so a test can
 //! fix it.
 
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use game_sim::data::costume::Costume;
 use game_sim::data::equip_desc::EquipDesc;
@@ -548,7 +549,7 @@ pub enum SaveOutcome {
     /// The file could not be opened (`*** WARNING: Failed to open %s for
     /// writing`).
     OpenFailed(PathBuf),
-    /// Writing failed; the file was removed.
+    /// Writing failed; the old save is still there ([`Draft`]).
     WriteFailed(PathBuf),
     /// The save was written at this path (the C++'s `GServerLastSavePath`).
     Written(PathBuf),
@@ -557,9 +558,10 @@ pub enum SaveOutcome {
 /// `PlayerData_SerializeToFile(slot, file_name, description, strid)`: the
 /// save of `session`'s player in its account folder under `accounts`, with
 /// the extension `.fl` in single player (a multiplayer name carries its
-/// own); `now` is the local time a cheat report logs. A multiplayer server writes `temp.fl` in the accounts folder and
-/// renames it over the save, then refreshes the selected character's
-/// record from the slot.
+/// own); `now` is the local time a cheat report logs. The text goes into a
+/// file of its own first ([`Draft`]), a multiplayer server's `temp.fl` in the
+/// accounts folder, which then refreshes the selected character's record from
+/// the slot.
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_to_file(
     cx: &mut Cx<'_>,
@@ -590,28 +592,178 @@ pub fn serialize_to_file(
     } else {
         account_dir.join(format!("{file_name}.fl"))
     };
-    let temp_path = accounts.path().join("temp.fl");
-    let write_path = if single_player {
-        save_path.clone()
+    let draft = if single_player {
+        Draft::beside(&save_path)
     } else {
-        temp_path.clone()
+        Draft::new(accounts.path().join("temp.fl"), &save_path)
     };
-    let Ok(mut file) = std::fs::File::create(&write_path) else {
-        return SaveOutcome::OpenFailed(write_path);
+    let Ok(draft) = draft else {
+        return SaveOutcome::OpenFailed(save_path);
     };
     let Some(written) = print(cx, session, description, descrip_strid, tstamp) else {
         return SaveOutcome::NoPlayer;
     };
-    let ok = file.write_all(&text_mode_write(&written.text)).is_ok() && file.flush().is_ok();
-    drop(file);
-    if !ok {
-        let _ = std::fs::remove_file(&write_path);
-        return SaveOutcome::WriteFailed(write_path);
+    if draft.finish(&text_mode_write(&written.text)).is_err() {
+        return SaveOutcome::WriteFailed(save_path);
     }
     if !single_player {
-        let _ = std::fs::remove_file(&save_path);
-        let _ = std::fs::rename(&temp_path, &save_path);
         player::refresh_saved_record(cx, session, &written);
     }
-    SaveOutcome::Written(write_path)
+    SaveOutcome::Written(save_path)
+}
+
+/// A new save while it is written: a file of its own, which takes the old
+/// save's place in one step once it is whole and on the disk. Whatever stops
+/// it, the process's end or the machine's, leaves the whole old save or the
+/// whole new one (PT310, D1325).
+pub(crate) struct Draft {
+    file: File,
+    /// `None` when the save itself is written.
+    temp: Option<PathBuf>,
+    save: PathBuf,
+}
+
+impl Draft {
+    /// The draft of `save` in the file `temp`.
+    fn new(temp: PathBuf, save: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: File::create(&temp)?,
+            temp: Some(temp),
+            save: save.to_owned(),
+        })
+    }
+
+    /// The draft of `save` in a file beside it. Where no file can be made,
+    /// the save itself is written over, as the original does.
+    pub(crate) fn beside(save: &Path) -> io::Result<Self> {
+        let mut temp = save.as_os_str().to_owned();
+        temp.push(".tmp");
+        Self::new(temp.into(), save).or_else(|_| {
+            Ok(Self {
+                file: File::create(save)?,
+                temp: None,
+                save: save.to_owned(),
+            })
+        })
+    }
+
+    /// The text written, and the draft made the save. When that fails the
+    /// draft goes and the old save stays.
+    pub(crate) fn finish(self, text: &[u8]) -> io::Result<()> {
+        self.finish_with(|file| file.write_all(text))
+    }
+
+    fn finish_with(mut self, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+        let written = write(&mut self.file).and_then(|()| self.file.sync_data());
+        drop(self.file);
+        let done = written.and_then(|()| match &self.temp {
+            Some(temp) => std::fs::rename(temp, &self.save),
+            None => Ok(()),
+        });
+        if done.is_err() {
+            let _ = std::fs::remove_file(self.temp.as_ref().unwrap_or(&self.save));
+        }
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// PT310: a save stopped at any point, or one that cannot take the old
+    /// one's place, leaves the old one whole.
+    #[test]
+    fn a_save_that_ends_halfway_leaves_the_old_one() {
+        let dir = folder("replace");
+        let save = dir.join("character.fl");
+        let temp = dir.join("character.fl.tmp");
+        let text = |path: &Path| std::fs::read(path).unwrap();
+        std::fs::write(&save, b"old").unwrap();
+
+        // The process ends in the middle of the text.
+        let killed = std::panic::catch_unwind(|| {
+            Draft::beside(&save).unwrap().finish_with(|file| {
+                file.write_all(b"ne")?;
+                panic!("the server is killed");
+            })
+        });
+        assert!(killed.is_err());
+        assert_eq!(
+            (text(&temp), text(&save)),
+            (b"ne".to_vec(), b"old".to_vec())
+        );
+
+        // The disk is full.
+        let full = |_: &mut File| Err(io::ErrorKind::StorageFull.into());
+        assert!(Draft::beside(&save).unwrap().finish_with(full).is_err());
+        assert_eq!(text(&save), b"old");
+        assert!(!temp.exists());
+
+        // Something holds the old file (here a folder of its name).
+        let held = dir.join("held.fl");
+        std::fs::create_dir_all(held.join("inside")).unwrap();
+        assert!(Draft::beside(&held).unwrap().finish(b"new").is_err());
+        assert!(held.is_dir());
+
+        assert!(Draft::beside(&save).unwrap().finish(b"new").is_ok());
+        assert_eq!(text(&save), b"new");
+        assert!(!temp.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Where the draft cannot be made (here a folder has its name) the save
+    /// is written over, as the original does; a multiplayer server's is not.
+    #[test]
+    fn a_save_without_a_draft_is_written_over() {
+        let dir = folder("no-draft");
+        let save = dir.join("AutoSave.fl");
+        std::fs::write(&save, b"the old save").unwrap();
+        let temp = dir.join("AutoSave.fl.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert!(Draft::new(temp, &save).is_err());
+        let draft = Draft::beside(&save).unwrap();
+        assert!(draft.temp.is_none());
+        assert!(draft.finish(b"new").is_ok());
+        assert_eq!(std::fs::read(&save).unwrap(), b"new");
+
+        // No save can be made at all.
+        assert!(Draft::beside(&dir.join("missing").join("Save0001.fl")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// How long one save takes, with the write-through to the disk and
+    /// without: the server's step waits for it (PT310).
+    #[test]
+    fn a_save_takes() {
+        let dir = folder("time");
+        let save = dir.join("character.fl");
+        let text = vec![b'x'; 8000];
+        for through in [false, true] {
+            let mut times: Vec<_> = (0..200)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    if through {
+                        Draft::beside(&save).unwrap().finish(&text).unwrap();
+                    } else {
+                        let temp = dir.join("temp.fl");
+                        std::fs::write(&temp, &text).unwrap();
+                        std::fs::rename(&temp, &save).unwrap();
+                    }
+                    start.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            let (median, worst) = (times[100], times[199]);
+            println!("a save, written through {through}: median {median:?}, worst {worst:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

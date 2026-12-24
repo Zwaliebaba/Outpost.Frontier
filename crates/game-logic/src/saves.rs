@@ -40,7 +40,7 @@ use neuron_server::account::AccountsRoot;
 
 use crate::cheats::LocalTime;
 use crate::host_clock::HostClock;
-use crate::save_writer::{SaveOutcome, serialize_to_file};
+use crate::save_writer::{Draft, SaveOutcome, serialize_to_file};
 use crate::server::Cx;
 
 /// The text id of the autosave's description (`0x65c`), which
@@ -247,10 +247,17 @@ pub fn serialize(
         }
         // The C++ keeps the path once the file is open, before it writes.
         SaveOutcome::WriteFailed(path) => {
+            let text = format!("*** WARNING: Error writing {}", path.display());
+            cx.logic.reports.push(crate::login::PLAYER_DB, 0xc6d, text);
             cx.logic.saves.last_save_path = Some(path);
             false
         }
-        SaveOutcome::NoPlayer | SaveOutcome::Refused | SaveOutcome::OpenFailed(_) => false,
+        SaveOutcome::OpenFailed(path) => {
+            let text = format!("*** WARNING: Failed to open {} for writing", path.display());
+            cx.logic.reports.push(crate::login::PLAYER_DB, 0xad4, text);
+            false
+        }
+        SaveOutcome::NoPlayer | SaveOutcome::Refused => false,
     }
 }
 
@@ -348,7 +355,10 @@ pub fn mission_save(cx: &mut Cx<'_>, session: u32, descrip_strid: u32) -> bool {
     let destination = accounts
         .account_dir(&account)
         .join(format!("{AUTOSAVE_NAME}.fl"));
-    std::fs::copy(source, destination).is_ok()
+    let Ok(text) = std::fs::read(source) else {
+        return false;
+    };
+    Draft::beside(&destination).is_ok_and(|draft| draft.finish(&text).is_ok())
 }
 
 /// `PlayerData_AutoSave(slot)`.
