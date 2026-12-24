@@ -1875,10 +1875,12 @@ impl LocationHost for ClientLocationHost<'_> {
     fn base_walk_leave(&mut self) {
         self.walk_leave();
     }
-    /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed.
+    /// `NavBarDestroy`: the "NavBar" window, if there is one, destroyed and
+    /// deleted.
     fn nav_bar_destroy(&mut self) {
         if let Some((ui, id)) = self.find(nav_bar::NAME) {
             ui.destroy(id);
+            ui.delete(id);
         }
     }
     /// `NnArrivalTextDestroy` on the client's arrival text window.
@@ -3829,6 +3831,26 @@ mod tests {
         );
         assert!(host.sync_failed);
         assert_eq!(host.read_room(b"missing.ini"), RoomData::default());
+    }
+
+    /// `NavBarDestroy` deletes the bar and what hangs on it; the next base
+    /// makes its own (PT160).
+    #[test]
+    fn the_nav_bar_is_deleted_with_the_base() {
+        use neuron_client::ui::tree::Payload;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let before = ui.live_count();
+        nav_bar::register(&mut ui.factory);
+        let bar = ui.create_by_class(Some(nav_bar::NAME), b"NavBar", None, &mut Payload::None);
+        let bar = bar.expect("the bar");
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.nav_bar_destroy();
+        assert!(!ui.contains(bar));
+        assert_eq!(ui.live_count(), before);
     }
 
     #[test]

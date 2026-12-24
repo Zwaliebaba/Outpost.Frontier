@@ -39,9 +39,6 @@ pub struct Page {
     /// The part of the page the tile uses.
     pub used_w: u32,
     pub used_h: u32,
-    /// On trial (PT160): the text drawn last, its font and the window.
-    pub text: String,
-    pub owner: Option<(crate::ui::tree::NodeId, String)>,
     /// The texels, `page_w * page_h`, row by row.
     texels: Vec<u16>,
 }
@@ -113,8 +110,6 @@ pub struct Atlas {
     pub material_key: u32,
     /// `G_AtlasDrawColor`, the packed tint of string paints.
     pub draw_color: u32,
-    /// On trial (PT160): the window that draws.
-    pub drawing: Option<(crate::ui::tree::NodeId, String)>,
 }
 
 impl Default for Atlas {
@@ -132,7 +127,6 @@ impl Atlas {
             tex_bytes: 0,
             material_key: name_crc32(b"font"),
             draw_color: 0,
-            drawing: None,
         }
     }
 
@@ -157,16 +151,6 @@ impl Atlas {
     #[must_use]
     pub fn free_pages(&self) -> &[PageId] {
         &self.free
-    }
-
-    /// On trial (PT160): the pages in use.
-    pub fn used_pages(&self) -> impl Iterator<Item = &Page> {
-        let free: std::collections::HashSet<PageId> = self.free.iter().copied().collect();
-        self.pages
-            .iter()
-            .enumerate()
-            .filter(move |(i, p)| !p.texels.is_empty() && !free.contains(&PageId(*i)))
-            .map(|(_, p)| p)
     }
 
     /// `CreateAtlasPage`: the first free page at least `need_w` x `need_h`,
@@ -201,8 +185,6 @@ impl Atlas {
             src_y: 0,
             used_w: 0,
             used_h: 0,
-            text: String::new(),
-            owner: None,
             texels: vec![0; (tex_w as usize) * (tex_h as usize)],
         });
         Some(PageId(self.pages.len() - 1))

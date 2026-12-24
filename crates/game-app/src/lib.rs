@@ -1115,15 +1115,7 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                                 cx.interface.device().textures.live(),
                                 cx.interface
                                     .ui()
-                                    .and_then(|ui| {
-                                        println!(
-                                            "frame {} {:?} {}",
-                                            cx.core.frame,
-                                            states.current(),
-                                            ui.used_text_pages()
-                                        );
-                                        ui.fonts.as_ref()
-                                    })
+                                    .and_then(|ui| ui.fonts.as_ref())
                                     .map_or((0, 0), |f| f.atlas.page_counts()),
                             ],
                         )
@@ -1355,15 +1347,7 @@ fn run_client(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
                             cx.interface.device().textures.live(),
                             cx.interface
                                 .ui()
-                                .and_then(|ui| {
-                                    println!(
-                                        "frame {} {:?} {}",
-                                        cx.core.frame,
-                                        states.current(),
-                                        ui.used_text_pages()
-                                    );
-                                    ui.fonts.as_ref()
-                                })
+                                .and_then(|ui| ui.fonts.as_ref())
                                 .map_or((0, 0), |f| f.atlas.page_counts()),
                         ],
                     )
