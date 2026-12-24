@@ -1833,6 +1833,10 @@ impl PreferencesState {
         text_colour(ui, self.c.scroll_text_left[i], colour);
         text_colour(ui, self.c.scroll_text_right[i], colour);
         text_colour(ui, self.c.small_text[i], colour);
+        with_scroll(ui, self.c.opt_scroll[i], |s| {
+            s.custom_color_on = greyed;
+            s.active = !greyed;
+        });
     }
 
     /// `RefreshRows(id)`: the fourteen rows of the current page laid out
