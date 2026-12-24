@@ -7520,3 +7520,91 @@ fn the_pause_key_does_nothing_in_the_main_menu() {
     assert!(!run.tree.is_empty(), "the menu");
     assert!(!run.tree.iter().any(|l| l.contains("NN_Pause")));
 }
+
+/// PT287: a save that starts in space loaded over a running game, from the
+/// pause menu: the new server's game data has the room detail option's value
+/// before any room has run, and a comm window's face its finest level.
+#[test]
+fn a_load_in_space_over_a_game_keeps_the_faces_detail() {
+    use game_app::client_state::EnvironmentKind;
+    use game_app::hud::comm::{CommCostume, make_portrait_body};
+    use game_sim::data::costume::nickname_id;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-faces-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut text = Vec::new();
+    for line in fs::read(&save)
+        .expect("the launch save")
+        .split_inclusive(|&b| b == b'\n')
+    {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        text.extend_from_slice(match key.trim_ascii() {
+            b"system" => b"system = he02\n",
+            b"base" => b"pos = 3575, 0, 37267\nrotate = 0, 0, 0\n",
+            _ => line,
+        });
+    }
+    fs::write(&save, text).expect("the save in space");
+    let servers = std::cell::Cell::new(0);
+    play_game(&made, &servers, &|game| {
+        let mut perf = game_app::perf_options::PerfOptions::default();
+        let options = fs::read(
+            outdir()
+                .join("../crates/game-app/tests/fixtures")
+                .join("owner_perf_options.ini"),
+        );
+        perf.load(options.ok(), None);
+        assert_eq!(perf.applied(b"rtc_performance"), Some(1.0));
+        game.cx.set_perf_options(perf);
+        let slider = |game: &mut Played<'_, '_>| {
+            let session = game.cx.core.session.as_deref().expect("the server");
+            session.world_ref().data_arc().rtc_slider.slider.get()
+        };
+        let levels = |game: &mut Played<'_, '_>| {
+            let session = game.cx.core.session.as_deref().expect("the server");
+            let data = session.world_ref().data_arc();
+            let costume = CommCostume {
+                parts: [
+                    nickname_id(b"sh_female2_head_gen"),
+                    nickname_id(b"pl_female2_journeyman_body"),
+                    nickname_id(b"benchmark_female_hand_left"),
+                    nickname_id(b"benchmark_female_hand_right"),
+                ],
+                accessories: Vec::new(),
+            };
+            let engine = &mut game.cx.interface;
+            let made = make_portrait_body(engine, &data, &costume).expect("the face");
+            let face = engine.deformable_mut(made.body).expect("the body");
+            face.parts
+                .iter()
+                .map(|p| p.meshes.len())
+                .collect::<Vec<_>>()
+        };
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| g.kind() == Some(EnvironmentKind::Space));
+        game.frames(60);
+        assert_eq!(slider(game), 1.0);
+        let first = levels(game);
+
+        let before = servers.get();
+        game.pause();
+        // Resume, load, options and quit in space.
+        game.click("PauseButtonBox1");
+        game.pick(0);
+        game.click("LoadSave_LoadGame");
+        game.until("another server", |_| servers.get() != before);
+        game.until("space again", |g| g.kind() == Some(EnvironmentKind::Space));
+        game.frames(60);
+        let (again, second) = (slider(game), levels(game));
+        println!("the slider {again}, the faces' levels {first:?} and {second:?}");
+        assert_eq!(second, first, "the same face after the load");
+        assert_eq!(again, 1.0);
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
