@@ -697,8 +697,19 @@ impl World {
     /// loop and, with `server_physics`, the physics, then the global time
     /// (a harness that steps one system per frame).
     pub fn step(&mut self, system: u32, dt: f32) {
+        self.frame_anim(dt);
         self.step_with(system, dt, &mut NoServerHooks);
         self.update_global_time(f64::from(dt));
+    }
+
+    /// `Server_StepSystems`' `AnimDB::Update`: outside single player, once
+    /// per frame before any system is stepped, whatever number of systems
+    /// the frame steps (none too). It moves the doors and turns the joints
+    /// the last frame registered. Single player's client does it.
+    pub fn frame_anim(&mut self, dt: f32) {
+        if !self.config.single_player {
+            self.update_anim(dt);
+        }
     }
 
     /// `Timing::UpdateGlobalTime`: once per frame, whatever number of
@@ -710,15 +721,11 @@ impl World {
     }
 
     /// [`World::step`] with the server's hooks (decision record 0007,
-    /// point 2), without the global time, which a server advances once per
-    /// frame ([`World::update_global_time`]). Returns the number of
+    /// point 2), without the doors and joints and without the global time,
+    /// which a server advances once per frame ([`World::frame_anim`],
+    /// [`World::update_global_time`]). Returns the number of
     /// sub-steps (`StarSystem_Update`'s result).
     pub fn step_with(&mut self, system: u32, dt: f32, hooks: &mut dyn ServerHooks) -> u32 {
-        // `Server_StepSystems`: outside single player `AnimDB::Update`
-        // first, which turns the joints the last frame registered.
-        if !self.config.single_player {
-            self.update_anim(dt);
-        }
         let mut step = dt;
         if !self.config.single_player && f64::from(step) > 0.2 {
             step = 0.2;
