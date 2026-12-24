@@ -614,6 +614,142 @@ fn single_player_pub_save_writes_the_autosave_and_mission_saves() {
     assert_eq!(set.save_failure_count, 0);
 }
 
+/// Five thousand selections, half of them after a logout and a login, are
+/// more than the server has vibe ids (D1326): the character keeps its name
+/// and standing and no id stays behind. The first round's ids are those of
+/// the reference, which never gives one back.
+#[test]
+fn a_character_keeps_its_name_after_thousands_of_logins() {
+    let Some((mut world, mut logic, files)) = setup("server-save-vibe-ids", true) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let id = mp_character(&mut cx, &files, "Regular", "Alpha");
+    let name: Vec<u16> = "Alpha".encode_utf16().collect();
+    let record = cx.logic.players.get(1).unwrap().saved_characters[&id].clone();
+    assert!(!record.relations.is_empty());
+    for round in 0..5000 {
+        // The one player's id, and none that is left over.
+        assert_eq!(cx.logic.vibe_ids.in_use(), 1, "round {round}");
+        let vibe = cx.logic.players.get(1).unwrap().rep_vibe;
+        assert_eq!(vibe, (round + 1) % 4096, "round {round}");
+        let summary = cx.world.vibes().0.summary(vibe).expect("a vibe");
+        assert_eq!(summary.display_name, name, "round {round}");
+        let relations: Vec<(u32, f32)> = record
+            .relations
+            .iter()
+            .map(|r| (r.group_id, r.feeling))
+            .collect();
+        assert_eq!(summary.relations, relations, "round {round}");
+        if round % 2 == 0 {
+            login::logout(&mut cx, 1);
+            assert_eq!(cx.logic.vibe_ids.in_use(), 0, "round {round}");
+            let info = LoginInfo {
+                account_name: "Regular".encode_utf16().collect(),
+                create: false,
+            };
+            assert_eq!(login::login(&mut cx, &files, &info, 1), 3);
+        }
+        assert!(select_character(&mut cx, &files, 1, &id));
+    }
+}
+
+/// Each way a player leaves a character gives its vibe id back (D1326):
+/// from a base, from space, with the ship destroyed, for another character;
+/// one the server does not have changes nothing.
+#[test]
+fn every_way_out_gives_the_vibe_id_back() {
+    let Some((mut world, mut logic, files)) = setup("server-save-ways-out", true) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    content(&mut cx);
+    let others = cx.logic.vibe_ids.in_use();
+    let first = mp_character(&mut cx, &files, "Leaver", "Charlie");
+    let own = |cx: &Cx<'_>| cx.logic.vibe_ids.in_use() - others;
+    assert_eq!(own(&cx), 1);
+    let nobody = CharacterId::new(b"nobody.fl");
+    assert!(!select_character(&mut cx, &files, 1, &nobody));
+    assert_eq!(own(&cx), 1, "a character the slot does not have");
+    login::logout(&mut cx, 1);
+    assert_eq!(own(&cx), 0, "from the base");
+    let second = mp_character(&mut cx, &files, "Leaver", "Delta");
+    for id in [&first, &second, &second, &first] {
+        assert!(select_character(&mut cx, &files, 1, id));
+        assert_eq!(own(&cx), 1, "another character");
+    }
+    launch(&mut cx);
+    login::logout(&mut cx, 1);
+    assert_eq!(own(&cx), 0, "from space");
+    mp_character(&mut cx, &files, "Leaver", "Echo");
+    let ship = launch(&mut cx);
+    game_logic::api::space_obj::destroy(&mut cx, ship, 1).expect("the ship");
+    assert_eq!(own(&cx), 1, "the ship is gone, its player is not");
+    login::logout(&mut cx, 1);
+    assert_eq!(own(&cx), 0, "after the ship's end");
+}
+
+/// A slot that has no vibe, whatever took it, saves the name and the
+/// standing the character has (D1326); so with every id given out.
+#[test]
+fn a_save_without_a_vibe_keeps_the_name_and_the_standing() {
+    let Some((mut world, mut logic, files)) = setup("server-save-no-vibe", true) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let id = mp_character(&mut cx, &files, "Nameless", "Bravo");
+    {
+        let slot = cx.logic.players.get_mut(1).unwrap();
+        // In space, where nothing is checked against the base's goods.
+        slot.current_base = 0;
+        slot.saved_characters.get_mut(&id).unwrap().base_id = 0;
+    }
+    assert!(select_character(&mut cx, &files, 1, &id));
+    let save = |cx: &mut Cx<'_>| {
+        assert!(game_logic::saves::auto_save(cx, 1));
+        let path = cx.logic.saves.last_save_path.clone().expect("saved");
+        read_back(cx, &path)
+    };
+    save(&mut cx);
+    // What the character has become since it was read, in the last save.
+    let vibe = cx.logic.players.get(1).unwrap().rep_vibe;
+    let liked = game_sim::data::reputation::group_id(b"ve_n_grp");
+    {
+        let (vibes, reputation) = cx.world.vibes();
+        let old = game_sim::data::reputation::group_id(b"he_n_grp");
+        for (group, feeling) in [(liked, 0.95), (old, 0.5)] {
+            let done = vibes.set_group_feelings_towards(vibe, group, feeling, reputation);
+            assert_eq!(done, 0);
+        }
+        assert_eq!(vibes.set_rank(vibe, 7), 0);
+    }
+    let (with, record) = save(&mut cx);
+    assert_eq!((record.rep_group, record.rank), (liked, 7));
+    assert_eq!(record.name, "Bravo".encode_utf16().collect::<Vec<_>>());
+    game_logic::api::reputation::free(&mut cx, vibe).expect("its vibe");
+    cx.logic.players.get_mut(1).unwrap().rep_vibe = -1;
+    while cx.logic.vibe_ids.alloc() != -1 {}
+    for _ in 0..2 {
+        let without = String::from_utf8_lossy(&save(&mut cx).0).into_owned();
+        assert_eq!(without, String::from_utf8_lossy(&with));
+        assert!(select_character(&mut cx, &files, 1, &id));
+        assert_eq!(cx.logic.players.get(1).unwrap().rep_vibe, -1);
+    }
+    cx.logic.vibe_ids.free(7);
+    assert!(select_character(&mut cx, &files, 1, &id));
+    assert_eq!(cx.logic.players.get(1).unwrap().rep_vibe, 7);
+    assert!(save(&mut cx).0 == with, "the character has changed");
+}
+
 #[test]
 fn a_server_without_an_accounts_folder_writes_nothing() {
     let Some((mut world, mut logic, files)) = setup("server-save-none", false) else {

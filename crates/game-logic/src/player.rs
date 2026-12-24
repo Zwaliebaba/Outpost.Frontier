@@ -552,7 +552,8 @@ pub fn load_equipment(cx: &mut Cx<'_>, session: u32, items: &[EquipDesc]) {
 
 /// `PlayerData_ApplySavedCharacter`: the slot of `session` takes the
 /// record's state, with a new vibe for client `client` (the old one is
-/// freed in the vibe store but its id is not given back, as in the C++).
+/// freed first, and its id given back, which the C++ does not do: its 4096
+/// ids run out, D1326).
 /// The base the record names gives the system; a base the universe lacks
 /// leaves the record's system, where the C++ calls through null (D601).
 pub fn apply_saved_character(cx: &mut Cx<'_>, session: u32, record: &SavedCharacter, client: u32) {
@@ -569,12 +570,12 @@ pub fn apply_saved_character(cx: &mut Cx<'_>, session: u32, record: &SavedCharac
     } else {
         record.system_id
     };
+    if old_vibe != -1 {
+        let _ = crate::api::reputation::free(cx, old_vibe);
+    }
     let vibe = cx.logic.vibe_ids.alloc();
     {
         let (vibes, reputation) = cx.world.vibes();
-        if old_vibe != -1 {
-            vibes.free(old_vibe);
-        }
         vibes.alloc(vibe);
         vibes.set_client_id(vibe, client);
         let relations: Vec<(u32, f32)> = record
@@ -736,6 +737,7 @@ pub fn refresh_saved_record(cx: &mut Cx<'_>, session: u32, written: &crate::save
     record.num_mission_successes = slot.num_mission_successes;
     record.num_mission_failures = slot.num_mission_failures;
     record.rank = written.rank;
+    record.saved_group = Some(written.affiliation);
     record.visits.clone_from(&slot.visits);
     record.weapon_groups.clone_from(&slot.weapon_groups);
     record.base_id = slot.current_base;
