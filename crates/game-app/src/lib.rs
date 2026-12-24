@@ -92,6 +92,7 @@ pub mod space_scene;
 pub mod space_state;
 pub mod star_sphere;
 pub mod star_system;
+pub mod start_folder;
 pub mod startup_config;
 pub mod story_star_model;
 pub mod sun_effect;
@@ -143,7 +144,7 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// work package P4.16: the renderer on the first hardware adapter or WARP,
 /// the audio device, the fonts and the UI manager, built from
 /// `NeuronComponents.ini` and `OutpostFrontier.ini` in the working
-/// directory and the data path), `PerfOptions.ini` saved with the mode the
+/// directory ([`start_folder`]) and the data path), `PerfOptions.ini` saved with the mode the
 /// device took, the startup movies, and the engine's frame on the client
 /// clock until the window closes. Then, as `WinMain` ends its start-up,
 /// the client's context ([`client::ClientContext`]) is built over the
@@ -168,7 +169,7 @@ pub fn run(_start_server: session::StartLocalServer<'_>) -> io::Result<()> {
 /// oracle run shows no box, which would hold it.
 #[cfg(windows)]
 pub fn run(start_server: session::StartLocalServer<'_>) -> io::Result<()> {
-    let ended = run_client(start_server);
+    let ended = start_folder::enter().and_then(|()| run_client(start_server));
     if let Err(e) = &ended {
         neuron_core::diag::dump(
             neuron_core::diag::DumpFlags::ERROR,
