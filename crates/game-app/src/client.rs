@@ -4607,6 +4607,12 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     );
                 }
             }
+            // The attack runs' ticks of the previous frame (`buzz`).
+            if let Some(session) = core.session.as_deref_mut() {
+                let on = run.script.watching_buzz();
+                run.script
+                    .set_buzz_notes(session.world().take_buzz_notes(on));
+            }
             // The ships' behaviour managers as the earlier frames left them
             // (`OracleAi`, PT31).
             if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {
