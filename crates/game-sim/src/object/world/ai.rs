@@ -699,11 +699,11 @@ impl AiWorld for World {
         self.get_lane_start(h, ring, lane)
     }
 
-    /// `IObjInspectImpl::is_using_tradelane`.
     fn player_enemy_clamp(&self) -> (i32, i32) {
         self.player_enemy_clamp
     }
 
+    /// `IObjInspectImpl::is_using_tradelane`.
     fn using_tradelane(&self, h: ObjHandle) -> bool {
         self.is_using_tradelane(h)
     }
