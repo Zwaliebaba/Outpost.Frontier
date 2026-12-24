@@ -604,7 +604,7 @@ runners, each cached on its own key:
 
 | Group | Its runs | The step in run 51189811868 |
 | --- | --- | --- |
-| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, fp1, n1, neb1, neb2, neb3, rg1, rg2, k1, c1 | 24 min |
+| 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, fp1, n1, neb1, neb2, neb3, rg1, rg2, sun1, k1, c1 | 24 min (without sun1) |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
 | 3 | m01a to m13, mp1 | 29 min |
 | 4 | wr1, sn1, ast1, dr1, neb4, jg1, sp3, sp5, sp7, sp13, mv1, bk1, lb1 | 22 min (without jg1, wr1 and sp3 to sp13) |
