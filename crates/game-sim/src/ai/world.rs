@@ -514,6 +514,14 @@ pub enum AiCommand<H> {
         /// The second flag (the thrust manager passes false).
         instant: bool,
     },
+    /// 22 `slot_58(EquipId, Count, -1)`: use items of the hold (a repair
+    /// kit, a shield battery).
+    UseItem {
+        /// The stack's sub-object id.
+        equipment: u16,
+        /// How many.
+        count: u32,
+    },
     /// 21 `slot_54`: the thrusters on or off.
     SetThrustersActive(bool),
     /// 26 `stop_tradelane`.
@@ -553,6 +561,7 @@ impl<H> AiCommand<H> {
             Self::ActivateEquip { .. } => 19,
             Self::EngageCruise { .. } => 20,
             Self::SetThrustersActive(_) => 21,
+            Self::UseItem { .. } => 22,
             Self::GoTradeLane { .. } => 25,
             Self::StopTradeLane => 26,
             Self::Request { .. } => 23,
@@ -561,6 +570,17 @@ impl<H> AiCommand<H> {
             Self::Slot { slot, .. } => *slot,
         }
     }
+}
+
+/// A stack of the hold, as `enumerate_cargo` hands it to its enumerator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CargoItem {
+    /// The sub-object id.
+    pub id: u16,
+    /// The archetype's `get_class_type`.
+    pub class: u32,
+    /// The items in the stack.
+    pub count: u32,
 }
 
 /// The world as the AI sees it (decision record 0001 point 8). Reads take
@@ -640,6 +660,13 @@ pub trait AiWorld {
     fn find_equipment(&self, h: Self::Handle, type_mask: u32) -> Option<Vec<u16>> {
         let _ = (h, type_mask);
         None
+    }
+
+    /// `enumerate_cargo`: the stacks of the hold in their order. The
+    /// default has none.
+    fn cargo_items(&self, h: Self::Handle) -> Vec<CargoItem> {
+        let _ = h;
+        Vec::new()
     }
 
     /// What the system manager reads of one item (`get_equipment_status`,

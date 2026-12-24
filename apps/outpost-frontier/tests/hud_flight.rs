@@ -1160,6 +1160,15 @@ thread_local! {
     /// The server frames after that landing until the player's ship lands
     /// too, and whether at the ring; `None` leaves it in space.
     static LAND_PLAYER_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
+    /// The server frames with the player's ship in space after which
+    /// [`KillingSession`] sends a missile after it ([`send_a_missile`]).
+    static MISSILE_AFTER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// Whether the player's dropper is switched on then.
+    static DROPPER_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// From then on, in every server frame: whether the missile flies, the
+    /// counter-measures in space and the ones in the player's hold.
+    static COUNTER_MEASURES: std::cell::RefCell<Vec<(bool, usize, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// The id of the ship [`land_a_ship`] landed, 0 before.
     static LANDED_SHIP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
@@ -1179,6 +1188,7 @@ impl Session for KillingSession {
         self.0.update();
         send_groups(&mut self.0);
         land_a_ship(&mut self.0);
+        send_a_missile(&mut self.0);
         let Some(left) = KILL_PLAYER_AFTER.get() else {
             return;
         };
@@ -1227,6 +1237,93 @@ impl Session for KillingSession {
     fn oracle_destroy_label(&mut self, label: &str) -> i32 {
         self.0.oracle_destroy_label(label)
     }
+}
+
+/// [`MISSILE_AFTER`]'s step, in the server's pump: a missile of an NPC's
+/// ship 800 m behind the player's ship, locked on it. From then on the
+/// counter-measures are counted.
+fn send_a_missile(session: &mut outpost_frontier::local_server::LocalSession) {
+    use game_sim::equip::{EquipKind, SUBOBJ_ID_NONE, types};
+    use game_sim::object::ObjectKind;
+    let started = COUNTER_MEASURES.with(|c| !c.borrow().is_empty());
+    let left = MISSILE_AFTER.get();
+    if left.is_none() && !started {
+        return;
+    }
+    let mut cx = session.host().cx();
+    let id = cx.logic.players.get(1).map_or(0, |p| p.ship_object_id);
+    let Some(ship) = (id != 0).then(|| cx.world.find(id)).flatten() else {
+        return;
+    };
+    let he01 = neuron_core::id::create_id(b"he01");
+    if let Some(left) = left {
+        MISSILE_AFTER.set(left.checked_sub(1));
+        if left > 0 {
+            return;
+        }
+        let object = cx.world.get_mut(ship).expect("the ship");
+        let at = object.engine.position;
+        // The player has the dropper switched on in the weapons list or not.
+        let eq = object.equipped.as_deref_mut().expect("equipment");
+        let slot = eq.equipment.find_first(types::CM_DROPPER);
+        let dropper = eq.equipment.get_mut(slot.expect("the dropper"));
+        dropper
+            .expect("the dropper")
+            .activate_base(DROPPER_ON.get());
+        let mut place = at;
+        place.z += 4000.0;
+        let spawn = game_sim::object::world::ShipSpawn::new(
+            neuron_core::id::create_id(b"he_fighter"),
+            neuron_core::id::create_id(b"li_p_he_fighter_loadout01"),
+            place,
+            neuron_core::math::Matrix::IDENTITY,
+        );
+        let shooter = cx.world.spawn_ship(he01, &spawn).expect("the shooter");
+        let owner = cx.world.get(shooter).expect("the shooter").simple.id;
+        place.z = at.z + 800.0;
+        let launch = game_logic::equip_fire::GuidedLaunch {
+            spawn: game_sim::object::world::ProjectileSpawn {
+                archetype: neuron_core::id::create_id(b"missile01_mark01_ammo"),
+                owner,
+                position: place,
+                orientation: neuron_core::math::Matrix::IDENTITY,
+                velocity: neuron_core::math::Vector::ZERO,
+                target: None,
+                angular_velocity: neuron_core::math::Vector::ZERO,
+            },
+            equip: SUBOBJ_ID_NONE,
+            target_id: id,
+            target_sub: 0,
+        };
+        game_logic::equip_fire::create_guided(&mut cx, he01, &launch).expect("the missile");
+    }
+    let of = |kind: ObjectKind| {
+        let objects = cx.world.objects_in(he01).into_iter();
+        objects
+            .filter_map(|h| cx.world.get(h))
+            .filter(|o| !o.dead && o.kind == kind)
+            .count()
+    };
+    let ammo = neuron_core::id::create_id(b"ge_s_cm_01_ammo");
+    let eq = cx.world.get(ship).and_then(|o| o.equipped.as_deref());
+    let held = eq.map_or(0, |eq| {
+        eq.equipment
+            .traverse(types::CARGO, false)
+            .into_iter()
+            .filter_map(|s| eq.equipment.get(s))
+            .filter(|e| e.arch_id == ammo)
+            .map(|e| match &e.kind {
+                EquipKind::Cargo(c) => c.count,
+                _ => 0,
+            })
+            .sum()
+    });
+    let now = (
+        of(ObjectKind::Guided) > 0,
+        of(ObjectKind::CounterMeasure),
+        held,
+    );
+    COUNTER_MEASURES.with(|c| c.borrow_mut().push(now));
 }
 
 /// [`LAND_SHIP_AFTER`]'s step, in the server's pump: the NPC's ship nearest
@@ -1449,6 +1546,47 @@ fn the_players_death_ends_in_the_mission_log() {
             "{name} shows"
         );
     }
+}
+
+/// The flight with a missile after the player's ship, whose dropper is `on`.
+fn chased_by_a_missile(name: &str, on: bool) -> Vec<(bool, usize, u32)> {
+    let dir = std::env::temp_dir().join(format!("outpost-{name}-{}", std::process::id()));
+    let made = launch_user(&dir);
+    MISSILE_AFTER.set(Some(300));
+    DROPPER_ON.set(on);
+    let _ = run_client_script(
+        &format!("{name}.txt"),
+        DEATH_SCRIPT,
+        LAUNCH_RUN,
+        &made,
+        None,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    COUNTER_MEASURES.with(std::cell::RefCell::take)
+}
+
+/// `FCliCmDropperFx::notify(Event_0x19)` (PT181): a missile that comes at
+/// the player's ship makes its counter-measure dropper fire by itself, in
+/// the whole client with its server, and only while it comes. A dropper
+/// that is switched off in the weapons list stays still.
+#[test]
+fn a_missile_makes_the_players_dropper_fire() {
+    let seen = chased_by_a_missile("dropper", true);
+    println!("{seen:?}");
+    let (flies, dropped, held) = seen[0];
+    assert!(flies && dropped == 0 && held > 0, "{:?}", seen[0]);
+    let first = seen.iter().position(|s| s.1 > 0).expect("one was dropped");
+    assert!(seen[first].0, "while the missile flew");
+    assert_eq!(seen[first].2, held - 1);
+    // One in each of the dropper's refire times (0.25 s) at most.
+    let gone = seen.iter().position(|s| !s.0).unwrap_or(seen.len() - 1);
+    let last = seen.last().expect("the last frame").2;
+    assert!(held - last <= 2 + gone as u32 / 7, "{held} to {last}");
+    let after = (gone + 3).min(seen.len() - 1);
+    assert_eq!(seen[after].2, last, "none once the missile is gone");
+
+    let seen = chased_by_a_missile("dropper-off", false);
+    assert!(seen[0].0 && seen.iter().all(|s| (s.1, s.2) == (0, held)));
 }
 
 /// `Intro1_Base`'s start room (Cityscape, `intro1_cityscape.ini`), which
@@ -2609,6 +2747,11 @@ struct ProbeOut {
     /// target, one of its contacts, a row's object of the contact list's
     /// reading, and those in which something could hit it.
     landing_seen: [usize; 4],
+    /// The landing's own speed, which its run adds to.
+    landing_speed: f32,
+    /// The player's ship's speed after each frame it was in a jump's
+    /// tunnel.
+    tunnel: Vec<f32>,
     /// The last base the player was in before the script's quit, 0 for none.
     base: u32,
     /// The mouse cursor at the end of each state of the client, and of each
@@ -2794,6 +2937,8 @@ fn fly_probe_with(
             holds: Vec::new(),
             landing: Vec::new(),
             landing_seen: [0; 4],
+            landing_speed: 0.0,
+            tunnel: Vec::new(),
             base: 0,
             cursors: Vec::new(),
             marks: Marks::default(),
@@ -2817,6 +2962,8 @@ fn fly_probe_with(
     let mut holds = Vec::new();
     let mut landing = Vec::new();
     let mut landing_seen = [0; 4];
+    let mut landing_speed = 0.0;
+    let mut tunnel = Vec::new();
     let mut base = 0;
     let mut cursors = Vec::new();
     let (mut state, mut state_frames) = (None, 0);
@@ -3181,6 +3328,17 @@ fn fly_probe_with(
         if let docked @ 1.. = cx.core.location.current_base {
             base = docked;
         }
+        if let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref()) {
+            let r = &link.receiver;
+            let ship = r.player.character_id;
+            if r.jumps.player_in_tunnel(ship).is_some()
+                && let Some(h) = r.objects.find(ship, 1).and_then(|(_, o)| o.handle)
+                && let Some(view) = session.world_ref().inspect(h)
+            {
+                let v = view.velocity;
+                tunnel.push(v.x.hypot(v.y).hypot(v.z));
+            }
+        }
         if let id @ 1.. = LANDED_SHIP.get()
             && let (Some(link), Some(session)) = (cx.core.link.as_ref(), cx.core.session.as_deref())
         {
@@ -3212,6 +3370,8 @@ fn fly_probe_with(
                     *count += usize::from(seen);
                 }
             }
+            let land = record.and_then(|(_, o)| world.land_state(o.handle?));
+            landing_speed = land.map_or(landing_speed, |l| l.speed);
             landing.push(record.map(|(_, o)| {
                 let ship = o.handle.and_then(|h| session.world_ref().get(h));
                 ship.map_or(neuron_core::math::Vector::ZERO, |o| o.engine.position)
@@ -3486,6 +3646,8 @@ fn fly_probe_with(
         holds,
         landing,
         landing_seen,
+        landing_speed,
+        tunnel,
         base,
         cursors,
         marks,
@@ -5103,6 +5265,15 @@ fn a_gate_takes_the_player_there_and_back() {
     assert_eq!(saved(&out.autosave, "system"), Some("he01"));
     // Each switch waited for the draw of the frame that asked for it.
     assert_eq!(out.switches, 2);
+    // The tunnel puts the ship at its place before the frame's physics step,
+    // whose engine then pushes: 48000 N on 100 t for a 30th of a second is
+    // 16 m/s (PT206; the reference's `shipview` in jump_gate.txt).
+    // In the frame of a switch it stands still: it enters its new system after
+    // the step.
+    let (stands, flies): (Vec<f32>, Vec<f32>) = out.tunnel.iter().partition(|v| **v == 0.0);
+    assert!(flies.len() > 300, "{} frames", flies.len());
+    assert!(flies.iter().all(|v| (v - 16.0).abs() < 0.001), "{flies:?}");
+    assert_eq!(stands.len(), out.switches);
     let ([x, y, z], _) = out.last.expect("the player's ship");
     // `he01_to_he03` is at (-12831, 0, -81511): a ring of 500 m, 350 m
     // behind it.
@@ -5966,6 +6137,18 @@ fn a_landing_ship_flies_into_the_ring() {
     let run = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);
     // 50 m/s more each second from the ship's own speed on, 100 at most.
     assert!((200.0..=300.0).contains(&run), "flew {run} m: {a:?} {b:?}");
+    // The first frame is the server's landing itself, the client's starts in
+    // the second. Its clock runs before the frame's physics step (PT206): in
+    // the first step one frame is on it.
+    let first = (seen[1].x - seen[0].x)
+        .hypot(seen[1].y - seen[0].y)
+        .hypot(seen[1].z - seen[0].z);
+    let speed = out.landing_speed + 50.0 / 30.0;
+    assert!(
+        (first * 30.0 - speed).abs() < 0.2,
+        "{} m/s, not {speed}",
+        first * 30.0
+    );
     assert!(landing[seen.len()..].iter().all(Option::is_none));
 }
 

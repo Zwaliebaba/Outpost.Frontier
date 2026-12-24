@@ -87,6 +87,8 @@ pub struct LauncherFx {
     pub turret_voice: Option<SourceKey>,
     /// The gun companion's `turret_sound` (+0x84) the voice plays.
     pub turret_sound: Option<u32>,
+    /// `EquipDestroying` has come.
+    pub destroyed: bool,
 }
 
 /// One client bolt (`FClientBeamGameobj` over the world's bullet).
@@ -310,6 +312,29 @@ fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherIn
     })
 }
 
+/// The ship's voice line for a launcher that is lost.
+fn destroyed_line(world: &World, h: ObjHandle, id: SubObjId) -> Option<&'static [u8]> {
+    let equip = world.get(h)?.equipped.as_deref()?.equipment.by_id(id)?;
+    let gun = match &equip.kind {
+        EquipKind::MineDropper(_) => return Some(b"mine_dropper_destroyed"),
+        EquipKind::CmDropper(_) => return Some(b"countermeasure_dropper_destroyed"),
+        EquipKind::Gun(g) => g,
+        _ => return None,
+    };
+    let arch = world.data().archetypes.equipment.get(&equip.arch_id);
+    let turret = arch.is_some_and(|a| {
+        use game_sim::data::archetype::equipment::EquipmentKind;
+        matches!(&a.kind, EquipmentKind::Gun(g) if g.auto_turret)
+    });
+    Some(if turret {
+        b"turret_destroyed"
+    } else if gun.launcher.projectile.is_some_and(|p| p.seeker != 0) {
+        b"launcher_destroyed"
+    } else {
+        b"gun_destroyed"
+    })
+}
+
 /// The launcher's client state, made on its first use with its sounds
 /// (`CliLauncherFxBaseFill`): the launcher companion's `dry_fire_sound`,
 /// then the munition companion's `one_shot_sound`, each looked up and
@@ -352,6 +377,7 @@ fn make_launcher_state<'s>(
         let mut state = LauncherFx {
             dry_fire_sound,
             one_shot_sound,
+            destroyed: info.as_ref().is_some_and(|i| i.destroyed),
             ..LauncherFx::default()
         };
         let turret = companion.and_then(|c| c.turret_sound).unwrap_or(0);
@@ -832,6 +858,36 @@ impl WeaponsFx {
                     fx.stop(voice);
                     fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
                 }
+            }
+        }
+    }
+
+    /// `EquipDestroying` of a launcher, once (PT182): the live player's line
+    /// (`FCliGunFx::notify`: an automatic turret, a launcher of seeking
+    /// munitions or a gun; `FCliMineDropperFx`, `FCliCmDropperFx`), a gun's
+    /// turret voice stopped and its sound let go, and the muzzle flash
+    /// killed (`DropOnDestroying`). Its animation moves nothing (D1409).
+    pub fn destroyed_events(&mut self, cx: &mut crate::equip_fx::EquipFxCx<'_>) {
+        for (&(h, id), state) in &mut self.launchers {
+            if state.destroyed || !launcher_info(cx.world, h, id).is_some_and(|i| i.destroyed) {
+                continue;
+            }
+            state.destroyed = true;
+            if crate::equip_fx::host_is_live_player(cx, h)
+                && let Some(line) = destroyed_line(cx.world, h, id)
+            {
+                cx.voices.push((neuron_core::id::create_id(line), false));
+            }
+            if let Some(voice) = state.turret_voice {
+                cx.fx.stop(voice);
+                cx.fx.set_pose(voice, None, &Transform::IDENTITY.to_words());
+                if let Some(sound) = state.turret_sound {
+                    cx.fx.release_arch(sound);
+                }
+            }
+            if let Some(muzzle) = state.muzzle.take() {
+                let host = host(cx.objects, cx.world);
+                crate::effect_spawn::end_muzzle_flash(cx.effects, muzzle, cx.options, &host, cx.fx);
             }
         }
     }

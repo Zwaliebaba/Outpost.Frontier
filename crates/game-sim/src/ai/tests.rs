@@ -16,6 +16,9 @@ struct OneShip {
     ship: ObjectView,
     rand: CrtRand,
     commands: Vec<AiCommand<u32>>,
+    flee: Option<super::content::FleeAnswer>,
+    /// The other objects, which the ship sees and hates.
+    others: Vec<ObjectView>,
 }
 
 impl OneShip {
@@ -36,6 +39,8 @@ impl OneShip {
             },
             rand: CrtRand::with_seed(1),
             commands: Vec::new(),
+            flee: None,
+            others: Vec::new(),
         }
     }
 }
@@ -43,12 +48,19 @@ impl OneShip {
 impl AiWorld for OneShip {
     type Handle = u32;
 
+    fn content_answer(&self, _h: u32) -> Option<super::content::FleeAnswer> {
+        self.flee
+    }
+
     fn inspect(&self, h: u32) -> Option<ObjectView> {
-        (h == self.ship.id).then(|| self.ship.clone())
+        std::iter::once(&self.ship)
+            .chain(&self.others)
+            .find(|v| v.id == h)
+            .cloned()
     }
 
     fn handle_of(&self, id: u32) -> Option<u32> {
-        (id == self.ship.id).then_some(id)
+        self.inspect(id).map(|v| v.id)
     }
 
     fn system_objects(&self, _system: u32, _class_mask: u32) -> Vec<u32> {
@@ -59,8 +71,15 @@ impl AiWorld for OneShip {
         None
     }
 
-    fn attitude_symmetrical(&self, _from: u32, _to: u32) -> Option<(f32, f32)> {
-        None
+    fn attitude_symmetrical(&self, _from: u32, to: u32) -> Option<(f32, f32)> {
+        self.others
+            .iter()
+            .any(|v| v.id == to)
+            .then_some((-1.0, -1.0))
+    }
+
+    fn scan_list(&mut self, _h: u32, _mask: u32, _keep: bool) -> Option<Vec<u32>> {
+        Some(self.others.iter().map(|v| v.id).collect())
     }
 
     fn hardpoint(&self, _h: u32, _name: &[u8]) -> Option<(Vector, Matrix)> {
@@ -79,6 +98,7 @@ impl AiWorld for OneShip {
         match &command {
             AiCommand::SetThrottle(t) => self.ship.throttle = Some(*t),
             AiCommand::SetNudge(n) => self.ship.nudge = Some(*n),
+            AiCommand::SetTarget { target, .. } => self.ship.target = *target,
             AiCommand::EngageCruise { engage, .. } => self.ship.cruise = Some((*engage, false)),
             _ => {}
         }
@@ -459,6 +479,129 @@ fn a_damaged_ship_flees_through_the_goto_behaviour() {
     // The flee stays current while the goto runs.
     m.update_behavior_tick(&mut world, 7, 0.25);
     assert_eq!(m.state.behavior, ids::FLEE);
+}
+
+/// A flee to a dock takes the dock behaviour over from the directive that
+/// runs in it, and hands the directive back when the ship turns to
+/// something else (PT178).
+#[test]
+fn a_flee_to_a_dock_gives_the_dock_directive_back() {
+    use super::behavior::{DirectiveOp, DockOp};
+    use super::dock::DockBehavior;
+    let mut world = OneShip::new();
+    world.ship.hit_points = (100.0, 100.0);
+    world.others.push(ObjectView {
+        id: 22,
+        class: class::SOLAR,
+        type_flags: 0x100,
+        position: Vector::new(0.0, 0.0, -9000.0),
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    });
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut db = graphs();
+    db.graphs[1].weights[6][ids::FLEE as usize] = 1.0;
+    m.set_state_graph(&mut world, 7, &db, 1, false);
+    m.set_content_callback(Some((1, 0)));
+    let mut p = m.state.personality;
+    p.job.flee_when_hull_damaged_percent = 0.5;
+    m.set_personality(&mut world, 7, p);
+    let object = |m: &BehaviorManager<OneShip>| {
+        m.behavior(ids::DOCK)
+            .and_then(|b| b.as_any())
+            .and_then(|a| a.downcast_ref::<DockBehavior>())
+            .map(|d| d.op.dock_object)
+    };
+    let own = DirectiveOp::Dock(DockOp {
+        // The only object there is.
+        dock_object: 7,
+        ..DockOp::default()
+    });
+    assert_eq!(m.submit_directive(&mut world, 7, &own, 0), 1);
+    assert_eq!(object(&m), Some(7));
+    world.ship.hit_points = (10.0, 100.0);
+    world.flee = Some(super::content::FleeAnswer {
+        kind: 2,
+        param: 22,
+        ..super::content::FleeAnswer::default()
+    });
+    m.set_current_behavior(&mut world, 7, ids::FLEE, true, None);
+    m.update_behavior_tick(&mut world, 7, 0.25);
+    assert_eq!(object(&m), Some(22));
+    m.set_current_behavior(&mut world, 7, 0, true, None);
+    assert_eq!(object(&m), Some(7));
+}
+
+/// A ship bound to an object (`StayInRange = <object>`) chooses among its
+/// enemies while it is with the object; once the object is gone it chooses
+/// none (PT179). On its way back to the object it is not asked.
+#[test]
+fn a_ship_whose_place_is_gone_chooses_no_target() {
+    use super::pathfind::UserZone;
+    let mut world = OneShip::new();
+    let view = |id: u32, x: f32| ObjectView {
+        id,
+        class: class::SHIP,
+        type_flags: 0x1_0000,
+        position: Vector::new(x, 0.0, 0.0),
+        center: Vector::new(x, 0.0, 0.0),
+        hit_points: (1.0, 1.0),
+        ..ObjectView::default()
+    };
+    world.others = vec![view(8, 300.0), view(9, 10.0)];
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let mut choose = |world: &mut OneShip, zone: Option<UserZone>| {
+        world.ship.target = None;
+        let state = &mut m.state;
+        state.sys.targets.reset();
+        state.sys.targeting = super::target_manager::TargetManager::default();
+        state.pathfind.user_zone = zone;
+        let p = state.personality;
+        state
+            .sys
+            .update_attack_target_override(world, 7, &p, false, [0; 3], &mut state.pathfind);
+        world.ship.target
+    };
+    let zone = |key: u32, radius: f32, invert: i32| {
+        Some(UserZone {
+            mode: 2,
+            invert,
+            target_point: Vector::ZERO,
+            radius,
+            box_rotation: Matrix::IDENTITY,
+            box_center: Vector::ZERO,
+            box_half_extent: Vector::ZERO,
+            target_key: key,
+        })
+    };
+    let free = choose(&mut world, None);
+    assert!(free.is_some());
+    // With the object, 10 away of 100; 10 away of 5, going back; without
+    // the object, the zone turned round or not.
+    assert_eq!(choose(&mut world, zone(9, 100.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(9, 5.0, 0)), free);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 0)), None);
+    assert_eq!(choose(&mut world, zone(77, 100.0, 1)), None);
+}
+
+/// Slot 11 (PT180): a Go To leaves the mouse the player's ship
+/// (`IBehaviorManager`+0x168).
+#[test]
+fn the_mouse_steers_during_a_go_to() {
+    use super::behavior::{DirectiveOp, GotoOp};
+    let mut world = OneShip::new();
+    world.ship.is_player = true;
+    let mut m = BehaviorManager::new(&mut world, 7);
+    let op = DirectiveOp::Goto(GotoOp {
+        kind: 1,
+        destination: Vector::new(0.0, 0.0, -50_000.0),
+        range: 100.0,
+        ..GotoOp::default()
+    });
+    assert!(m.set_current_behavior(&mut world, 7, ids::GOTO, true, Some(&op)));
+    m.update_behavior_tick(&mut world, 7, 0.1);
+    assert_eq!(m.state.behavior, ids::GOTO);
+    assert!(m.state.field_168);
 }
 
 /// A behaviour that answers `value`, or what its peer `next` answers.

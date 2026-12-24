@@ -273,6 +273,16 @@ pub enum ServerRequest {
         /// `Arg3`.
         arg: i32,
     },
+    /// `EqObj::slot_58(EquipId, Count, -1)` from the AI: a ship uses a
+    /// repair kit or a shield battery of its hold (PT177).
+    UseItem {
+        /// The ship.
+        ship: ObjHandle,
+        /// The stack's sub-object id.
+        equipment: crate::equip::SubObjId,
+        /// How many.
+        count: u32,
+    },
     /// `go_tradelane(Entrance, Exit, bFastExit, Speed)` (`Ship::
     /// go_tradelane`, IObjAffect slot 25) from the AI: the world made the
     /// ship's `LaneAction` (`CShip::go_tradelane`); the server's

@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use game_logic::content::gcs::{self, CombatEvent, Event, ScanEvent, conversations::Kind};
 use game_logic::content::npc_ships::{self, NpcShipParams};
+use game_logic::content::solar_npcs;
 use game_logic::events::{ControllerMessage, NpcShipKey, PhantomKey};
 use game_logic::server::{CreateParams, Cx, Logic, RecordingSink};
 use game_logic::world;
@@ -268,6 +269,64 @@ fn a_station_hails_a_ship_entering_its_phantom() {
     // Within 30 s the phantom does not hail the ship again.
     let _ = cx.dispatch(space_support, &mut enter);
     assert!(cx.logic.content.state.gcs.conversations.is_empty());
+}
+
+/// `FSolarNpc::Slot04` (`NpcCreate.cpp:108`): a station whose manager has
+/// engaged a target says nothing in the categories 1 to 4 until it lets go
+/// (PT166).
+#[test]
+fn a_station_in_combat_does_not_hail() {
+    let Some((mut world, mut logic)) = setup() else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let he01 = create_id(b"he01");
+    let station = create_id(b"he01_11");
+    let phantom = cx.logic.content.state.gcs.dock_hail.phantoms[&he01]
+        .iter()
+        .find(|&(_, &o)| o == station)
+        .map(|(&p, _)| PhantomKey(p))
+        .expect("he01_11's phantom");
+    let (_, ship) = spawn(
+        &mut cx,
+        Vector::new(6173.0, 0.0, -48500.0),
+        u32::MAX,
+        u32::MAX,
+    );
+    let space_support = cx.logic.content.state.space_support;
+    let mut hails_in_state = |kind: i32| {
+        solar_npcs::content_event(
+            &mut cx,
+            he01,
+            station,
+            game_sim::ai::content::CombatEvent::State {
+                kind,
+                owner: station,
+                target: ship,
+            },
+        );
+        // A refused hail is remembered for 30 s as a spoken one is.
+        cx.logic.content.state.gcs.dock_hail.recent_hails.clear();
+        let mut enter = ControllerMessage::PhantomEnter {
+            object: ship,
+            phantom,
+            system: he01,
+        };
+        let _ = cx.dispatch(space_support, &mut enter);
+        assert_eq!(
+            cx.logic.content.state.gcs.dock_hail.recent_hails,
+            [(Some(phantom), ship)]
+        );
+        // The combat notices may speak themselves; the hails are type 1.
+        let spoken = &cx.logic.content.state.gcs.conversations;
+        spoken.iter().filter(|c| c.kind == Kind::DockHail).count()
+    };
+    // Engaged: refused. Any other state: allowed again.
+    assert_eq!(hails_in_state(0), 0);
+    assert_eq!(hails_in_state(2), 1);
 }
 
 #[test]

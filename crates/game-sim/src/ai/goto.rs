@@ -1025,6 +1025,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for GotoBehavior {
         }
     }
 
+    /// Slot 11: during a Go To the mouse steers the player's ship (PT180).
+    fn docking_probe(&self) -> bool {
+        true
+    }
+
     fn set_direction(&mut self, cx: &mut Cx<'_, W>, dir: Vector) {
         let proceed = match self.kind {
             1 => true,

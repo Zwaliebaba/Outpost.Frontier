@@ -454,6 +454,33 @@ pub struct Barrel {
     pub local: Transform,
 }
 
+/// A muzzle flash killed and released, as `FCliLauncherFx::
+/// DropOnDestroying` and the next flash end it.
+pub fn end_muzzle_flash(
+    effects: &mut SpaceEffects,
+    muzzle: EffectId,
+    options: SpawnOptions,
+    host: &dyn EffectHost,
+    fx: &mut dyn ParticleHost,
+) {
+    let SpaceEffects {
+        particles,
+        types,
+        walk,
+        beam_texture,
+        ..
+    } = &mut *effects;
+    let frame = walk_frame(
+        types,
+        *walk,
+        beam_texture.is_some(),
+        options.particles,
+        host,
+    );
+    particles.kill(muzzle, &frame, fx);
+    particles.release(muzzle, fx);
+}
+
 /// `CliLauncherPlayMuzzleFx`'s particle flash (outside the cockpit view of
 /// the player's own ship, whose light flash is the light part, D1406):
 /// with a `one_shot_effect` named, the launcher's previous muzzle effect
@@ -481,22 +508,7 @@ pub fn play_muzzle_flash(
         if let Some(p) = effects.particles.get_mut(prior) {
             p.cleanup_particle_fx(fx);
         }
-        let SpaceEffects {
-            particles,
-            types,
-            walk,
-            beam_texture,
-            ..
-        } = &mut *effects;
-        let frame = walk_frame(
-            types,
-            *walk,
-            beam_texture.is_some(),
-            options.particles,
-            host,
-        );
-        particles.kill(prior, &frame, fx);
-        particles.release(prior, fx);
+        end_muzzle_flash(effects, prior, options, host, fx);
     }
     if barrel.engine_index == -1 {
         return;

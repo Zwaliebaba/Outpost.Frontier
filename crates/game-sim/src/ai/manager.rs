@@ -18,8 +18,8 @@
 //! target manager, gun groups and fire control, the timer table that
 //! builds the AI target list, the repair manager, the formation-leader
 //! block, the thrust manager, the personality). The port has the thrust
-//! manager ([`super::thrust`]), the personality and the combat parts
-//! ([`super::system::SystemManager`]); the repair manager is not ported.
+//! manager ([`super::thrust`]), the personality and the combat parts with
+//! the repair manager ([`super::system::SystemManager`]).
 
 use std::sync::Arc;
 
@@ -1173,7 +1173,10 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         if view.cruise.is_some_and(|c| c.0) && !self.state.thrust.cruise_unobstructed {
             self.state.thrust.engage_cruise(world, ship, false);
         }
-        let notes = self.state.sys.update_after_thrust(world, ship, p, dt);
+        let notes = self
+            .state
+            .sys
+            .update_after_thrust(world, ship, p, view.is_player, dt);
         for n in notes {
             self.queue_notification(world, ship, Some(n.leader), n.extra, n.duration);
         }
@@ -1196,6 +1199,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                     p,
                     content_callback,
                     directive,
+                    &mut self.state.pathfind,
                 );
             }
             let target = world.inspect(ship).and_then(|v| v.target);
