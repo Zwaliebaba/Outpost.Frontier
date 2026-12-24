@@ -2415,6 +2415,14 @@ fn a_jump_leaves_the_old_system_behind() {
             both(ann, bob, "jump back", 900, |ann, _| {
                 system(ann) == Some(he01)
             });
+            // On the server her ship is at the exit in the frame of the
+            // switch, and then where her client, still in the tunnel, says.
+            both(ann, bob, "arrival back", 300, |ann, _| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let ship = world.get(world.find(a).unwrap()).unwrap();
+                let p = ship.engine.position;
+                (p.x - at.x).hypot(p.z - at.z) < 1000.0
+            });
             both(ann, bob, "sight of Ann", 400, |_, bob| {
                 ships(bob, he01) == (vec![a.min(b), a.max(b)], 2)
             });
