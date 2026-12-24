@@ -200,7 +200,13 @@ ds-commodity-bought         port-ds1 ds1 commodity-bought         D1731
 ds-commodity-dealer-again   port-ds1 ds1 commodity-dealer-again   D1731
 ds-commodity-own-chosen     port-ds1 ds1 commodity-own-chosen     D1731
 ds-commodity-sold           port-ds1 ds1 commodity-sold           D1731
+ds-commodity-15             port-ds1 ds1 commodity-15             D1731
+ds-hold-nearly-full         port-ds1 ds1 hold-nearly-full         D1731
+ds-hold-rest                port-ds1 ds1 hold-rest                D1731
+ds-hold-full                port-ds1 ds1 hold-full                D1731
+ds-hold-sold                port-ds1 ds1 hold-sold                D1731
 ds-ship-dealer              port-ds1 ds1 ship-dealer              D1731
+ds-ship-too-expensive       port-ds1 ds1 ship-too-expensive       D1731
 ds-ship-chosen              port-ds1 ds1 ship-chosen              D1731
 ds-ship-package             port-ds1 ds1 ship-package             D1731
 ds-package-own-chosen       port-ds1 ds1 package-own-chosen       D1731

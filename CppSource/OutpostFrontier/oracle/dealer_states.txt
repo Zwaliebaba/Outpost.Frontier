@@ -4,8 +4,8 @@
 # the dealers with the new game's save, which has no ship, so nothing was mounted beside one in any
 # run, and show the first page of the options only.
 # Run ds1, from the save the workflow's BaseFreeSave gives: no story mission, the new player's ship
-# (two guns, a shield, a countermeasure dropper), 20000 credits and rank 2, as the first ship on
-# sale asks for rank 1.
+# (two guns, a shield, a countermeasure dropper), 5000 credits, with which one ship on sale is too
+# expensive, and rank 5, as the ships ask for up to rank 4.
 # The first entry of each dealer's room plays its scene, so its buttons come after about 280
 # frames; after a dealer is closed, its button opens it again only from about 60 frames on.
 # `#82` is the first row of the dealer's own list in the tree (ItemButton1 is the player's, which
@@ -89,6 +89,41 @@ dump commodity-own-chosen
 clickat BuySellTradeButton
 wait 60
 dump commodity-sold
+
+# A quantity typed into the box (key 8 deletes the 1 in it): 15 units bought, then 99 of the second
+# good, which the box cuts to what the hold still takes, and the third with the hold full. The 15
+# are sold again.
+clickat #82
+wait 30
+key 8
+key 49
+key 53
+wait 30
+dump commodity-15
+clickat BuySellTradeButton
+wait 60
+clickat #96
+wait 30
+dump hold-nearly-full
+key 8
+key 57
+key 57
+wait 30
+dump hold-rest
+clickat BuySellTradeButton
+wait 60
+clickat #103
+wait 30
+dump hold-full
+clickat ItemButton1
+wait 30
+key 8
+key 49
+key 53
+wait 30
+clickat BuySellTradeButton
+wait 60
+dump hold-sold
 command USER_CANCEL
 wait 120
 
@@ -100,6 +135,9 @@ wait 330
 clickat RoomControl3
 wait 180
 dump ship-dealer
+clickat ShipTraderShipNameFrame1
+wait 60
+dump ship-too-expensive
 clickat ShipTraderShipNameFrame0
 wait 60
 dump ship-chosen

@@ -193,11 +193,12 @@ port-lb1   launch_complete.txt    lb1  space-900  loaded,cityscape,briefing,spac
 # place it names are judged, with the client's calls to the server, to the map's dump.
 port-bk1   bar_know.txt           bk1 know-10-navmap-c   base,bar-entry,know-1-offer,know-1-accepted,know-1-navmap,know-2-offer,know-2-accepted,know-2-navmap,know-3-offer,know-3-accepted,know-3-navmap,know-4-offer,know-4-accepted,know-4-navmap,know-5-offer,know-5-accepted,know-5-navmap,know-6-offer,know-6-accepted,know-6-navmap,know-7-offer,know-7-accepted,know-7-navmap,know-8-offer,know-8-accepted,know-8-navmap,know-9-offer,know-9-accepted,know-9-navmap,know-10-offer,know-10-info-3,know-10-info-30,know-10-info-120,know-10-closed,know-10-navmap,know-10-after,know-10-navmap-a,know-10-navmap-b,know-10-navmap-c  iclient,fade
 # port-ds1 opens the dealers and the own inventory in the states a player meets them in
-# (dealer_states.txt, PT294) from ds1's user-start (BaseFreeSave with 20000 credits and rank 2):
-# beside mounted guns, before and after a gun is taken off, sold and bought, a commodity bought and
-# sold, a ship's package backed out of and bought, the save loaded again, then every page of the
-# options. Every dump's tree is compared, with the client's calls to the server.
-port-ds1   dealer_states.txt      ds1  options-closed  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,ship-dealer,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded,options,options-toggled,options-cancelled,options-controls,options-controls-2,options-video,options-audio,options-again,options-closed  iclient,fade
+# (dealer_states.txt, PT294) from ds1's user-start (BaseFreeSave with 5000 credits and rank 5):
+# beside mounted guns, before and after a gun is taken off, sold and bought, goods bought and sold
+# up to a full hold, a ship too expensive, a ship's package backed out of and bought, the save
+# loaded again, then every page of the options. Every dump's tree is compared, with the client's
+# calls to the server.
+port-ds1   dealer_states.txt      ds1  options-closed  base,own-weapons,own-equipment,own-selected,equip-dealer,equip-gun-off,equip-gun-sold,equip-gun-chosen,equip-gun-bought,equip-dealer-again,commodity-dealer,commodity-chosen,commodity-bought,commodity-dealer-again,commodity-own-chosen,commodity-sold,commodity-15,hold-nearly-full,hold-rest,hold-full,hold-sold,ship-dealer,ship-too-expensive,ship-chosen,ship-package,package-own-chosen,package-transferred,package-back,own-after-back,ship-package-again,ship-bought,ship-dealer-again,own-new-ship,equip-new-ship,load-chosen,loaded,own-loaded,equip-loaded,options,options-toggled,options-cancelled,options-controls,options-controls-2,options-video,options-audio,options-again,options-closed  iclient,fade
 # port-h1, port-n1 and port-c1 (stream D, 2026-12-18) put the HUD scripts that cargo test judges
 # through the client's context (hud_data.rs, outpost-frontier's hud_flight.rs) through the
 # executable: the target and status panels' commands in flight (hud_panels.txt), the cargo
