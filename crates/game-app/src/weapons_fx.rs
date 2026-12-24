@@ -675,7 +675,8 @@ impl WeaponsFx {
         }
     }
 
-    /// The object's launchers in equipment order (the equip-FX list).
+    /// The object's launchers in equipment order (the equip-FX list, which
+    /// a destroyed one has left).
     fn launcher_ids(world: &World, h: ObjHandle) -> Vec<SubObjId> {
         world
             .get(h)
@@ -684,10 +685,13 @@ impl WeaponsFx {
                 eq.equipment
                     .iter()
                     .filter(|e| {
-                        matches!(
-                            e.kind,
-                            EquipKind::Gun(_) | EquipKind::MineDropper(_) | EquipKind::CmDropper(_)
-                        )
+                        !e.is_destroyed()
+                            && matches!(
+                                e.kind,
+                                EquipKind::Gun(_)
+                                    | EquipKind::MineDropper(_)
+                                    | EquipKind::CmDropper(_)
+                            )
                     })
                     .map(|e| e.id)
                     .collect()
@@ -766,8 +770,8 @@ impl WeaponsFx {
     /// The launchers' states follow the equipment (`Slot170`'s equip-FX
     /// rebuild at an object's creation, and a wrapper's `Update` answering
     /// false once its equipment is gone): every launcher of a registered
-    /// ship or solar gets its state, and a state whose launcher or object
-    /// is gone is ended (`~FCliLauncherFx`: the fire voice stopped and
+    /// ship or solar gets its state, and a state whose launcher is destroyed
+    /// or gone, or whose object is, is ended (`~FCliLauncherFx`: the fire voice stopped and
     /// released, the muzzle effect detached, killed and released, the
     /// sound archetypes released; the turret voice stopped and released,
     /// D1414).
@@ -796,7 +800,7 @@ impl WeaponsFx {
         let gone: Vec<_> = self
             .launchers
             .keys()
-            .filter(|k| launcher_info(world, k.0, k.1).is_none())
+            .filter(|k| launcher_info(world, k.0, k.1).is_none_or(|l| l.destroyed))
             .copied()
             .collect();
         for key in gone {
@@ -875,8 +879,9 @@ impl WeaponsFx {
             .filter(|&&(h, id)| {
                 let offline = cx.world.get(h).and_then(|o| o.equipped.as_deref());
                 let offline = offline.is_some_and(|eq| eq.weapons_offline);
-                !crate::equip_fx::item(cx.world, h, id)
-                    .is_some_and(|e| e.is_connected() && e.is_disabled(offline))
+                !crate::equip_fx::item(cx.world, h, id).is_some_and(|e| {
+                    e.is_connected() && !e.is_destroyed() && e.is_disabled(offline)
+                })
             })
             .copied()
             .collect();

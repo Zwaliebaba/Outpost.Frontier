@@ -1662,3 +1662,115 @@ fn a_wing_shot_off_takes_no_light_contrail_or_flame_along() {
     let (separations, _) = world.client_destroy_groups(h, &list);
     assert_eq!(separations.len(), 1, "then the wing comes off");
 }
+
+/// PT237 (`FCliGunFx`, `FCliMineDropperFx` and `FCliCmDropperFx::notify`):
+/// each weapon the player loses is announced once by its kind; a loss of
+/// another ship, or of a dead player's, is not.
+#[test]
+fn a_lost_weapon_of_the_player_is_announced_by_its_kind() {
+    use game_sim::equip::EquipKind;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was made");
+        return;
+    };
+    let data_root = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&data_root, &config, None);
+    let db = EffectArchDb::from_config(&data_root, &config, &|_| true, &mut data.strings);
+    let cli = CliArchDb::from_config(&data_root, &config);
+    let wc = WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    };
+    let data = Arc::new(data);
+    let mut fx = Hosts {
+        particles: Particles::default(),
+        sounds: RecordingSounds::default(),
+    };
+    for (mine, alive) in [(true, true), (false, true), (true, false)] {
+        let mut world =
+            World::new(Arc::clone(&data), wc).with_assets(Assets::new(root.join("data")));
+        world.load_system(create_id(b"he01"));
+        let h = ship(&mut world, b"or_elite", b"MSN13_Playership", 0.0);
+        let id = world.get(h).expect("ship").simple.id;
+        let mut objects = ClientObjects::default();
+        objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"or_elite"),
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &world,
+        );
+        let mut effects = SpaceEffects::default();
+        let mut equip = EquipFx::default();
+        let mut hear = |world: &World| {
+            let mut voices = Vec::new();
+            let mut cx = EquipFxCx {
+                world,
+                objects: &objects,
+                effects: &mut effects,
+                db: &db,
+                cli: &cli,
+                options: SpawnOptions {
+                    effects: true,
+                    particles: true,
+                },
+                fx: &mut fx,
+                dt: 1.0 / 30.0,
+                player_id: if mine { id } else { id + 1 },
+                voices: &mut voices,
+                audio: 0,
+            };
+            equip.sync(&mut cx);
+            equip.hear_damage(Some(h), &mut cx);
+            equip.update(&mut cx);
+            voices
+        };
+        assert!(hear(&world).is_empty());
+        if !alive {
+            world.get_mut(h).expect("ship").simple.hit_pts = 0.0;
+        }
+        let mut kinds = std::collections::BTreeSet::new();
+        let launchers: Vec<_> = world
+            .get(h)
+            .and_then(|o| o.equipped.as_deref())
+            .expect("its equipment")
+            .equipment
+            .iter()
+            .filter_map(|e| {
+                let line = match &e.kind {
+                    EquipKind::MineDropper(_) => "mine_dropper_destroyed",
+                    EquipKind::CmDropper(_) => "countermeasure_dropper_destroyed",
+                    EquipKind::Gun(g) if g.auto_turret => "turret_destroyed",
+                    EquipKind::Gun(g) => match g.launcher.projectile?.seeker {
+                        0 => "gun_destroyed",
+                        _ => "launcher_destroyed",
+                    },
+                    _ => return None,
+                };
+                Some((e.id, line))
+            })
+            .collect();
+        for (item, line) in launchers {
+            kinds.insert(line);
+            world
+                .get_mut(h)
+                .and_then(|o| o.equipped.as_deref_mut())
+                .and_then(|eq| eq.equipment.by_id_mut(item))
+                .expect("the item")
+                .destroy();
+            let heard = hear(&world);
+            let expected = [(create_id(line.as_bytes()), false)];
+            let expected = if mine && alive { &expected[..] } else { &[] };
+            assert_eq!(heard, expected, "{line}, mine {mine}, alive {alive}");
+            assert!(hear(&world).is_empty(), "once");
+        }
+        println!("{kinds:?}");
+        assert!(kinds.len() >= 4, "{kinds:?}");
+    }
+}
