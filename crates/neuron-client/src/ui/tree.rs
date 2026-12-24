@@ -2017,10 +2017,52 @@ impl Ui {
         self.drain_pending();
     }
 
+    /// On trial (PT160): the window whose draw makes the text's pages.
+    fn note_drawing(&mut self, id: NodeId, how: &str) {
+        let mut path = String::from(how);
+        let mut at = Some(id);
+        while let Some(node) = at.and_then(|a| self.node(a)) {
+            let name = String::from_utf8_lossy(&node.name);
+            path += &format!(" < {}:{name}", node.class_name.unwrap_or("-"));
+            at = node.parent;
+        }
+        if let Some(fonts) = self.fonts.as_mut() {
+            fonts.atlas.drawing = Some((id, path));
+        }
+    }
+
+    /// On trial (PT160): the text's pages in use, what they show and whose
+    /// they are, and the windows there are.
+    #[must_use]
+    pub fn used_text_pages(&self) -> String {
+        let mut by: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+        if let Some(fonts) = self.fonts.as_ref() {
+            for page in fonts.atlas.used_pages() {
+                let owner = page.owner.as_ref().map_or_else(String::new, |(id, path)| {
+                    let state = if self.contains(*id) { "there" } else { "GONE" };
+                    format!("{state} {path}")
+                });
+                let key = format!("{}, {}x{}, {owner}", page.text, page.page_w, page.page_h);
+                *by.entry(key).or_default() += 1;
+            }
+        }
+        let nodes = self.slots.iter().filter(|s| s.node.is_some()).count();
+        let mut out = format!(
+            "PAGES {} windows, {} registered",
+            nodes,
+            self.registered().count()
+        );
+        for (key, n) in by {
+            out += &format!("\n  PAGE {n} x {key}");
+        }
+        out
+    }
+
     /// The draw of one object with its shift (`DrawWidescreen`).
     pub fn draw_node(&mut self, id: NodeId, host: &mut dyn DrawHost) {
         let shift = self.shift_pixels_for(id);
         self.with_shift_draw(shift, host, |ui, host| {
+            ui.note_drawing(id, "draw");
             if !ui.with_widget(id, false, |w, ui| {
                 w.draw(ui, id, host);
                 true
@@ -2106,6 +2148,7 @@ impl Ui {
         if let Some(id) = self.draw_first
             && self.contains(id)
         {
+            self.note_drawing(id, "behind");
             self.with_widget(id, (), |w, ui| w.draw_behind(ui, id, host));
             host.flush_before_overlay();
         }

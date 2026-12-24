@@ -235,6 +235,17 @@ impl FontStringChild {
             .font_cx(font_id)
             .and_then(|(font, mut cx)| font.face(&mut cx));
         let text: Vec<u16> = self.text.clone().unwrap_or_default();
+        let owner = sys.atlas.drawing.clone();
+        let named = format!(
+            "{:?} in font {}",
+            String::from_utf16_lossy(&text),
+            font_id.0
+        );
+        for id in grid.rows.iter().flatten() {
+            let page = sys.atlas.page_mut(*id);
+            page.text.clone_from(&named);
+            page.owner.clone_from(&owner);
+        }
         let mut ok = true;
         let mut left_h = raw_h;
         let mut row_index = 0;
