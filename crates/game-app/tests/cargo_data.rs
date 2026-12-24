@@ -317,17 +317,23 @@ fn script_frame(session: &str, text: &str) -> u32 {
     field(line, "frame").parse().unwrap()
 }
 
-/// The client's HUD command registry over the engine's services, so the
-/// windows' cancel handlers route the cancel as in the client.
+/// The player docked, as run k1's is: outside a base the window closes
+/// itself (`CommodityByBaseMustClose`).
+struct Docked;
+
+impl UiServices for Docked {
+    fn docked(&mut self) -> bool {
+        true
+    }
+}
+
+/// The client's HUD command registry over a docked player's services, so
+/// the windows' cancel handlers route the cancel as in the client.
 fn event_services(engine: &mut Engine<RecordingBackend>) -> Rc<RefCell<HudEvents>> {
     let events = Rc::new(RefCell::new(HudEvents::default()));
     let ui = engine.ui_mut().unwrap();
-    let inner = std::mem::replace(
-        &mut ui.services,
-        Box::new(neuron_client::ui::services::NoServices),
-    );
     ui.services = Box::new(EventServices {
-        inner,
+        inner: Box::new(Docked),
         events: Rc::clone(&events),
     });
     events
@@ -579,12 +585,6 @@ fn the_table_lists_the_known_bases_by_price() {
     let none = commodity_by_base::build_rows(&data, None, water, &|_| 0);
     assert!(all.rows.len() > none.rows.len());
     // The window stands in a base (`CommodityByBaseMustClose`).
-    struct Docked;
-    impl neuron_client::ui::services::UiServices for Docked {
-        fn docked(&mut self) -> bool {
-            true
-        }
-    }
     engine.ui_mut().unwrap().services = Box::new(Docked);
     let window = commodity_by_base::open(
         engine.ui_mut().unwrap(),
