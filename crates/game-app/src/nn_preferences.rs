@@ -325,26 +325,31 @@ fn text_colour(ui: &mut Ui, id: Option<NodeId>, colour: u32) {
     with_text(ui, id, |t, _, _| t.text_colour = colour);
 }
 
-fn with_button(ui: &mut Ui, id: Option<NodeId>, f: impl FnOnce(&mut ButtonControl)) {
-    let Some(w) = id
-        .and_then(|id| ui.node_mut(id))
-        .and_then(|n| n.widget_mut())
-    else {
+/// The button changed, also from its own click ([`Ui::write`]).
+fn with_button(ui: &mut Ui, id: Option<NodeId>, f: impl FnOnce(&mut ButtonControl) + 'static) {
+    let Some(id) = id else {
         return;
     };
-    let any = w.as_any_mut();
-    if any.is::<ButtonWidget>() {
-        if let Some(b) = any.downcast_mut::<ButtonWidget>() {
+    ui.write(id, move |w, _| {
+        let any = w.as_any_mut();
+        if any.is::<ButtonWidget>() {
+            if let Some(b) = any.downcast_mut::<ButtonWidget>() {
+                f(&mut b.button);
+            }
+        } else if let Some(b) = any.downcast_mut::<ToggleButtonWidget>() {
             f(&mut b.button);
         }
-    } else if let Some(b) = any.downcast_mut::<ToggleButtonWidget>() {
-        f(&mut b.button);
-    }
+    });
 }
 
-fn with_wire(ui: &mut Ui, id: Option<NodeId>, f: impl FnOnce(&mut WireControl)) {
-    if let Some(w) = id.and_then(|id| ui.widget_mut::<WireWidget>(id)) {
-        f(&mut w.wire);
+/// The wire control changed, also from its own click ([`Ui::write`]).
+fn with_wire(ui: &mut Ui, id: Option<NodeId>, f: impl FnOnce(&mut WireControl) + 'static) {
+    if let Some(id) = id {
+        ui.write(id, move |w, _| {
+            if let Some(w) = w.as_any_mut().downcast_mut::<WireWidget>() {
+                f(&mut w.wire);
+            }
+        });
     }
 }
 
@@ -358,7 +363,7 @@ fn with_scroll<R>(
 
 /// The wire button's `ButtonState` (`+0x388`).
 fn wire_state_bits(ui: &mut Ui, id: Option<NodeId>, set: bool, bits: u8) {
-    with_wire(ui, id, |w| {
+    with_wire(ui, id, move |w| {
         if let Some(b) = w.button.as_mut() {
             if set {
                 b.state |= bits;
@@ -1448,7 +1453,7 @@ impl PreferencesState {
             0,
             0,
         );
-        with_wire(ui, small, |w| {
+        with_wire(ui, small, move |w| {
             w.colour = GREY.to_le_bytes();
             w.wire_state2 |= 1;
         });
@@ -1811,7 +1816,7 @@ impl PreferencesState {
         let colour = if greyed { GREY } else { IDLE };
         text_colour(ui, self.c.opt_text[i], colour);
         text_colour(ui, self.c.small_button_text[i], colour);
-        with_wire(ui, self.c.small_button[i], |w| {
+        with_wire(ui, self.c.small_button[i], move |w| {
             w.use_colour = greyed;
             if let Some(b) = w.button.as_mut() {
                 if greyed {
@@ -1822,7 +1827,7 @@ impl PreferencesState {
             }
         });
         text_colour(ui, self.c.opt_toggle_text[i], colour);
-        with_button(ui, self.c.opt_toggle[i], |b| {
+        with_button(ui, self.c.opt_toggle[i], move |b| {
             b.use_colour = greyed;
             if greyed {
                 b.bits2 &= 0xfd;
@@ -1950,7 +1955,7 @@ impl PreferencesState {
                         c.small_button_text[index],
                         if same { GREY } else { IDLE },
                     );
-                    with_wire(ui, c.small_button[index], |w| {
+                    with_wire(ui, c.small_button[index], move |w| {
                         w.use_colour = same;
                         if let Some(b) = w.button.as_mut() {
                             if same {

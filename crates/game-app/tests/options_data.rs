@@ -33,6 +33,7 @@ use neuron_client::ui::controls::button::{ButtonWidget, ToggleButtonWidget};
 use neuron_client::ui::controls::scroll::UiScroll;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::controls::tooltip::Rollover;
+use neuron_client::ui::controls::wire::WireWidget;
 use neuron_client::ui::message::{ButtonAction, KeyMods, MouseButton};
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::services::UiServices;
@@ -585,6 +586,36 @@ fn a_slider_move_sets_its_option_and_the_cancel_takes_it_back() {
             .text_colour,
         palette::GREY
     );
+}
+
+/// The cancel button's own click greys it and takes no more clicks (PT312);
+/// the key map page, which does not grey it again, shows it so.
+#[test]
+fn the_cancel_buttons_own_click_greys_it() {
+    let Some((mut ui, mut nav, mut host, win, _)) = at_rest() else {
+        return;
+    };
+    let c = state(&ui, win).c.clone();
+    let cancel = c.cancel_button.unwrap();
+    let look = |ui: &Ui| {
+        let wire = &ui.widget::<WireWidget>(cancel).unwrap().wire;
+        let taken = wire.button.as_ref().unwrap().state & 4 != 0;
+        (wire.use_colour, wire.colour, taken)
+    };
+    let grey = palette::GREY.to_le_bytes();
+    assert_eq!(look(&ui), (true, grey, false));
+    property_scroll(&mut ui, c.opt_scroll[5], 70);
+    let moved = Property::ScrollChanged(c.opt_scroll[5].unwrap(), 70);
+    send(&mut ui, win, moved);
+    assert_eq!(look(&ui), (false, grey, true), "a change to take back");
+    ui.with_widget(cancel, (), |w, ui| {
+        let w = w.as_any_mut().downcast_mut::<WireWidget>().unwrap();
+        w.wire.activate(ui, cancel);
+    });
+    assert!(!state(&ui, win).dirty);
+    assert_eq!(look(&ui), (true, grey, false), "taken back");
+    go_to_page(&mut ui, &mut nav, &mut host, win, 0);
+    assert_eq!(look(&ui), (true, grey, false), "the key map page");
 }
 
 /// A toggle button's activation (the window hears 0x26, then the button
