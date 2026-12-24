@@ -633,19 +633,20 @@ question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
 closed by the owner).
 
 **The sky tour** (2026-12-24) looks at every system of `universe.ini` once in both
-clients: 53 places and three more with a sun behind an asteroid or debris field
-(PT216), in game-app's `tests/fixtures/sky_tour.txt`. It runs only on a dispatch with
-the input `sky`, alone: the usual port runs and comparisons are skipped, and of the
-C++ runs only group 1 is needed, whose `sun1` leaves the user folder the tour starts
-from (the owner's options). The job `sky-tour` writes each place into that folder's
-save, runs the line's script (`tests/fixtures/sky_tour/`) in the C++ client and then in
-the port, and compares a picture ahead and one behind (`tests/sky_tour.rs`) by record
-0004's metric. Both the whole picture's number and the one without the HUD's windows
-are printed; the second is judged, as the other space runs judge the HUD and its small
-text alone (D1731) can pass the metric. The scripts are not in
+clients: 53 places, three more with a sun behind an asteroid or debris field (PT216) and
+34 at the edges of the nebulae, in game-app's `tests/fixtures/sky_tour.txt`. It runs only
+on a dispatch with the input `sky`, alone: the usual port runs and comparisons are
+skipped, and of the C++ runs only group 1 is needed, whose `sun1` leaves the user folder
+the tour starts from (the owner's options). The job `sky-tour` writes each place into
+that folder's save, runs the line's script (`tests/fixtures/sky_tour/`) in the C++ client
+and then in the port, and compares a picture ahead and one behind (`tests/sky_tour.rs`)
+by record 0004's metric. Both the whole picture's number and the one without the HUD's
+windows are printed; the second is judged, as the other space runs judge the HUD and its
+small text alone (D1731) can pass the metric. The scripts are not in
 `CppSource/OutpostFrontier/oracle/`, and the C++ client's tour has a cache of its own, so
-a change of the tour does not run the four groups again. The estimate is about 17
-seconds a run, 35 minutes for both clients; no tour has run yet.
+a change of the tour does not run the four groups again. Three tours ran on 2026-12-24
+(51575902498, 51599013446 and 51634767477); the last had 90 places, with the nebulae's
+edges among them, and took an hour for both clients.
 
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
