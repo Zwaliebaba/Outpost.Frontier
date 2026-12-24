@@ -108,6 +108,10 @@ impl Server {
         }
     }
 
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
     pub fn wait_for(&mut self, prefix: &str) -> String {
         let end = Instant::now() + SERVER_WAIT;
         loop {
@@ -190,6 +194,14 @@ pub const LAUNCH: &str = "clickat ButtonControl1
 wait 150
 clickat RoomControl2
 waitscreen client 2 1800
+";
+
+/// From the room a landing ends in to the one the login ends in, where
+/// [`LAUNCH`] begins.
+pub const FROM_THE_DOCK: &str = "clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
 ";
 
 /// The dock of the first base, whose ring takes the player in.
@@ -283,6 +295,16 @@ impl Client {
             program: Program(child),
             out: dir,
         }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.program.0.id()
+    }
+
+    /// A file of the client's user folder, empty when it is not there.
+    pub fn user_file(&self, name: &str) -> String {
+        let bytes = std::fs::read(self.out.join("user").join(name)).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// The client's end, within a quarter of an hour.
