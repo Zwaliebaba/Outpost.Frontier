@@ -264,7 +264,8 @@ impl DebrisObject {
         self.remaining = r(e(self.remaining) - e(dt));
         if self.death_method == DeathMethod::Vanishing
             && !self.lod_near
-            && r(e(self.lifetime_max) - e(self.remaining)) > self.lifetime_min
+            // The difference stays on the x87 for the comparison.
+            && e(self.lifetime_max) - e(self.remaining) > e(self.lifetime_min)
         {
             self.remaining = 0.0;
         }
