@@ -4357,18 +4357,22 @@ fn a_faction_turns_on_the_player_and_shoots() {
         for _ in 0..100 {
             shoot(game, target);
             game.frames(5);
-            if ships(game, own).is_some_and(|s| s[&target].1 <= HOSTILE) {
+            let feels =
+                |s: BTreeMap<u32, (u32, f32)>| s.get(&target).is_none_or(|t| t.1 <= HOSTILE);
+            if ships(game, own).is_some_and(feels) {
                 break;
             }
         }
         game.frames(60);
         let after = agreed(game, own);
-        assert_eq!(after[&target].1, -1.0, "provoked");
+        // (The target may have docked since.)
+        assert!(after.get(&target).is_none_or(|t| t.1 == -1.0), "provoked");
         let friends = after.values().filter(|s| s.0 == faction);
         assert!(friends.clone().count() > 2 && friends.clone().all(|s| s.1 <= HOSTILE));
 
-        // Through the shield, which fills again meanwhile. (Left alone they
-        // destroy the ship; how long that takes hangs on the machine.)
+        // Through the shield, which fills again meanwhile. Left alone they
+        // destroy the ship; how long that takes hangs on the machine, and
+        // they may be done already.
         game.until("harm to the hull", |g| {
             let (server, client) = hull(g, own);
             server < Some(1.0) && server == client
@@ -4377,8 +4381,9 @@ fn a_faction_turns_on_the_player_and_shoots() {
             let mut remote = game.remote.borrow_mut();
             let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
             let mut cx = logic.cx();
-            let ship = cx.world.find(own).expect("the ship on the server");
-            game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+            if let Some(ship) = cx.world.find(own) {
+                game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+            }
         }
         game.respawn();
         let own = launch(game);
