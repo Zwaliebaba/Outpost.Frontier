@@ -6,7 +6,7 @@
 mod support;
 
 use game_sim::equip::{EquipKind, types};
-use game_sim::object::world::{ShipSpawn, WorldConfig, WorldEvent};
+use game_sim::object::world::{ShipSpawn, SolarSpawn, WorldConfig, WorldEvent};
 use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use neuron_core::id::create_id;
 use neuron_core::math::{Matrix, Transform, Vector};
@@ -1058,6 +1058,54 @@ fn a_scanner_in_a_zone_loses_its_interference_only() {
         assert!(world.scan_list(ship).contains(&near), "the ship 1 km off");
         assert!(world.scan_list(near).contains(&ship), "and the other way");
     }
+}
+
+/// PT281: `CSolar::init` puts a solar into its zone, so a cloud's
+/// interference hides it from a ship outside (`CEScanner::add_obj`), as it
+/// hides a ship.
+#[test]
+fn a_cloud_hides_the_solars_in_it() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no clouds");
+        return;
+    };
+    let system = create_id(b"fc06");
+    world.load_system(system);
+    let cloud = world
+        .data()
+        .universe
+        .system_zones(system)
+        .find(|z| z.nickname == create_id(b"Zone_fc06_Reppu_cloud"))
+        .expect("the zone")
+        .pos;
+    let mut platform = |at: Vector, name: &[u8]| {
+        let solar = SolarSpawn {
+            archetype: create_id(b"wplatform"),
+            nickname: create_id(name),
+            position: at,
+            orientation: Matrix::IDENTITY,
+            ..SolarSpawn::default()
+        };
+        world.spawn_solar(system, &solar).expect("the platform")
+    };
+    // High above the cloud, and one in it, each 1.9 km below its ship (the
+    // cloud is 15 km high).
+    let above = Vector::new(cloud.x, cloud.y + 60000.0, cloud.z);
+    let edge = Vector::new(cloud.x, cloud.y + 13500.0, cloud.z);
+    let hidden = platform(edge, b"hidden");
+    let open = platform(above, b"open");
+    world.build_solar_partition(system);
+    assert!(world.get(hidden).unwrap().simple.scanner_interference() > 0.3);
+    assert_eq!(world.get(open).unwrap().simple.scanner_interference(), 0.0);
+    let off = |at: Vector| Vector::new(at.x, at.y + 1900.0, at.z);
+    let outside = fighter(&mut world, system, off(edge));
+    let near = fighter(&mut world, system, off(above));
+    for _ in 0..15 {
+        world.step(system, 1.0 / 30.0);
+    }
+    assert_eq!(world.get(outside).unwrap().simple.zone, None);
+    assert!(world.scan_list(near).contains(&open), "in the open");
+    assert!(!world.scan_list(outside).contains(&hidden), "in the cloud");
 }
 
 /// PT280: an engine switched off ends its cruise and loses the charge

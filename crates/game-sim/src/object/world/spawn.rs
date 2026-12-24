@@ -1675,6 +1675,9 @@ impl World {
         }
         self.set_collisions(h, true);
         self.init_animations(h);
+        // `CSolar::init` ends with it: a solar stays in the zone it is made
+        // in, which hides it from scanners outside as it does a ship.
+        self.update_zones(h);
         Ok(h)
     }
 
