@@ -1177,9 +1177,9 @@ thread_local! {
     /// whether at the docking ring or without a dock.
     static LAND_SHIP_AFTER: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     /// The gate that ship docks with instead, to jump (PT257).
-    static JUMP_GATE: std::cell::Cell<Option<&str>> = const { std::cell::Cell::new(None) };
+    static JUMP_GATE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The mission's name of that ship; empty for the one nearest to it.
-    static JUMPER: std::cell::Cell<&str> = const { std::cell::Cell::new("") };
+    static JUMPER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     /// The server frames that ship was in the server's world after that.
     static JUMPED_STAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The server frames after that landing until the player's ship lands
