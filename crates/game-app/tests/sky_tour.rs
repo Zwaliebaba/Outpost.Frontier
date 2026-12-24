@@ -341,20 +341,28 @@ fn scene_records(dir: &Path, label: &str) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-/// A record without its `frame` and `instance`.
+/// A record without its `frame`, and of its `instance` only whether there is
+/// one (-1 is none): the engines number them differently, but an effect
+/// without one stands still at the system's centre (PT302).
 fn content(line: &str) -> String {
     let mut out = line.to_owned();
-    for key in ["frame", "instance"] {
-        if let Some(value) = raw(line, key) {
-            out = out.replacen(&format!("\"{key}\":{value}"), "", 1);
-        }
+    if let Some(value) = raw(line, "frame") {
+        out = out.replacen(&format!("\"frame\":{value}"), "", 1);
+    }
+    if let Some(value) = raw(line, "instance") {
+        let has = if value == "-1" { "none" } else { "one" };
+        out = out.replacen(
+            &format!("\"instance\":{value}"),
+            &format!("\"instance\":{has}"),
+            1,
+        );
     }
     out
 }
 
 /// What the two clients' records of a dump share: each kind's number in the
 /// C++ client and in the port, and how many of them are the same but for the
-/// frame and the engine's instance, which only number them.
+/// numbers of the frame and the engine's instance.
 fn records_line(cpp: &Path, port: &Path, label: &str) -> String {
     let (c, p) = (scene_records(cpp, label), scene_records(port, label));
     let kinds: BTreeSet<&String> = c.keys().chain(p.keys()).collect();
@@ -566,6 +574,19 @@ fn the_huds_rectangles_come_from_the_tree() {
     assert_eq!(name, "HUD_Status");
     assert_eq!(*rect, [632, 1013, 504, 761]);
     assert!(window_rects(TREE, "behind", (1024, 768)).is_empty());
+}
+
+/// The numbers the clients give frames and instances do not tell two records
+/// apart; that one has an instance and the other none does.
+#[test]
+fn a_record_keeps_whether_it_has_an_instance() {
+    let line = |frame, instance| {
+        content(&format!(
+            r#"{{"frame":{frame},"rec":"fxobj","instance":{instance},"radius":20}}"#
+        ))
+    };
+    assert_eq!(line(401, 77), line(402, 1204));
+    assert_ne!(line(401, 77), line(401, -1));
 }
 
 /// PT300: glass of the other library is found, though the HUD's rectangles
