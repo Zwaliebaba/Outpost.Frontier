@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use game_app::account_keys::{AccountKeys, RAW_KEY_LEN};
+use game_app::account_keys::{self, AccountKeys, RAW_KEY_LEN};
 use game_app::account_store::ClientAccount;
 use game_app::address_book::client_list::ClientServers;
 use game_app::address_book::query::NetStatusSource;
@@ -4809,6 +4809,59 @@ fn a_death_ends_a_trade_and_a_lane_ride() {
             wait(ann, bob, 60);
             dock(bob, entrance);
             both(ann, bob, "Bob's ride", 2500, |_, bob| left(bob) < 2700.0);
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Two games with one account: the second is told that the account is in
+/// use, which does not touch the first; once the first has left, the second
+/// joins and finds the character.
+#[test]
+fn an_account_is_in_use_until_its_player_leaves() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-account-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("first", Remote::real(server.clone()), |first, paths| {
+        to_the_server_page(first);
+        first.load_into_the_base_as("Ann");
+        first.stand_in_the_base();
+        let keys = load(&paths.file(account_keys::FILE_NAME)).unwrap();
+        let keys = keys.and_then(|t| account_keys::from_toml(&t)).unwrap();
+        let shared = Rc::clone(&first.remote);
+        run_on("second", shared, |second, paths| {
+            to_the_server_page(second);
+            let account = ClientAccount::new(keys, paths.clone());
+            second.cx.core.account = Some(Rc::new(RefCell::new(account)));
+            second.until("page's list", |g| g.find::<UiFastTable>().is_some());
+            second.choose_server();
+            let mut texts = TextCatalog::new();
+            texts.add_string(0x753, wide("in use")).unwrap();
+            let mut catalogs = TextCatalogs::new();
+            catalogs.register(Some(texts));
+            second.ui().catalogs = Some(Rc::new(catalogs));
+            for _ in 0..2 {
+                second.click(server_select::CMD_CONNECT);
+                assert_eq!(second.dismiss_error("refusal"), "in use");
+                second.until("server page", Game::on_server_page);
+                second.frames(30);
+                second.choose_server();
+            }
+
+            assert_eq!(first.players(), 1);
+            first.stand_in_the_base();
+            first.pause_menu(1);
+            first.character_page();
+            first.leave_character_page();
+            first.until("logout", |g| g.players() == 0);
+
+            second.click(server_select::CMD_CONNECT);
+            let page = second.character_page();
+            assert_eq!(second.characters(page).0, ["Ann"]);
+            second.load_the_first();
         });
     });
     let _ = fs::remove_dir_all(server);
