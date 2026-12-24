@@ -147,6 +147,23 @@ goes, this table and the tests of the rows it names are what is left of it.
 | `TypeSelect` and the menu's column | 0F | present |
 | Pages: single player's list, server, account, character, new character | 0F | present |
 
+## Compared by reading: answers the client never gives
+
+A part of the port asks its surroundings through a trait or a field, and a
+test's stand-in answers. If the running client forgets to, the default counts
+and no test fails (PT245). Searched by script on 2026-12-24 (stream D):
+
+- every trait method with a default body that no implementation outside the
+  tests overrides, in all crates: 21 traits. Where the default is empty the
+  C++ has nothing there either, or a row of
+  [divergences.md](divergences.md) says so (the scene scripts' queue D1705,
+  the input methods). One was a fault: the comm's question for a scene's
+  camera (PT245).
+- every field that is read and that only a test writes, in `game-app`,
+  `game-logic` and the interface toolkit. One was a fault without an effect:
+  a slider of the options that is locked during a game kept its colour and
+  its use; the original list locks only one, and it is not on the page.
+
 ## What P7.4 has to settle
 
 - The live job needs two C++ builds from the tag: `Oracle.exe` with its

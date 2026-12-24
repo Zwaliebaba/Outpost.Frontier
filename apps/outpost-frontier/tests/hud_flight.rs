@@ -4618,6 +4618,65 @@ fn the_close_command_asks_in_a_running_game() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT245 in the whole client: the comm is told that a scene's camera has the
+/// view from the frame it takes it until the scene has played, and not in
+/// ordinary flight.
+#[test]
+fn the_comm_knows_a_scenes_camera_while_it_has_the_view() {
+    use game_app::client_state::EnvironmentKind;
+    use game_app::space_camera_script::{ScriptRequest, SpaceCameraRequest};
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-scene-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let mut out = Vec::new();
+    for line in fs::read(&save).expect("the save").split(|&b| b == b'\n') {
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        if key.trim_ascii() == b"base" {
+            out.extend_from_slice(b"pos = -33267, 0, -26300\nrotate = 0, 0, 0\n");
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    fs::write(&save, out).expect("the save");
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.press_load();
+        game.until("space", |g| g.kind() == Some(EnvironmentKind::Space));
+        game.frames(120);
+        assert!(!game.cx.core.script_camera, "flight");
+        let me = {
+            let link = game.cx.core.link.as_ref().expect("the link");
+            let id = link.receiver.player.character_id;
+            let world = game.cx.core.session.as_mut().expect("the server").world();
+            world.find(id).expect("the player's ship")
+        };
+        let link = game.cx.core.link.as_mut().expect("the link");
+        let scene = SpaceCameraRequest::Script(ScriptRequest {
+            object: Some(me),
+            name: b"missions\\m01a\\m01a_fp7_01.thn".to_vec(),
+            transform: None,
+        });
+        link.receiver.player.space_scripts.push(scene);
+        game.frames(1);
+        assert!(game.cx.core.script_camera, "the scene's first frame");
+        let mut frames = 1;
+        while game.cx.core.script_camera && frames < 30 * 120 {
+            game.frames(1);
+            frames += 1;
+        }
+        println!("the scene's camera had the view for {frames} frames");
+        assert!(frames > 30, "the scene plays");
+        assert!(!game.cx.core.script_camera, "after the scene");
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT228 in the whole client: the ship dealer opens with the player's level
 /// unknown and nothing locked by it; the server's answer locks the ships
 /// above the level, and only those.

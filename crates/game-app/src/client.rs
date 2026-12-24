@@ -604,6 +604,9 @@ pub struct ClientCore<'a, C: Clock> {
     /// space camera) as the last space frame left it: its orientation's
     /// nine floats, then its position. The comm's voices pan by it.
     pub sound_listener: Option<[f32; 12]>,
+    /// `GetSpaceScriptCameraLatch` as the last space frame left it: a
+    /// scene's camera has the view, and no voice of the comm pans.
+    pub script_camera: bool,
     /// `SetClientMouseCursorDrawFlag(1)` was called.
     pub cursor_drawn: bool,
     /// The oracle's count of the HUD elements' renders
@@ -891,6 +894,7 @@ impl<'a, I: Interface, C: Clock> ClientContext<'a, I, C> {
                 unexplained_pause_logged: false,
                 timing_pause_logged: false,
                 sound_listener: None,
+                script_camera: false,
                 cursor_drawn: false,
                 oracle_hud_renders: 0,
                 story_star: crate::story_star_model::StoryStar::default(),
@@ -4948,6 +4952,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
         }
         let single_player = !self.core.multiplayer;
         let listener = self.core.sound_listener;
+        let script_camera = self.core.script_camera;
         let (interface, core) = (&mut self.interface, &mut self.core);
         let Some(link) = core.link.as_mut() else {
             return;
@@ -5019,6 +5024,7 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     ids: &catalog,
                     dynamic_comm_head,
                     listener,
+                    script_camera,
                     ids_text: &ids_text,
                     dispatches: Vec::new(),
                     instances: instances.as_deref_mut().map(|i| i as _),
@@ -6975,6 +6981,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         {
             space_state::take_script_requests(&mut app, link, session.world());
         }
+        cx.core.script_camera = app.script_latch;
         // Their letterbox and cursor at once, as `SetupSpaceScriptCamera`'s
         // activation sets them during the entry (`SetLetterboxTarget` under
         // the entry's opaque fade: the bars full; the script mode's cursor
@@ -7590,6 +7597,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .active()
             .is_some_and(crate::space_camera::SpaceCameraMode::is_hud_camera);
         let watching = watched.is_some() && hud_camera;
+        core.script_camera = app.script_latch;
         core.sound_listener = app.cameras.active_camera().map(|c| {
             let mut view = [0.0; 12];
             view[..9].copy_from_slice(&c.camera.world.to_words());
