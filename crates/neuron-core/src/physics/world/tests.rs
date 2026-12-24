@@ -403,6 +403,49 @@ fn a_body_is_solid_once_it_is_free() {
     }
 }
 
+/// PT333: a long body that spins beside a ball, whose centre stays, sweeps
+/// its end into the ball: the contact comes in the step whose turn brings
+/// them together, at the ball's side. (The cast alone, which holds the
+/// rotations, never saw the two meet.)
+#[test]
+fn a_turning_body_meets_in_the_step_of_its_turn() {
+    let mut world = PhysicsWorld::new(1, &constants());
+    let mut random = IvpRandom::default();
+    let rod = world.create_body(BodyDesc {
+        user_key: 1,
+        geometry: Geometry::cuboid(Vector::new(-10.0, -0.5, -0.5), Vector::new(10.0, 0.5, 0.5)),
+        parms: parms(10.0, b"rod"),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        pin_mass_center: false,
+    });
+    let rock = ball(&mut world, 2, 1.0, Vector::new(0.0, 0.0, 8.0));
+    world.deactivate(rock);
+    world.add_to_angular_velocity_os(rod, Vector::new(0.0, 1.5, 0.0));
+    // Where the rod points before each step, the ball at 90 degrees.
+    let mut turned = 0.0_f32;
+    let contact = (0..60).find_map(|_| {
+        let before = turned;
+        step(&mut world, &mut NoControllers, &mut random, 0.05);
+        let m = world.transform(rod).unwrap().1.m;
+        turned = m[2][0].abs().atan2(m[0][0].abs()).to_degrees();
+        world.collisions().first().map(|c| (before, turned, *c))
+    });
+    let (before, after, contact) = contact.expect("the rod reaches the ball");
+    // The rod's side, half a metre off its axis, touches a ball of 1 m at
+    // 8 m when the axis is asin(1.5 / 8) short of it.
+    let touch = 90.0 - (1.5_f32 / 8.0).asin().to_degrees();
+    assert!(before < touch, "{before} {touch} {after}");
+    assert!(
+        touch < before + 1.5 * 0.05_f32.to_degrees() + 0.1,
+        "{before} {touch}"
+    );
+    let p = contact.point;
+    let to_ball = Vector::new(p.x, p.y, p.z - 8.0);
+    let off = (to_ball.x * to_ball.x + to_ball.y * to_ball.y + to_ball.z * to_ball.z).sqrt();
+    assert!((off - 1.0).abs() < 0.05, "{off} from the ball's centre");
+}
+
 /// A piece of debris in a station's arm (bp1 f1452): a body of several
 /// shapes does not count as one that is in the way.
 #[test]
