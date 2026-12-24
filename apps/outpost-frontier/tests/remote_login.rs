@@ -58,7 +58,7 @@ use game_sim::protocol::fmtstr::{FmtValue, TAG_REP_INSTANCE};
 use game_sim::protocol::to_client::{
     CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
 };
-use game_sim::protocol::to_server::MunCollision;
+use game_sim::protocol::to_server::{GfSelectObject, MissionResponse, MunCollision};
 use game_sim::protocol::{
     ClientMessage, GAME_BUILD, MultiplayerToClient, MultiplayerToServer, ServerMessage, ToClient,
     ToServer,
@@ -3878,6 +3878,113 @@ fn a_kill_changes_the_players_standing() {
         for (faction, attitude) in &after {
             assert!((again[faction] - attitude).abs() < 1e-4, "{faction}");
         }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The bar of a base on a server, in the client that stands there: its news
+/// and jobs, a bribe taken (the money goes, the faction it is for thinks
+/// better of the player) and a rumour heard, which the server remembers.
+#[test]
+fn a_player_bribes_and_listens_in_a_bar() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    /// `ScriptBehavior`'s kinds (the cursors of `FCharacterObject::Slot10`).
+    const BRIBE: u32 = 1;
+    const RUMOR: u32 = 2;
+    let server = std::env::temp_dir().join(format!("outpost-bar-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("bar", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        {
+            let link = game.cx.core.link.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            let mut remote = game.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            game_logic::api::player::adjust_cash(&mut logic.cx(), id, 1_000_000).unwrap();
+        }
+        let base = game.cx.core.location.current_base;
+        let bar = {
+            let world = game.cx.core.session.as_ref().unwrap().world_ref();
+            let rooms = &world.data().bases.base(base).unwrap().rooms;
+            let mut rooms = rooms.iter().flatten();
+            let bar = rooms.find(|r| r.nickname.eq_ignore_ascii_case(b"bar"));
+            bar.unwrap().room_id
+        };
+        game.cx.core.location.queue_change(bar, 0.0, false);
+        game.frames(120);
+        assert_eq!(game.cx.core.location.current_room, bar);
+        {
+            let db = &game.cx.core.link.as_ref().unwrap().receiver.location;
+            let base = db.bases[&base].as_ref().unwrap();
+            assert!(!base.news.is_empty() && !base.mission_offers.is_empty());
+        }
+        // The characters who would say something of the kind: the key and
+        // the offer's argument and mission.
+        let who = |game: &Game<'_, '_>, kind: u32| -> Vec<(u32, u32, u32)> {
+            let db = &game.cx.core.link.as_ref().unwrap().receiver.location;
+            let room = db.rooms[&bar].state.as_ref().unwrap();
+            let characters = room.characters.values();
+            let said = characters.filter_map(|c| {
+                let behavior = room.script_behaviors.get(c.behavior_id)?;
+                let said = (c.key, behavior.field_224, behavior.field_228);
+                (behavior.field_220 == kind).then_some(said)
+            });
+            said.collect()
+        };
+        let send = |game: &mut Game<'_, '_>, message: ClientMessage| {
+            let link = game.cx.core.link.as_mut().unwrap();
+            link.send(ToServer::Client(message));
+            game.frames(60);
+        };
+        // What everyone thinks of the player, on the server.
+        let thoughts = |game: &Game<'_, '_>| -> Vec<f32> {
+            let link = game.cx.core.link.as_ref().unwrap();
+            let remote = game.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let id = link.receiver.login.connection_id;
+            let vibe = logic.logic.players.get(id).unwrap().rep_vibe;
+            let (vibes, reputation) = logic.world.vibe_store();
+            let groups = reputation.groups().map(|(id, _)| id);
+            groups
+                .map(|g| vibes.group_feelings_towards(vibe, g, reputation).1)
+                .collect()
+        };
+
+        let (key, field_00, mission_id) = who(game, BRIBE)[0];
+        let (money, before) = (purse(game), thoughts(game));
+        let select = |value| ClientMessage::GfSelectObject(GfSelectObject { value });
+        send(game, select(key));
+        assert_eq!(purse(game), money, "asked first");
+        let answer = MissionResponse {
+            field_00,
+            mission_id,
+            accepted: 1,
+        };
+        send(game, ClientMessage::MissionResponse(answer));
+        assert!(purse(game) < money, "paid");
+        let after = thoughts(game);
+        let mut both = before.iter().zip(&after);
+        // The faction paid for thinks of the player 0.6, its enemies less.
+        assert!(both.any(|(b, a)| *b < 0.6 && (a - 0.6).abs() < 1e-3));
+        assert!(before.iter().zip(&after).any(|(b, a)| a < b));
+        assert!(who(game, BRIBE).iter().all(|b| b.0 != key), "once");
+
+        let heard = |game: &Game<'_, '_>| {
+            let link = game.cx.core.link.as_ref().unwrap();
+            let remote = game.remote.borrow();
+            let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+            let players = &logic.content.state.players;
+            players[&link.receiver.login.connection_id].rumors.len()
+        };
+        let known = heard(game);
+        let teller = who(game, RUMOR)[0].0;
+        send(game, select(teller));
+        assert_eq!(heard(game), known + 1);
     });
     let _ = fs::remove_dir_all(server);
 }
