@@ -4189,3 +4189,51 @@ fn a_gates_radius_covers_its_doors() {
     let (core, station) = radii(true, b"space_factory01").unwrap();
     assert_eq!(station.to_bits(), core.to_bits());
 }
+
+/// `CShip::VerifyTarget`: a chosen part is dropped once it is destroyed,
+/// also a part that does not come off the ship (`ge_fighter2`'s middle wing
+/// has no `separable`).
+#[test]
+fn a_destroyed_part_is_no_sub_target() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no ship");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let hunter = fighter(&mut world, system, at);
+    let spawn = ShipSpawn::new(
+        create_id(b"ge_fighter2"),
+        0,
+        Vector::new(at.x, at.y, at.z - 300.0),
+        Matrix::IDENTITY,
+    );
+    let prey = world.spawn_ship(system, &spawn).expect("it spawns");
+    let groups = &world.get(prey).unwrap().as_equipped().unwrap().arch_groups;
+    let wing = groups
+        .iter()
+        .find(|g| !g.separable && g.root_instance.is_some());
+    let wing = wing.expect("the part that stays").id;
+    let chosen = |world: &mut World| {
+        world.verify_target(hunter);
+        world.get(hunter).unwrap().as_ship().unwrap().sub_target
+    };
+    world.command(hunter, Command::SetTarget(Some(prey), wing));
+    assert_eq!(chosen(&mut world), wing);
+    let entries = vec![DamageEntry {
+        sub_obj_id: wing,
+        hit_pts: 0.0,
+        fate: Fate::Separated,
+    }];
+    world.apply_damage_list(
+        prey,
+        &DamageList {
+            entries,
+            ..DamageList::default()
+        },
+    );
+    assert_ne!(chosen(&mut world), wing);
+}
