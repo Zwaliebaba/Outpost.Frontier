@@ -166,6 +166,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         lighting: LightingOptions {
             lighting: true,
             ambient: 0,
+            effects: false,
         },
         now: 0.0,
         draw_range: 20_000.0,
@@ -267,6 +268,7 @@ fn he01_draws_its_star_sphere_ships_and_solars() {
         LightingOptions {
             lighting: true,
             ambient: 0,
+            effects: false,
         },
         0.0,
     );
@@ -387,6 +389,7 @@ fn the_pilots_are_drawn_before_their_ships() {
         lighting: LightingOptions {
             lighting: true,
             ambient: 0,
+            effects: false,
         },
         now: 0.0,
         draw_range: 20_000.0,
@@ -643,6 +646,7 @@ fn the_cockpit_is_drawn_behind_what_follows_it() {
         lighting: LightingOptions {
             lighting: true,
             ambient: 0,
+            effects: false,
         },
         now: 0.0,
         draw_range: 20_000.0,

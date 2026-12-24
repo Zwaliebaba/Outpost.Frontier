@@ -8108,6 +8108,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             let lighting = crate::scene_lights::LightingOptions {
                 lighting: interface.game_option(crate::scene_lights::OPT_LIGHTING) != 0,
                 ambient: interface.game_option(crate::scene_lights::OPT_AMBIENT),
+                effects: 1.0 - f64::from(app.effects.walk.generic_effect_perf) >= 0.999,
             };
             #[allow(clippy::cast_possible_truncation)]
             let now = core.clock.elapsed() as f32;
@@ -8314,10 +8315,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     let mut view_camera = camera.camera;
                     view_camera.view_transform()
                 };
-                for (id, radius, lighting) in &app.scene.light_notes {
+                for (id, radius, flag, lighting) in &app.scene.light_notes {
                     run.script
                         .scene_record(crate::oracle::environment::object_light_line(
-                            frame, *id, *radius, lighting, &view,
+                            frame, *id, *radius, *flag, lighting, &view,
                         ));
                 }
             }

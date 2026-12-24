@@ -218,6 +218,7 @@ mod tests {
             lighting: LightingOptions {
                 lighting: true,
                 ambient: 5,
+                effects: false,
             },
             now: 0.0,
             draw_range: 20_000.0,

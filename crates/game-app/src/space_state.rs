@@ -6143,6 +6143,7 @@ mod tests {
         let options = crate::scene_lights::LightingOptions {
             lighting: true,
             ambient: 0,
+            effects: false,
         };
         let base = app.scene.base_ambient();
         let pass = |field: &_, app: &mut SpaceApp| {

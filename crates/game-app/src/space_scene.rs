@@ -815,9 +815,9 @@ pub struct SpaceScene {
     /// before its scene's oracle records).
     pub jump_arm: bool,
     /// The last update's lighting of each drawn object, with
-    /// [`SpaceScene::record`] on: its id, the radius the lights were
-    /// collected with and the lighting (the oracle's `objlight`, PT15).
-    pub light_notes: Vec<(u32, f32, ModelLighting)>,
+    /// [`SpaceScene::record`] on: its id, the radius and the flag the lights
+    /// were collected with and the lighting (the oracle's `objlight`, PT15).
+    pub light_notes: Vec<(u32, f32, bool, ModelLighting)>,
     /// The split pieces whose entries the last update made, with
     /// [`SpaceScene::record`] on (the port-only `piecemodel`, PT48).
     pub piece_notes: Vec<PieceNote>,
@@ -1827,6 +1827,7 @@ impl SpaceScene {
                     physical.map_or(entry.extent, |(r, _)| r)
                 };
                 let pos = pose.position.to_words();
+                let light_flag = frame.lighting.effects_light(type_bits);
                 // `FClientShipGameobj::Slot184`: the player's ship in the
                 // tunnel has its jump's ambient and light alone.
                 let lighting = if frame.jump_tunnel && frame.player == Some(key) {
@@ -1842,7 +1843,7 @@ impl SpaceScene {
                     self.lights.object_lighting_in(
                         pos,
                         light_radius,
-                        false,
+                        light_flag,
                         self.base_ambient,
                         frame.lighting,
                         frame.now,
@@ -1868,12 +1869,8 @@ impl SpaceScene {
                     },
                 );
                 // `GameobjSubmitDraw` lights (and the oracle's `objlight`
-                // records) only an object its LOD pick finds in the view
-                // (`ClassifySphere` at 3 or above).
-                let in_view = pass_camera.as_ref().is_none_or(|(view, camera)| {
-                    let centre = transform_xform(view, pick_centre);
-                    camera.classify_sphere([centre.x, centre.y, centre.z], pick_radius) >= 3
-                });
+                // records) only an object its LOD pick finds in the view:
+                // the ones queued, a far solar by its own far plane.
                 // `FClientShipGameobj::Slot188`'s pilot: with `SHIPS` on and
                 // the LOD's low word 3 or above and its high word below 1
                 // (the object swept), the lighting again (`Slot184`, which
@@ -1883,9 +1880,13 @@ impl SpaceScene {
                 if let Some(p) = entry.pilot.as_mut() {
                     let show = options.ships && entry.swept;
                     if show {
-                        if self.record && in_view {
-                            self.light_notes
-                                .push((object.id, light_radius, lighting.clone()));
+                        if self.record && queued {
+                            self.light_notes.push((
+                                object.id,
+                                light_radius,
+                                light_flag,
+                                lighting.clone(),
+                            ));
                         }
                         models.set_model_lighting(p.model, Some(lighting.clone()));
                         match entry.cloaked {
@@ -1913,9 +1914,9 @@ impl SpaceScene {
                         p.visible = show;
                     }
                 }
-                if self.record && in_view {
+                if self.record && queued {
                     self.light_notes
-                        .push((object.id, light_radius, lighting.clone()));
+                        .push((object.id, light_radius, light_flag, lighting.clone()));
                 }
                 models.set_model_lighting(model, Some(lighting));
             } else if let Some(p) = entry.pilot.as_mut()
@@ -2587,6 +2588,7 @@ mod tests {
             lighting: LightingOptions {
                 lighting: false,
                 ambient: 0,
+                effects: false,
             },
             now: 0.0,
             draw_range: 20_000.0,
@@ -4151,6 +4153,44 @@ mod tests {
             view.cloak.set(0.5);
             scene.update(&mut models, &frame(&objects, &view, ALL));
             assert_eq!(models.envmaps.last(), Some(&(model, None)));
+        }
+    }
+
+    /// PT299: `GameobjUpdateDrawLighting`: with the effects at full detail
+    /// their lights (an explosion's here) light the ships and stations
+    /// near them, never a planet; below it no object.
+    #[test]
+    fn the_effects_lights_light_the_objects_at_full_detail() {
+        let view = View(vec![
+            (1, pose(100.0, 5.0, 0), b"ship.cmp"),
+            (2, pose(120.0, 5.0, 0x100), b"station.cmp"),
+            (3, pose(140.0, 5.0, 2), b"planet.sph"),
+        ]);
+        let mut objects = ClientObjects::default();
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(2, ClientObjectKind::Solar), &view);
+        objects.register(object(3, ClientObjectKind::Solar), &view);
+        let mut effects = crate::game_light::GameLights::default();
+        effects.create_point([110.0, 0.0, 0.0], [255, 128, 0], 60.0);
+        for (full, want) in [
+            (true, [(1, true, 1), (2, true, 1), (3, false, 0)]),
+            (false, [(1, false, 0), (2, false, 0), (3, false, 0)]),
+        ] {
+            let mut scene = SpaceScene {
+                record: true,
+                ..SpaceScene::default()
+            };
+            scene.lights.game = effects.enabled_lights();
+            let mut f = frame(&objects, &view, ALL);
+            f.lighting.lighting = true;
+            f.lighting.effects = full;
+            scene.update(&mut Models::default(), &f);
+            let lit: Vec<_> = scene
+                .light_notes
+                .iter()
+                .map(|(id, _, flag, lighting)| (*id, *flag, lighting.lights.len()))
+                .collect();
+            assert_eq!(lit, want, "full detail: {full}");
         }
     }
 
