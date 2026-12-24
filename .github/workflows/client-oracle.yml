@@ -2008,8 +2008,9 @@ jobs:
           artifact: client-oracle-stage
           path: ${{ runner.temp }}/stage
       - name: Write each place's user folder
-        # sky\start\<run>: sun1's starting folder with its save moved to the place. Both clients' runs
-        # start from it.
+        # sky\start\<run>: sun1's starting folder with its save moved to the place and without its
+        # story mission, as FreeSave leaves it out: Mission 1A's four ships would come along and
+        # stand at their old coordinates in every system. Both clients' runs start from it.
         shell: pwsh
         run: |
           $sky = "$env:RUNNER_TEMP\sky"
@@ -2023,9 +2024,11 @@ jobs:
             Copy-Item $from $user -Recurse -Force
             $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
             if (-not $save) { throw "${name}: no AutoSave.fl" }
+            $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnRandEncSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
             $section = ''; $set = 0
             $lines = foreach ($line in Get-Content $save.FullName) {
               if ($line -match '^\s*\[(.+)\]') { $section = $Matches[1] }
+              if ($section -match $drop) { continue }
               if ($section -ne 'Player') { $line }
               elseif ($line -match '^\s*system\s*=') { "system = $system"; $set++ }
               elseif ($line -match '^\s*pos\s*=') { "pos = $pos"; $set++ }
@@ -2033,6 +2036,7 @@ jobs:
               else { $line }
             }
             if ($set -ne 3) { throw "${name}: $set of system, pos and rotate in the save's [Player]" }
+            $lines += '[StoryInfo]', 'ship_bought = false', 'Mission = No_Mission', 'MissionNum = 4', 'delta_worth = 100000000.000000', 'debug = 0', ''
             $lines | Set-Content -Encoding ascii $save.FullName
             # The newest save is the one the script loads.
             $save.LastWriteTime = Get-Date
@@ -2044,7 +2048,7 @@ jobs:
         id: cpp-sky
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-sky-v1-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/sky_tour.txt', 'crates/game-app/tests/fixtures/sky_tour/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-sky-v2-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/sky_tour.txt', 'crates/game-app/tests/fixtures/sky_tour/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/sky/cpp
       - name: Run the C++ client's tour
         # A warm-up first (menu_walk.txt from a fresh per-user state), as in the save-interchange
