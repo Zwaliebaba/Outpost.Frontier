@@ -162,6 +162,18 @@ const SURFACE_SLOTS: usize = 3;
 const SURFACE_REPLACE_CEILING: f32 = 100.0;
 
 impl HitEffects {
+    /// The server's reap handed an object over to the client (O64): its
+    /// bits follow it from `old` to `new`.
+    pub fn follow_hand_over(
+        &mut self,
+        old: game_sim::object::ObjHandle,
+        new: game_sim::object::ObjHandle,
+    ) {
+        if let Some(bits) = self.ship_hits.remove(&old) {
+            self.ship_hits.insert(new, bits);
+        }
+    }
+
     /// The bits `ship` holds for the shake, cleared
     /// (`HudCameraUpdateShake`'s reads of bits 0 and 1).
     pub fn take_ship_hits(

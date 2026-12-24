@@ -837,6 +837,26 @@ impl WeaponsFx {
         }
     }
 
+    /// The server's reap handed an object over to the client (O64): its
+    /// launchers keep their wrappers under its new handle, as its other
+    /// equipment does ([`crate::equip_fx`]), and the player's ship its
+    /// answer to a refused shot.
+    pub fn follow_hand_over(&mut self, old: ObjHandle, new: ObjHandle) {
+        fn moved<T>(map: &mut BTreeMap<(ObjHandle, SubObjId), T>, old: ObjHandle, new: ObjHandle) {
+            let ids: Vec<_> = map.keys().filter(|k| k.0 == old).map(|k| k.1).collect();
+            for id in ids {
+                if let Some(state) = map.remove(&(old, id)) {
+                    map.insert((new, id), state);
+                }
+            }
+        }
+        moved(&mut self.launchers, old, new);
+        moved(&mut self.sparks, old, new);
+        if self.fire_failed.ship == Some(old) {
+            self.fire_failed.ship = Some(new);
+        }
+    }
+
     /// The launchers' per-frame update (`FCliGunFx::Update`): a gun's
     /// turret voice starts its sound while `IsJointInMotion` answers true,
     /// and is otherwise stopped and posed on no instance. (The sparks of a
