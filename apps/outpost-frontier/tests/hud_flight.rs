@@ -1645,13 +1645,6 @@ fn the_intro_enters_its_base_without_the_server_and_new_game_leaves_it() {
         return;
     };
     let run_dir = root.join("c1");
-    if !run_dir.join("tree.jsonl").exists() {
-        println!(
-            "notice: {} has no run c1; it was not compared",
-            root.display()
-        );
-        return;
-    }
     let menu_records = |lines: &[String]| -> Vec<String> {
         compare::session_records(lines)
             .lines
@@ -1696,13 +1689,7 @@ fn the_intro_scene_runs_behind_the_load_game_page() {
         return;
     };
     let (user, run_dir) = (root.join("s2").join("user"), root.join("l1"));
-    if !user.exists() || !run_dir.join("rand.jsonl").exists() {
-        println!(
-            "notice: {} has no runs s2 and l1; nothing was compared",
-            root.display()
-        );
-        return;
-    }
+    assert!(user.exists(), "{} has no run s2", root.display());
     neuron_core::rng::log_draws(true);
     let run = run_client("load_game.txt", "intro-load", &user);
     neuron_core::rng::log_draws(false);
@@ -2600,6 +2587,8 @@ struct ProbeOut {
     rocks_down: usize,
     /// The bullets in the world after each frame.
     bullets: BulletCount,
+    /// What became of the shots' trails.
+    trails: TrailCount,
     /// The switches to another system made after a frame's draw.
     switches: usize,
     /// The lines of the tractor's beam in each frame that had one.
@@ -2624,6 +2613,49 @@ struct ProbeOut {
     /// frame ticked the mixer with (space's active camera, a base's room
     /// camera), and those where it was elsewhere (PT73).
     listener: ListenerCheck,
+}
+
+/// [`ProbeOut::trails`].
+#[derive(Debug, Default)]
+struct TrailCount {
+    /// The beams of the client's bolts after the last frame, each with the
+    /// frame it was first seen in.
+    flying: Vec<(neuron_client::render::effects::set::EffectId, u32)>,
+    /// The bolts that ended before any shot's life was over, so by a hit.
+    hits: usize,
+    /// Those of them whose beam was still shown after that frame.
+    hits_shown: usize,
+    /// The bolts that ended later and whose beam was still shown: it fades.
+    fading: usize,
+}
+
+impl TrailCount {
+    fn count(&mut self, app: &game_app::space_state::SpaceApp, frame: u32) {
+        let shown = |id| {
+            let beam = app.effects.beams.get(id);
+            beam.is_some_and(|b| b.base.flags & 2 == 0)
+        };
+        let bolts = app.weapons.bolts.iter().filter_map(|b| b.beam.beam_alloc);
+        let now: Vec<_> = bolts
+            .map(|id| {
+                let seen = self.flying.iter().find(|(i, _)| *i == id);
+                (id, seen.map_or(frame, |(_, f)| *f))
+            })
+            .collect();
+        for (id, since) in &self.flying {
+            if now.iter().any(|(i, _)| i == id) {
+                continue;
+            }
+            // The guns' shots live 0.8 s and more, 24 frames.
+            if frame - since < 20 {
+                self.hits += 1;
+                self.hits_shown += usize::from(shown(*id));
+            } else {
+                self.fading += usize::from(shown(*id));
+            }
+        }
+        self.flying = now;
+    }
 }
 
 /// [`ProbeOut::bullets`].
@@ -2731,6 +2763,7 @@ fn fly_probe_with(
             removed: Vec::new(),
             rocks_down: 0,
             bullets: BulletCount::default(),
+            trails: TrailCount::default(),
             switches: 0,
             beams: Vec::new(),
             holds: Vec::new(),
@@ -2751,6 +2784,7 @@ fn fly_probe_with(
     }
     let mut rocks_down = 0;
     let mut bullets = BulletCount::default();
+    let mut trails = TrailCount::default();
     let mut switches = 0;
     let mut beams = Vec::new();
     let mut holds = Vec::new();
@@ -2968,6 +3002,7 @@ fn fly_probe_with(
         }
         if let Some(app) = states.space_app() {
             camera = (app.cameras.active(), cx.core.cinema.letterbox.target);
+            trails.count(app, f);
             let drawn = &app.effects.tractor_beams;
             beams.extend(drawn.first().map(|b| b.lines.len()));
         }
@@ -3379,6 +3414,7 @@ fn fly_probe_with(
         removed,
         rocks_down,
         bullets,
+        trails,
         switches,
         beams,
         holds,
@@ -3892,6 +3928,12 @@ fn a_spent_bullet_leaves_the_world() {
     let count = &run.bullets;
     assert!(count.most > 0, "{count:?}");
     assert_eq!(count.kept, 0, "{count:?}");
+    // PT153: the beam of a shot that hit is gone in the frame of the hit;
+    // that of one that missed fades where the shot ended.
+    let trails = &run.trails;
+    println!("{} hits, {} faded", trails.hits, trails.fading);
+    assert!(trails.hits > 0 && trails.fading > 0, "{trails:?}");
+    assert_eq!(trails.hits_shown, 0, "{trails:?}");
 }
 
 /// PT94: a rock shot by another is out of play as well and gives nothing.

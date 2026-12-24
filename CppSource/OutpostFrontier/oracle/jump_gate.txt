@@ -7,7 +7,9 @@
 # asks for the switch of the system 211 frames later and leaves the tunnel 91 frames after that,
 # in he03. The tunnel's path, width, twist and colours are 72 rand() draws, the first of the frame
 # in which the jump starts (frame 755); the ships about the gate fight, and by then the two clients'
-# rand() sequences have parted (D852). `srand` gives both the same tunnel.
+# rand() sequences have parted (D852). `srand` gives both the same tunnel. Its light also flickers
+# with five draws a frame, after the fight's, so the ship's light in the two shots before the switch
+# stays a matter of chance; the shot after it has the arrival's numbers.
 # The picture fades to white over the 45 frames before the switch and back over the 45
 # after it. The shots lie away from that: one with the gate's rings as the jump starts (23 frames
 # before the tunnel), two in the tunnel before the switch (57 and 117 frames in), one after it (30
@@ -39,7 +41,18 @@ wait 80
 dump jump-tunnel
 wait 60
 dump jump-tunnel-later
-wait 155
+# The arrival's draws. The server puts the ship on a circle of 500 about the gate it arrives at, at
+# one random angle, and then makes the ships there. The frame after the switch draws the same count
+# before that angle whatever went on in the old system, so with the same number at its beginning
+# both clients arrive at the same place among the same ships. IT HIDES NOTHING BEFORE THE SWITCH:
+# up to here every record is compared with the numbers the run itself has drawn, and the clients'
+# different order (D852) shows there. A difference after it has a cause to look for: the numbers that
+# went apart before no longer make one.
+# shipview: the player's place and attitude from the switch to the last picture, in the log.
+waitframe 1012
+srand 1
+shipview player 185
+wait 60
 dump jump-tunnel-in
 wait 125
 dump jump-arrival

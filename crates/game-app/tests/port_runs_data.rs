@@ -36,7 +36,7 @@
 //! effect or decision shows, and the one in which a draw goes to another
 //! caller, where an order changed (D852). It judges nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -343,6 +343,117 @@ fn compare_stream(
     verdict.passes()
 }
 
+/// The frame of the script's last `srand` line.
+fn last_seed(session: &[String]) -> Option<u32> {
+    let line = |l: &&String| {
+        l.contains("\"rec\":\"script\"")
+            && l.contains("\"text\":\"srand ")
+            && l.contains("\"ok\":true")
+    };
+    session.iter().rfind(line).map(|l| record_frame(l))
+}
+
+/// The `iclient.jsonl` calls and the `shipview` records of the frames from
+/// `from`, the script's last `srand`, to `until`: both clients draw the
+/// same numbers again from there. Compared frame by frame, as the frames
+/// before may have left more records in one of them, and the first two may
+/// still hold the last calls of what went on there. Without [`RUNNING_ON`].
+fn report_from_seed(port: &Path, cpp: &Path, from: u32, until: u32) {
+    for (file, kind) in [
+        ("iclient.jsonl", "\"m\":"),
+        ("ai.jsonl", "\"rec\":\"shipview\""),
+    ] {
+        let frames = |dir: &Path| {
+            let mut frames: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+            let all = if dir.join(file).exists() {
+                lines(dir, file)
+            } else {
+                Vec::new()
+            };
+            for l in all.iter().filter(|l| l.contains(kind)) {
+                let at = port_runs::record_frame(l).filter(|f| (from..=until).contains(f));
+                if let Some(at) = at {
+                    frames.entry(at).or_default().push(without_running_on(l));
+                }
+            }
+            frames
+        };
+        let (port, cpp) = (frames(port), frames(cpp));
+        if cpp.is_empty() {
+            continue;
+        }
+        let none = Vec::new();
+        let (mut both, mut order, mut alone) = (0, Vec::new(), Vec::new());
+        let at: BTreeSet<u32> = port.keys().chain(cpp.keys()).copied().collect();
+        for f in at {
+            let port = port.get(&f).unwrap_or(&none);
+            let mut left: Vec<&String> = cpp.get(&f).unwrap_or(&none).iter().collect();
+            let before = alone.len();
+            for l in port {
+                if let Some(k) = left.iter().position(|c| *c == l) {
+                    left.remove(k);
+                    both += 1;
+                } else {
+                    alone.push(format!("port: {l}"));
+                }
+            }
+            alone.extend(left.iter().map(|l| format!("C++:  {l}")));
+            if alone.len() == before && cpp.get(&f) != Some(port) {
+                order.push(f);
+            }
+        }
+        println!(
+            "{file} from the last srand, frame {from}, to frame {until}: {both} records in both; \
+             {} in one of them; the same in another order in frames {order:?}",
+            alone.len()
+        );
+        for l in alone.iter().take(shown(false)) {
+            println!("    {l}");
+        }
+    }
+}
+
+/// Fields that go on from before the last `srand`: a call's count since the
+/// start, and a body's core state with its environment's countdown and own
+/// random number (`shipview`).
+const RUNNING_ON: &[&str] = &["seq", "movement", "movement_check", "ivp_seed"];
+
+/// A record without the integers of [`RUNNING_ON`].
+fn without_running_on(line: &str) -> String {
+    let mut line = line.to_owned();
+    for key in RUNNING_ON {
+        let key = format!(",\"{key}\":");
+        if let Some(at) = line.find(&key) {
+            let rest = &line[at + key.len()..];
+            let end = rest.find([',', '}']).unwrap_or(rest.len());
+            line = format!("{}{}", &line[..at], &rest[end..]);
+        }
+    }
+    line
+}
+
+#[test]
+fn the_records_after_the_last_srand_go_without_what_runs_on() {
+    let session = [
+        r#"{"frame":5,"rec":"script","line":3,"text":"srand 1","ok":true,"note":""}"#,
+        r#"{"frame":9,"rec":"script","line":4,"text":"srand 1","ok":true,"note":""}"#,
+        r#"{"frame":10,"rec":"script","line":5,"text":"srand","ok":false,"note":"usage"}"#,
+    ]
+    .map(str::to_owned);
+    assert_eq!(last_seed(&session), Some(9));
+    assert_eq!(last_seed(&session[2..]), None);
+    assert_eq!(
+        without_running_on(r#"{"frame":9,"seq":17,"slot":4,"m":"X","a":{}}"#),
+        r#"{"frame":9,"slot":4,"m":"X","a":{}}"#
+    );
+    assert_eq!(
+        without_running_on(
+            r#"{"frame":9,"rec":"shipview","id":10,"strafe":0,"movement":-1,"movement_check":18,"ivp_seed":7}"#
+        ),
+        r#"{"frame":9,"rec":"shipview","id":10,"strafe":0}"#
+    );
+}
+
 /// The differing records a comparison prints: 8 for a judged run, 64 for
 /// a reported one (a play-test trace lists them all).
 fn shown(judged: bool) -> usize {
@@ -381,6 +492,9 @@ fn compare_run(root: &Path, run: &PortRun, masks: &[PortRunMask], judged: bool) 
         equal &= compare_stream(
             &port, &cpp, run, *stream, port_until, cpp_until, masks, judged,
         );
+    }
+    if !judged && let Some(from) = last_seed(&cpp_session) {
+        report_from_seed(&port, &cpp, from, cpp_until);
     }
     let heights = std::env::var_os("OUTPOST_CLIENT_ORACLE_MASK_HEIGHTS").is_none();
     for label in &run.trees {
