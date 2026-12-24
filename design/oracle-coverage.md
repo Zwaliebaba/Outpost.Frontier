@@ -153,6 +153,22 @@ launch after a landing in the middle of a fight in Mission 9 (PT324). Played
 again on 2026-12-24 with the NPC's mines (PT332), all missions pass; the last
 line of a run counts the mines and names who dropped them.
 
+### Names of the data that no model holds
+
+Names in the original's data that no model holds are gaps of the original:
+both clients pass them by in the same way. Checked on 2026-12-24 by a program
+over all archetype, fuse, loadout and dealer files (stream A); the loadouts
+and the dealers' goods have none.
+
+- `freeport7`: `dock1` to `dock8`, and `glass01` to `glass03` of its dome
+  (`SOLAR/solararch.ini`).
+- Eight groups that a fuse destroys on an object without them: four of
+  `ge_liner` with the prison ship's fuse, `clamp02` of `ge_lifter`,
+  `trans_mid` of `mission02_burning_transport`, and `li_engine01` of
+  `suprise_transport` and `suprise_transport_large`.
+- 65 pairs of a fuse and a hardpoint, mostly fuses that several ships share
+  and one of them lacks the hardpoint.
+
 ## Compared by reading: the commands each window takes
 
 No comparison run presses every key, so the handlers were compared class by
