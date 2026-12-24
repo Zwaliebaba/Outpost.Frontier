@@ -46,10 +46,13 @@ pub const CAUSE_GUN: DamageCause = 1;
 pub const CAUSE_MISSILE: DamageCause = 2;
 /// `DamageCause::Mine`.
 pub const CAUSE_MINE: DamageCause = 3;
-/// `DamageCause::Collision`.
+/// `DamageCause::Collision`: the explosion of an object that is destroyed
+/// (`EqObj::explode`, a container's, a counter-measure's).
 pub const CAUSE_COLLISION: DamageCause = 4;
-/// `DamageCause::Explosion`.
+/// `DamageCause::Explosion`: a guided munition's.
 pub const CAUSE_EXPLOSION: DamageCause = 5;
+/// A shield battery's list (`EqObj::use_shield_batteries`).
+pub const CAUSE_SHIELD_BATTERY: DamageCause = 0x13;
 
 /// `DamageEntry` (0xc bytes).
 #[derive(Clone, Copy, Debug, PartialEq)]

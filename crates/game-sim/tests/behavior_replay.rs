@@ -1006,9 +1006,7 @@ fn restore(m: &mut ManagerState, r: &ManagerRecord, t: &AiTick, graphs: &StateGr
         m.flags_1c8 = flags;
     }
     if let Some(sys) = &r.sys {
-        let clamp = m.sys.targeting.enemy_clamp;
         m.sys.targeting = sys.targeting.clone();
-        m.sys.targeting.enemy_clamp = clamp;
         m.sys.timers = sys.timers.clone();
         let player = m.sys.guns.cm.player;
         m.sys.guns = sys.guns.clone();
@@ -1101,8 +1099,7 @@ fn state_diff(m: &ManagerState, face: Option<&FaceRecord>, theirs: &ManagerRecor
         out.push(format!("flags_1c8 oracle {flags} rust {}", m.flags_1c8));
     }
     if let Some(sys) = &theirs.sys {
-        let mut targeting = m.sys.targeting.clone();
-        targeting.enemy_clamp = sys.targeting.enemy_clamp;
+        let targeting = m.sys.targeting.clone();
         let mut guns = m.sys.guns.clone();
         guns.cm.player = sys.guns.cm.player;
         let ours = SysRecord {

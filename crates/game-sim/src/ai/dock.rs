@@ -758,7 +758,7 @@ impl DockBehavior {
 
         let mut aborted = false;
         if self.mode != 0xc {
-            let health = self.watched_view(cx).map_or(1.0, |v| v.hit_points.0);
+            let health = self.watched_view(cx).map_or(1.0, |v| v.status());
             if !(health > 0.0) {
                 aborted = true;
             }
@@ -1079,7 +1079,7 @@ impl<W: AiEnv + ?Sized> Behavior<W> for DockBehavior {
                 return EvaluateResult::Skip;
             }
         }
-        if !(candidate.hit_points.0 > 0.0) {
+        if !(candidate.status() > 0.0) {
             return EvaluateResult::Skip;
         }
         if len_sq_xyz(candidate.velocity) < e(0.3f32) {
@@ -1104,7 +1104,7 @@ impl<W: AiEnv + ?Sized> Behavior<W> for DockBehavior {
             return 3;
         }
         if cx.own().is_some_and(|v| v.is_player) && self.lane() {
-            if target.hit_points.0 > 0.0 {
+            if target.status() > 0.0 {
                 self.flag_39b = 0;
             } else if self.flag_39b == 0 {
                 self.flag_39b = 1;

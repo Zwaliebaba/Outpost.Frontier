@@ -37,7 +37,7 @@ use neuron_server::controller::ControllerId;
 
 use super::players::{self, PlayerShip, PlayerState};
 use super::space_paths::{self, NnPathLeg};
-use super::{ContentTables, Instance, bases, data_source, router::Router, systems};
+use super::{ContentTables, Instance, bases, data_source, router::Router, ships, systems};
 use crate::api;
 use crate::api::ai::{BaseOp, CallbackArg, Op, SetPersonalityParams};
 use crate::events::ControllerMessage;
@@ -609,9 +609,9 @@ pub fn load_game(cx: &mut Cx<'_>, reader: &mut IniReader) {
     cx.logic.content.state.system_paths = paths;
 }
 
-/// The `TradelaneEnter` case (`:680-720`): a ship of the system record
-/// (a player's ship; the NPC ships are P3.6c's) that enters the lane of
-/// the entry ring travels towards the last ring when the entry comes
+/// The `TradelaneEnter` case (`:680-720`): a ship of the system record, a
+/// player's or an NPC's (PT165), that enters the lane of the entry ring
+/// travels towards the last ring when the entry comes
 /// before the target ring (an unsigned compare of their indices, -1 for a
 /// ring not on the lane), else towards the first; its lane pair is set and
 /// it joins the lane's ships in that direction. Nothing for an entry ring
@@ -620,7 +620,7 @@ fn tradelane_enter(cx: &mut Cx<'_>, ship: u32, entry: u32, target: u32, system: 
     let Some(record) = cx.logic.content.state.systems.get(&system) else {
         return;
     };
-    let Some(player) = systems::find_player_ship(cx, record, ship) else {
+    let Some(key) = ships::find_in_system(cx, system, ship) else {
         return;
     };
     let Some(rings) = record.lane_rings_of_ring(entry) else {
@@ -646,14 +646,7 @@ fn tradelane_enter(cx: &mut Cx<'_>, ship: u32, entry: u32, target: u32, system: 
     } else {
         (rings[0].object, -1)
     };
-    if let Some(s) = cx
-        .logic
-        .content
-        .state
-        .players
-        .get_mut(&player)
-        .and_then(|p| p.ship.as_mut())
-    {
+    if let Some(s) = ships::base_mut(&mut cx.logic.content.state, key) {
         s.lane_entry = entry;
         s.lane_end = end;
     }
@@ -665,20 +658,10 @@ fn tradelane_enter(cx: &mut Cx<'_>, ship: u32, entry: u32, target: u32, system: 
 /// The `TradelaneExit` case (`:722-734`): the ship's lane pair cleared and
 /// the ship removed from the ring's lane.
 fn tradelane_exit(cx: &mut Cx<'_>, ship: u32, ring: u32, system: u32) {
-    let Some(record) = cx.logic.content.state.systems.get(&system) else {
+    let Some(key) = ships::find_in_system(cx, system, ship) else {
         return;
     };
-    let Some(player) = systems::find_player_ship(cx, record, ship) else {
-        return;
-    };
-    if let Some(s) = cx
-        .logic
-        .content
-        .state
-        .players
-        .get_mut(&player)
-        .and_then(|p| p.ship.as_mut())
-    {
+    if let Some(s) = ships::base_mut(&mut cx.logic.content.state, key) {
         s.lane_entry = 0;
         s.lane_end = 0;
     }

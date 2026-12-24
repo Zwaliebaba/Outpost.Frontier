@@ -209,6 +209,56 @@ fn he01s_rocks_and_clouds_draw_as_the_oracle_draws() {
     assert_eq!(port, cpp, "the rocks' and clouds' draws at system entry");
 }
 
+/// PT216: he01's sun (at the origin) from around Pittsburgh's debris field,
+/// an ellipsoid about (47675, 0, -63380). `StarZoneOcclusionFactor` asks
+/// `ZONE::Intersect` of the field's zone alone: the sun is hidden from
+/// beyond the field, from within it, and from the planet, whose zone the
+/// field excludes; not above the sun, where no field is.
+#[test]
+fn an_asteroid_field_hides_the_sun() {
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let wc = WorldConfig {
+        single_player: true,
+        server_physics: false,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let mut objects = ClientObjects::default();
+    let mut fields = EntryFields::default();
+    let system = create_id(b"he01");
+    game_app::star_system::enter_system(&mut world, &mut objects, &mut fields, system)
+        .expect("he01's file");
+    let hidden = |fields: &EntryFields, x: f32, y: f32, z: f32| {
+        let camera = neuron_core::math::Vector::new(x, y, z);
+        let sun = neuron_core::math::Vector::ZERO;
+        game_app::space_state::zone_hides_sun(&world, &[], fields, camera, sun)
+    };
+    assert!(
+        hidden(&fields, 95350.0, 0.0, -126_760.0),
+        "beyond the field"
+    );
+    assert!(hidden(&fields, 47675.0, 0.0, -63380.0), "within the field");
+    let planet = create_id(b"Zone_he01_005_Planet_he01_02");
+    let planet = world.data().universe.zones[&planet].pos;
+    let excluded = (planet.x, planet.y, planet.z);
+    assert_eq!(excluded, (54080.0, 0.0, -74878.0), "the excluded zone");
+    assert!(
+        hidden(&fields, planet.x, planet.y, planet.z),
+        "at the planet, which the field excludes"
+    );
+    assert!(!hidden(&fields, 0.0, 20000.0, 0.0), "above the sun");
+    fields.fields.clear();
+    assert!(!hidden(&fields, 95350.0, 0.0, -126_760.0), "without fields");
+}
+
 /// neb1's camera inside he01's Badlands asteroid fields (run 50426260583,
 /// the C++ client's renderer trace at frame 500): the camera at
 /// (-7460.0, 17.23, 63040.4), looking down -z with a horizontal half angle
@@ -508,6 +558,18 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
     let (mut world, mut fields, file) = enter(0.0);
     let (_, full, _) = enter(1.0);
     let low = (fields.rock_count(), fields.puff_count());
+    // Each field's own common field, which says whether the camera is near,
+    // has the fill the shared world's has (PT241).
+    let own = |fields: &EntryFields| {
+        let common = |f: &game_app::environment::billboards::ClientAsteroidField| {
+            let c = &f.common.field;
+            (f.zone, c.fill_dist, c.empty_freq)
+        };
+        fields.fields.iter().map(common).collect::<Vec<_>>()
+    };
+    assert!(!fields.common_fills().is_empty());
+    assert_eq!(own(&fields), fields.common_fills());
+    assert_eq!(own(&full), full.common_fills());
 
     let (client, _server) = neuron_core::net::transport::loopback();
     let mut link = ClientLink::new(client, ClientReceiver::new(true));
@@ -527,10 +589,13 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         &mut fields,
         Some(1.0),
         Some(1.0),
+        Some(0.25),
     );
     let drawn = take_draws();
     assert!(app.cameras.active_camera().expect("a camera").cut);
     assert_eq!((fields.asteroid_detail, fields.nebula_detail), (1.0, 1.0));
+    // The rings a jump loads next read the textures' option (PT240).
+    assert_eq!(fields.texture_detail, 0.25);
     assert!(fields.rock_count() > low.0 && fields.puff_count() > low.1);
     // The nebulae's draws come before the rocks' five each.
     let first_rock = drawn
@@ -556,6 +621,7 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         entry_exteriors(&fields),
         "the space state takes the rebuilt ones"
     );
+    assert_eq!(own(&fields), own(&full), "the fill moves with the detail");
     for (a, b) in fields.fields.iter().zip(&full.fields) {
         assert_eq!(a.detail_scale.to_bits(), b.detail_scale.to_bits());
         assert_eq!(a.exclusion, b.exclusion);
@@ -580,6 +646,7 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         &mut fields,
         Some(1.0),
         Some(1.0),
+        None,
     );
     assert!(take_draws().is_empty());
     assert!(!app.cameras.active_camera().expect("a camera").cut);
@@ -597,7 +664,15 @@ fn the_moved_detail_options_rebuild_the_fields_and_the_clouds() {
         n.clouds.clone_from(clouds);
     }
     app.nebulae = Some(nebulae);
-    apply_field_details(&mut app, &mut link, None, &mut fields, None, Some(0.0));
+    apply_field_details(
+        &mut app,
+        &mut link,
+        None,
+        &mut fields,
+        None,
+        Some(0.0),
+        None,
+    );
     let drawn = take_draws();
     log_draws(false);
     assert!(
@@ -1024,4 +1099,50 @@ fn a_left_system_goes_from_a_remote_clients_world() {
             assert_eq!(world.unload_system(system), solars, "made once");
         }
     }
+}
+
+/// PT231: a remote client's own world has the solars' set that Common's
+/// queries read (`FIObjDB::GetBucket`), so the player's scanner finds the
+/// station next to the ship; it goes with the system.
+#[test]
+fn the_scanner_finds_the_stations_of_a_remote_clients_world() {
+    use game_sim::ai::world::AiWorld;
+    use game_sim::object::world::ShipSpawn;
+    use neuron_core::math::{Matrix, Vector};
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(root.join("data")), &config, None);
+    let wc = WorldConfig {
+        single_player: false,
+        server_physics: false,
+        ..WorldConfig::default()
+    };
+    let mut world = World::new(Arc::new(data), wc).with_assets(Assets::new(root.join("data")));
+    let system = create_id(b"he01");
+    let _ = game_app::star_system::enter_system(
+        &mut world,
+        &mut ClientObjects::default(),
+        &mut EntryFields::default(),
+        system,
+    );
+    let station = world.find(create_id(b"he01_08")).expect("a station");
+    let at = world.inspect(station).unwrap().position;
+    let spawn = ShipSpawn::new(
+        create_id(b"he_fighter"),
+        create_id(b"li_p_he_fighter_loadout01"),
+        Vector::new(at.x, at.y, at.z + 1500.0),
+        Matrix::IDENTITY,
+    );
+    let ship = world.spawn_ship(system, &spawn).expect("a ship");
+    let scan = |w: &mut World| AiWorld::scan_list(w, ship, 0xfdff, false).unwrap();
+    assert!(scan(&mut world).contains(&station));
+    let near = |w: &World| w.solars_in_sphere(system, at, 100.0);
+    assert!(near(&world).expect("the set").contains(&station));
+    assert!(world.leave_system(ship).is_some());
+    game_app::star_system::leave_own_system(&mut world, system);
+    assert!(near(&world).is_none());
 }

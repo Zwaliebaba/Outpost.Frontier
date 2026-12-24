@@ -349,8 +349,11 @@ impl NeuroNetStoryStar {
     /// A choice's first steps: the bar's panel closed
     /// (`NnMainButtonOnModalOpen`) and the navigation bar's service tab
     /// (`NavBarCloseService(true)`).
-    fn close_panels(ui: &mut Ui) {
-        super::main_button::on_modal_open(ui);
+    ///
+    /// The window is back in its node meanwhile: the bar's 0xEF02 deletes
+    /// it there (PT210).
+    fn close_panels(&mut self, ui: &mut Ui, id: NodeId) {
+        ui.lend(id, self, super::main_button::on_modal_open);
         crate::base::nav_services::close_open_service(ui, true);
     }
 
@@ -589,9 +592,9 @@ impl Widget for NeuroNetStoryStar {
         }
     }
     /// `NeuroNetStoryStar::SetProperty`: a click (0x26) on the Mission or
-    /// Log toggle; the close button's and the forced log's are D1160's.
-    /// Nothing reaches `WinControl`'s.
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    /// Log toggle, the close button and the forced log's choices. Nothing
+    /// reaches `WinControl`'s.
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
             msg: 0x26, from, ..
         } = property
@@ -605,18 +608,18 @@ impl Widget for NeuroNetStoryStar {
                 return 1;
             }
             if Some(from) == self.close_button {
-                Self::close_panels(ui);
+                self.close_panels(ui, id);
                 return 1;
             }
             // `LoadAutosave`: the client reloads the autosave, or opens the
             // load window (mode 3) when there is none.
             if Some(from) == self.load_autosave_button {
-                Self::close_panels(ui);
+                self.close_panels(ui, id);
                 ui.request(crate::client::ClientRequest::LoadAutosave);
                 return 1;
             }
             if Some(from) == self.load_savegame_button {
-                Self::close_panels(ui);
+                self.close_panels(ui, id);
                 ui.request(crate::client::ClientRequest::OpenLoadSave(
                     super::load_save::MODE_STORY_STAR,
                 ));
@@ -624,7 +627,7 @@ impl Widget for NeuroNetStoryStar {
             }
             // `SetClientQuitRequested(true)`.
             if Some(from) == self.main_menu_button {
-                Self::close_panels(ui);
+                self.close_panels(ui, id);
                 ui.request(crate::client::ClientRequest::QuitRequested);
                 return 1;
             }
@@ -641,7 +644,7 @@ impl Widget for NeuroNetStoryStar {
                 use crate::frame::{
                     INTRO_MODE_CHARACTERS, INTRO_MODE_RESPAWN, INTRO_MODE_SERVER_SELECT,
                 };
-                Self::close_panels(ui);
+                self.close_panels(ui, id);
                 if i == 0 {
                     ui.request(ClientRequest::KeepObjectives);
                 }

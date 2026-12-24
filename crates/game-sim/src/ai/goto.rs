@@ -984,8 +984,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for GotoBehavior {
         let Some(target) = cx.view_of(own.target) else {
             return EvaluateResult::Blocked;
         };
-        // `is_using_tradelane` on both: the AI world has no trade-lane
-        // state, so neither is in a lane.
+        let in_lane =
+            |cx: &Cx<'_, W>, h: Option<W::Handle>| h.is_some_and(|h| cx.world.using_tradelane(h));
+        if in_lane(cx, Some(cx.ship)) || in_lane(cx, cx.world.handle_of(target.id)) {
+            return EvaluateResult::Skip;
+        }
         let kind = target.type_flags;
         if kind & 0x7f_0000 != 0 && matches!(target.behavior_id, 0xe | 0x11 | 0x8) {
             return EvaluateResult::Skip;
@@ -1023,6 +1026,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for GotoBehavior {
                 false
             }
         }
+    }
+
+    /// Slot 11: during a Go To the mouse steers the player's ship (PT180).
+    fn docking_probe(&self) -> bool {
+        true
     }
 
     fn set_direction(&mut self, cx: &mut Cx<'_, W>, dir: Vector) {

@@ -282,6 +282,16 @@ pub fn aim_at(ui: &Ui, spec: &str) -> Result<(i32, i32), String> {
         f64::from(position.y) + f64::from(control.offset.y) + f64::from(control.hit_offset.y),
         f64::from(position.z) + f64::from(control.offset.z) + f64::from(control.hit_offset.z),
     ];
+    pixel_of(ui, target, p)
+}
+
+/// The pixel at which a point of a node is drawn, with the shift of the
+/// node's window on a wide surface.
+///
+/// # Errors
+///
+/// "behind the camera".
+pub fn pixel_of(ui: &Ui, node: NodeId, p: [f64; 3]) -> Result<(i32, i32), String> {
     let cam = &ui.camera;
     let m = cam.world.m;
     let l: [f64; 3] = std::array::from_fn(|axis| {
@@ -290,7 +300,11 @@ pub fn aim_at(ui: &Ui, spec: &str) -> Result<(i32, i32), String> {
     if l[2] >= 0.0 || l[2].is_nan() {
         return Err("behind the camera".into());
     }
-    let x = f64::from(cam.screen_center_x) + l[0] * f64::from(cam.x_scale) / -l[2];
+    // A window at the edge of a wide surface has all its points moved by the
+    // same pixels.
+    let x = f64::from(cam.screen_center_x)
+        + l[0] * f64::from(cam.x_scale) / -l[2]
+        + f64::from(ui.shift_pixels_for(node));
     let y = f64::from(cam.screen_center_y) + l[1] * f64::from(cam.y_scale) / -l[2];
     // `static_cast<int>(X + 0.5)`: truncation toward zero.
     Ok((

@@ -724,13 +724,9 @@ impl World {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(events.len());
         for ev in events {
-            let (a, b) = (
-                ObjHandle::from_key(ev.object_a),
-                ObjHandle::from_key(ev.object_b),
-            );
             let (Some((a, sub_a)), Some((b, sub_b))) = (
-                self.part_sub_obj(a, ev.part_id_a),
-                self.part_sub_obj(b, ev.part_id_b),
+                self.part_sub_obj(ev.object_a, ev.part_id_a),
+                self.part_sub_obj(ev.object_b, ev.part_id_b),
             ) else {
                 continue;
             };
@@ -812,11 +808,15 @@ impl World {
     }
 
     /// `StarSystem_ResolveCollisionSide` (`Server/IServerImpl.cpp:3610`):
-    /// the object and the sub-object of a body's part. An equipped object
+    /// the object and the sub-object of a body's part. A solar's free part
+    /// stands for the solar (`GetRoot`, PT229). An equipped object
     /// hit anywhere but on its shield gives the hit to its first shield
     /// while that shield is functioning (`:3667-3678`).
-    fn part_sub_obj(&self, h: ObjHandle, part_id: u32) -> Option<(ObjHandle, SubObjId)> {
-        let o = self.objects.get(h)?;
+    fn part_sub_obj(&self, key: u64, part_id: u32) -> Option<(ObjHandle, SubObjId)> {
+        let h = ObjHandle::from_key(key);
+        let o = self
+            .objects
+            .get(self.free_part(key).map_or(h, |(owner, _)| owner))?;
         if o.is(class::BEAM) {
             return Some((h, SUBOBJ_ID_ROOT));
         }
@@ -829,8 +829,8 @@ impl World {
         {
             (owner, equip)
         } else {
-            let instance = o.part_to_inst(part_id).or(o.engine.instance);
-            let root = self.root_object(h);
+            let instance = self.instance_of_key(key, part_id);
+            let root = self.root_of_key(key);
             (root, self.inst_to_sub_obj_id(root, instance))
         };
         if neuron_core::id::sub_object::is_shield_equip_id(sub) {
@@ -1260,7 +1260,11 @@ impl World {
                 let max = equip.arch.hit_pts;
                 let crate::equip::Equip { kind, events, .. } = equip;
                 if let EquipKind::Shield(s) = kind {
-                    s.set_hit_points(entry.hit_pts, status, now, events);
+                    if owned.cause == damage::CAUSE_SHIELD_BATTERY {
+                        s.battery_boost(entry.hit_pts, status, now, events);
+                    } else {
+                        s.set_hit_points(entry.hit_pts, status, now, events);
+                    }
                 } else if let EquipKind::Cargo(c) = kind
                     && stack_rule
                     && c.count > 1
@@ -1357,13 +1361,10 @@ impl World {
                 match kind {
                     EquipKind::Shield(s) => {
                         if battery {
-                            // `CEShield::ShieldBatteryBoost`.
-                            if !(s.max_hit_pts > 0.0) {
-                                continue;
-                            }
-                            s.offline_end_time = 0.0;
+                            s.battery_boost(entry.hit_pts, status, now, events);
+                        } else {
+                            s.set_hit_points(entry.hit_pts, status, now, events);
                         }
-                        s.set_hit_points(entry.hit_pts, status, now, events);
                     }
                     EquipKind::Cargo(c) if c.count > 1 && entry.hit_pts == 0.0 => {
                         c.remove_from_stack(1, max);

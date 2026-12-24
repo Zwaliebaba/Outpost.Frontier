@@ -147,3 +147,66 @@ fn the_server_hooks_see_each_sub_step() {
         "no physics without players"
     );
 }
+
+/// PT230: the obstacle probe asks the physics of the system the ship is in,
+/// also after a jump (`CEqObj::connect`, `SetPathfindObjectDb`), and none
+/// while it is in no system.
+#[test]
+fn a_ship_sees_what_is_ahead_after_a_jump() {
+    use game_sim::ai::behavior::{DirectiveOp, GotoOp};
+    use game_sim::ai::state_graph::GraphType;
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no jump");
+        return;
+    };
+    let (he01, he02) = (create_id(b"he01"), create_id(b"he02"));
+    for system in [he01, he02] {
+        world.load_system(system);
+        world.load_system_solars(system);
+    }
+    let ship = fighter(&mut world, he01);
+    assert!(world.ensure_behavior_manager(ship));
+    let graph = world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", GraphType::Leader);
+    world.submit_state(ship, graph, None);
+    let probe = |w: &World| {
+        w.behavior_manager(ship)
+            .unwrap()
+            .state
+            .pathfind
+            .avoidance
+            .phys_system_id
+    };
+    assert_eq!(probe(&world), he01);
+    world.leave_system(ship).expect("leaves");
+    assert_eq!(probe(&world), 0);
+
+    // 700 m before a station of he02, flying at it.
+    let station = world
+        .objects_in(he02)
+        .into_iter()
+        .find(|&h| world.get(h).unwrap().simple.type_bits == 0x100)
+        .expect("a station");
+    let view = world.ai_view(station).unwrap();
+    let at = view.center;
+    let at = Vector::new(at.x, at.y, at.z + view.radius + 700.0);
+    assert!(world.enter_system(ship, he02, at, Matrix::IDENTITY));
+    assert_eq!(probe(&world), he02);
+    // A Go To behind the station.
+    let goto = DirectiveOp::Goto(GotoOp {
+        kind: 1,
+        destination: Vector::new(at.x, at.y, at.z - 8000.0),
+        range: 100.0,
+        ..GotoOp::default()
+    });
+    assert_eq!(world.submit_directive(ship, &goto), 1);
+    let mut seen = false;
+    for _ in 0..200 {
+        world.step(he02, 1.0 / 30.0);
+        let manager = world.behavior_manager(ship).unwrap();
+        seen |= manager.state.pathfind.avoidance.has_contact;
+    }
+    assert!(seen, "the station ahead");
+}

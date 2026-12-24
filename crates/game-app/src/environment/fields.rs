@@ -56,8 +56,8 @@ pub struct SpaceNebula {
     /// The zone shells the sections named (`+0x38`), by name id.
     pub shells: BTreeMap<u32, ZoneShell>,
     /// `+0x24`: the exclusion zone the camera is in, by its slot in the
-    /// manager (the reference keeps a pointer into the manager's
-    /// storage, which its sort moves under it alike).
+    /// manager. The reference keeps a pointer to the zone, and its sort
+    /// moves pointers, so the slot is found again after each sort.
     pub exclusion: Option<usize>,
     /// `+0x28`: the camera's immersion in it.
     pub exclusion_immersion: f32,
@@ -631,7 +631,14 @@ impl SpaceNebula {
         if e(self.fog_amount) > 0.0 {
             let sort = cut || (self.timers[0] > 0.25 && self.timers[2] != 0.0);
             if sort && let Some(mgr) = self.exclusions.as_mut() {
+                // The slot follows its zone, as the reference's pointer does.
+                let held = self
+                    .exclusion
+                    .and_then(|i| mgr.zones.get(i))
+                    .map(|x| x.zone.nickname);
                 mgr.sort(cam);
+                self.exclusion =
+                    held.and_then(|id| mgr.zones.iter().position(|x| x.zone.nickname == id));
             }
         }
 
@@ -1060,6 +1067,40 @@ mod tests {
         let mut n = SpaceNebula::new(zone, 100.0, 0.0);
         n.fog_far = 50.0;
         n
+    }
+
+    /// A camera cut from one clear pocket straight into another takes the
+    /// other's shell: the sort of a cut puts the new pocket where the old
+    /// one was, and the zone held is still the old one, which is left.
+    #[test]
+    fn a_cut_between_two_pockets_changes_the_shell() {
+        let mut n = sphere([0.0; 3], 10_000.0);
+        let mut mgr = NebulaExclusionZoneMgr::default();
+        for (id, x) in [(1, -3000.0), (2, 3000.0)] {
+            let mut zone = Zone::new(0);
+            zone.nickname = id;
+            zone.shape = ZoneShape::Sphere;
+            zone.pos = Vector::new(x, 0.0, 0.0);
+            zone.size = Vector::new(500.0, 500.0, 500.0);
+            let (mut pocket, _) = game_sim::data::zone::exclusion::NebulaExclusionZone::new(
+                &zone,
+                &n.zone,
+                &mut game_sim::data::Reports::default(),
+            );
+            pocket.zone_shell_name = 10 + id;
+            mgr.zones.push(pocket);
+            n.shells.insert(10 + id, ZoneShell::new(b"shell"));
+        }
+        n.exclusions = Some(mgr);
+        // The first update finds the camera inside the nebula; the zones
+        // are sorted from the second on.
+        for _ in 0..2 {
+            n.update_fog([-3000.0, 0.0, 0.0], true, 0.1);
+        }
+        assert_eq!(n.exclusion_shell, Some(11));
+        n.update_fog([3000.0, 0.0, 0.0], true, 0.1);
+        assert_eq!(n.exclusion_shell, Some(12));
+        assert!(n.exclusion_immersion > 0.99);
     }
 
     /// `FogFactor(pos)` without an exclusion zone: the far distance from

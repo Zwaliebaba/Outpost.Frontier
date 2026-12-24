@@ -979,12 +979,12 @@ impl Widget for NnHelp {
     /// `NN_Help::SetProperty`: a click (0x26) on the close button closes
     /// the bar's panel (`NnMainButtonOnModalOpen`) and answers 1; everything
     /// else answers 0 and nothing reaches `WinControl`'s.
-    fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
+    fn property(&mut self, ui: &mut Ui, id: NodeId, property: Property<'_>) -> isize {
         match property {
             Property::FromChild {
                 msg: 0x26, from, ..
             } if Some(from) == self.close_button => {
-                super::main_button::on_modal_open(ui);
+                ui.lend(id, self, super::main_button::on_modal_open);
                 1
             }
             _ => 0,

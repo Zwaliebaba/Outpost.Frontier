@@ -162,6 +162,19 @@ fn the_bars_panels_draw_their_frame_under_their_children() {
     assert_frame(&mut ui, id, INFO_WINDOW, true);
 }
 
+/// PT215: the group window too.
+#[test]
+fn the_group_window_draws_its_frame_under_its_children() {
+    let (mut ui, _) = ui();
+    crate::chat::group_control::register(&mut ui.factory);
+    let class = crate::chat::group_control::CLASS;
+    let id = ui
+        .create_by_class(Some(class), class, None, &mut Payload::None)
+        .expect("the group window");
+    let path = b"Interface\\intro\\objects\\MULTI_attentionreq'd.cmp";
+    assert_frame(&mut ui, id, path, true);
+}
+
 #[test]
 fn the_base_windows_draw_their_frame_under_their_children() {
     let (mut ui, _) = ui();
@@ -204,7 +217,7 @@ fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
         &mut ui,
         button,
         navmap::NavMapInput::default(),
-        navmap::NavMapStatics::default(),
+        &navmap::SharedNavMapStatics::default(),
         &neuron_core::rng::SharedCrtState::default(),
     )
     .expect("the navigation map");
@@ -242,6 +255,30 @@ fn the_navigation_map_draws_its_frame_between_its_panels_and_its_tools() {
     assert!(at(left) < at(frame), "{order:?}");
     assert!(at(frame) < at(close), "{order:?}");
     assert!(host.meshes.contains(&(frame, FRAME_PASS)));
+
+    // The objective row under the cursor comes after the others (PT209).
+    // The rows are lines: each gets a child with a mesh to find it by.
+    let rows = c.objectives.map(|row| {
+        use neuron_client::ui::children::{StaticInit, create_static_control};
+        let row = row.expect("a row");
+        ui.node_mut(row).expect("alive").flags |= 3;
+        let init = StaticInit::default();
+        let probe = create_static_control(&mut ui, row, b"Probe", Some(b"probe.3db"), &init);
+        ui.node_mut(probe.expect("the probe")).expect("alive").flags |= 3;
+        instance(&ui, probe)
+    });
+    let mut row_order = |hovered: Option<usize>| {
+        let map = ui.widget_mut::<navmap::NeuroNetNavMap>(id);
+        map.expect("the map").hovered_objective = hovered;
+        let mut host = MeshHost::default();
+        ui.draw_node(id, &mut host);
+        let drawn = host.meshes.iter().map(|&(i, _)| i);
+        let mut drawn: Vec<u32> = drawn.filter(|i| rows.contains(i)).collect();
+        drawn.dedup();
+        drawn
+    };
+    assert_eq!(row_order(None), rows);
+    assert_eq!(row_order(Some(0)), [rows[1], rows[2], rows[0]]);
 }
 
 /// The sheet's make asks the client for the constructor's visit flags of

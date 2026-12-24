@@ -122,7 +122,8 @@ impl ChatTextInput {
     fn open(&mut self, ui: &mut Ui, id: NodeId) {
         self.close_after_send = true;
         let target = self.chat.borrow().target;
-        self.set_target(target);
+        // The reference changes the shown prefix in place (D474).
+        self.retarget(target);
         self.edit.activate(ui, id);
         // `OnActivated`.
         ui.services.register_event(id, USER_PAUSE);

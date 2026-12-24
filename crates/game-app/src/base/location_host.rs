@@ -1686,6 +1686,8 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_flashlights_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
+        // The runtime's face, the last registered for the event (0xf).
+        self.room_camera_event(true);
         // The runtime's tail (`room_control.cpp:2424-2440`): the fade
         // opened at its duration's speed, the letterbox away, the cursor
         // drawn as the arrow, the time held and the hotspots unlocked. A scene the
@@ -1717,6 +1719,21 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
+        if self.runtimes.is_empty() {
+            self.room_camera_event(false);
+        }
+        // `~NewsVendorButton` and `~MissionVendorButton`: the window of the
+        // room's button, still open, closes with the bar's open tab.
+        if let Some(ui) = self.ui.as_deref_mut() {
+            for button in &runtime.buttons {
+                let window = match button.behavior {
+                    2 => crate::neuronet::news::CLASS,
+                    3 => crate::neuronet::mission_vendor::CLASS,
+                    _ => continue,
+                };
+                let _ = super::nav_services::close_window(ui, window);
+            }
+        }
         // `~FObjectShip`'s engine arrays.
         if let Some(ship) = runtime.ships.iter_mut().find(|s| s.player) {
             let flames = std::mem::take(&mut ship.flames);
@@ -3150,17 +3167,7 @@ impl NavBarCalls for NavCalls<'_> {
         }) else {
             return;
         };
-        let mut c = player.borrow_mut();
-        if let Some(body) = c.lod.body {
-            self.bodies.set_pose(
-                body,
-                Some(setpoint.frame.pos),
-                Some(setpoint.frame.orient),
-                None,
-                None,
-            );
-        }
-        c.height = setpoint.frame.pos[1];
+        self.bodies.place_at(&player, &setpoint.frame);
     }
     fn track_camera(&mut self, name: &[u8]) -> bool {
         let Some(r) = self.runtime.as_deref_mut() else {
@@ -3313,6 +3320,18 @@ impl ClientLocationHost<'_> {
             needs_repair,
         };
         nav_bar::rebuild(ui, bar, &inputs);
+    }
+
+    /// The rooms' `Event::Handler` face for `USER_CANCEL`: the last made
+    /// runtime's on top, or gone with the last of them.
+    fn room_camera_event(&mut self, on: bool) {
+        use crate::hud_events::{EVENT_CANCEL, Handler};
+        let Some(events) = self.events else { return };
+        let mut events = events.borrow_mut();
+        events.unregister_handler_event(Handler::RoomCamera, EVENT_CANCEL);
+        if on {
+            events.register_handler(Handler::RoomCamera, EVENT_CANCEL);
+        }
     }
 
     /// `G_bNnKeepPanelOpen` as the room camera moves last wrote it (the
@@ -3921,6 +3940,43 @@ mod tests {
         let fade = host.cinema.as_deref().unwrap().fade;
         assert_eq!((fade.level, fade.target), (0.0, 0.0));
         assert!(host.ui.as_deref().is_some_and(|u| u.cursor_drawn));
+    }
+
+    /// PT250: the news and the job board belong to the bar's buttons: left
+    /// open, they close with the room; another room's end leaves them.
+    #[test]
+    fn a_rooms_end_closes_its_news_and_job_board() {
+        use super::super::room_runtime::RoomButton;
+        use crate::neuronet::{mission_vendor, news};
+        use neuron_client::ui::tree::Payload;
+        use neuron_client::ui::widescreen::Surface;
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        neuron_client::ui::controls::register(&mut ui.factory);
+        crate::neuronet::register(&mut ui.factory);
+        let windows = [news::CLASS, mission_vendor::CLASS];
+        for class in windows {
+            let made = ui.create_by_class(Some(class), class, None, &mut Payload::None);
+            assert!(made.is_some());
+        }
+        let mut host = parts.host(&source, &mut sound, Some(&mut ui), None, true);
+        host.game = Some(&game);
+        for (room, behaviors) in [(5, [1, 6]), (6, [2, 3])] {
+            host.create_room_runtime(room, 1, &RoomData::default(), None);
+            host.runtimes.get_mut(&room).expect("the room").buttons = behaviors
+                .map(|behavior| RoomButton {
+                    behavior,
+                    ..RoomButton::default()
+                })
+                .to_vec();
+            host.destroy_room_runtime(room);
+            let ui = host.ui.as_deref().expect("the interface");
+            let left = windows.map(|class| ui.find_by_name(class).is_some());
+            assert_eq!(left, [room == 5; 2]);
+        }
     }
 
     #[test]

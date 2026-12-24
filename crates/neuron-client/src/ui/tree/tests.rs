@@ -749,6 +749,131 @@ fn the_first_draw_comes_before_every_window() {
     assert_eq!(host.log, ["panel window"]);
 }
 
+/// A window with a scroll bar that notes the values property 0x3E brings
+/// and those of slot 23.
+#[derive(Default)]
+struct ScrollWindow {
+    control: crate::ui::control::WinControl,
+    values: Rc<RefCell<Vec<(&'static str, i32)>>>,
+    /// Its draw ends with the window deleted.
+    dies: bool,
+}
+
+impl Widget for ScrollWindow {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn win_control(&self) -> Option<&crate::ui::control::WinControl> {
+        Some(&self.control)
+    }
+    fn win_control_mut(&mut self) -> Option<&mut crate::ui::control::WinControl> {
+        Some(&mut self.control)
+    }
+    fn child_message(&mut self, _: &mut Ui, _: NodeId, message: &ChildMessage) -> bool {
+        if let ChildMessage::ScrollChanged { value, .. } = message {
+            self.values.borrow_mut().push(("slot 23", *value as i32));
+        }
+        true
+    }
+    fn draw(&mut self, ui: &mut Ui, id: NodeId, host: &mut dyn DrawHost) {
+        ui.draw_children(id, host);
+        if self.dies {
+            ui.delete_tree(id);
+        }
+    }
+    fn property(&mut self, _: &mut Ui, _: NodeId, property: Property<'_>) -> isize {
+        match property {
+            Property::ScrollChanged(_, value) => self.values.borrow_mut().push(("0x3e", value)),
+            Property::FromChild { msg, .. } => self.values.borrow_mut().push(("child", msg)),
+            _ => {}
+        }
+        0
+    }
+}
+
+/// PT208: a held arrow steps its bar in the draw the window makes of its
+/// children; the window hears of each step in both ways, as it does of a
+/// press.
+#[test]
+fn a_held_arrow_scrolls_its_window() {
+    use crate::ui::controls::scroll::UiScroll;
+    let mut ui = Ui::new(Surface::new(800, 600));
+    ui.frame_time = 1.0 / 30.0;
+    let window = Box::new(ScrollWindow::default());
+    let values = Rc::clone(&window.values);
+    let window = ui
+        .create(window, None, None, &mut Payload::None)
+        .expect("a window");
+    let page = crate::ui::page::EntryPayload::ScrollCycle {
+        right: 0.02,
+        bottom: 0.3,
+        extra: [0.0, 20.0, 5.0, 1.0],
+        flag: false,
+    };
+    let bar = ui
+        .create_by_class(
+            Some(b"Bar"),
+            b"UIScroll",
+            Some(window),
+            &mut Payload::Page(&page),
+        )
+        .expect("a bar");
+    ui.property(bar, Property::ScrollRange(0, 20));
+    let hold = ui.widget_mut::<UiScroll>(bar).expect("the bar");
+    (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+    values.borrow_mut().clear();
+    let mut host = OrderLog::default();
+    for step in 1..=3 {
+        ui.draw_all(&mut host);
+        assert_eq!(*values.borrow(), [("slot 23", step), ("0x3e", step)]);
+        values.borrow_mut().clear();
+    }
+    // A window that goes in the same draw: what waited for it is dropped.
+    ui.widget_mut::<ScrollWindow>(window).unwrap().dies = true;
+    ui.draw_all(&mut host);
+    assert!(!ui.contains(window) && !ui.contains(bar));
+    assert_eq!(*values.borrow(), []);
+    assert!(ui.pending_child_messages.is_empty());
+}
+
+/// PT208: a button held down tells its window as the cursor leaves it and
+/// comes back, from the window's own update, so a list's row goes dark and
+/// lights again.
+#[test]
+fn a_held_button_tells_its_window_of_the_cursor() {
+    use crate::ui::children::{ButtonInit, create_button_control};
+    let mut ui = Ui::new(Surface::new(800, 600));
+    ui.cursor_drawn = true;
+    let window = Box::new(ScrollWindow::default());
+    let values = Rc::clone(&window.values);
+    let window = ui
+        .create(window, None, None, &mut Payload::None)
+        .expect("a window");
+    let init = ButtonInit {
+        position: Vector::new(0.0, 0.0, -1.0),
+        half_extents: Vector::new(0.05, 0.05, 0.0),
+        ..ButtonInit::default()
+    };
+    let button = create_button_control(&mut ui, window, b"Row", None, &init).expect("a button");
+    let frame = |ui: &mut Ui, cursor| {
+        values.borrow_mut().clear();
+        ui.cursor = cursor;
+        ui.update_all(1.0 / 30.0);
+        values.borrow().clone()
+    };
+    let (on, off) = ((400, 300), (10, 10));
+    frame(&mut ui, on);
+    assert!(ui.dispatch_button(MouseButton::LEFT_DOWN), "pressed");
+    assert_eq!(ui.capture(), Some(button));
+    assert_eq!(frame(&mut ui, on), []);
+    assert_eq!(frame(&mut ui, off), [("child", 0x2A), ("child", 0x2D)]);
+    assert_eq!(frame(&mut ui, off), []);
+    assert_eq!(frame(&mut ui, on), [("child", 0x2B), ("child", 0x2C)]);
+}
+
 /// A window whose update logs itself and pushes its tag as a request.
 struct Asker {
     tag: &'static str,

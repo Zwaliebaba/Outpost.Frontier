@@ -626,6 +626,20 @@ const CAPTION_INIT: TextInit<'static> = TextInit {
     corner_anchor: true,
 };
 
+/// `FCommChannel::WindowTick`'s layout of channel A's window, over the
+/// interface's camera (`Win3DGetCamera`) as the reference has it in the
+/// receiver's update: at the left edge of a wide surface.
+pub fn layout_window(ui: &mut Ui, node: NodeId, open: bool, fraction: f32) {
+    let camera = ui.with_shift(ui.shift_pixels_for(node), |ui| ui.camera);
+    let Some(r) = ui.widget_mut::<HudReceiver>(node) else {
+        return;
+    };
+    r.window.open = open;
+    r.window.open_fraction = fraction;
+    r.window
+        .layout(&mut |v| camera.project(v).map_or([0.0; 3], |(x, y, z)| [x, y, z]));
+}
+
 /// Channel A's caption changes (`FCommChannel`'s `CommText`) applied under
 /// the receiver `node`, in order.
 pub fn apply_caption(ui: &mut Ui, node: NodeId, ops: Vec<super::comm::CaptionOp>) {
@@ -717,6 +731,8 @@ pub fn create_with(
     ui.register(id);
     if let Some(n) = ui.node_mut(id) {
         n.flags = (n.flags & !UNREGISTERED) | ACTIVE | VISIBLE;
+        // A wide surface's left edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = neuron_client::ui::widescreen::Anchor::Edge(-1.0);
     }
     let mut read = HudReceiver::read(reader, warn);
     let button = create_button_control(
@@ -922,6 +938,23 @@ mod tests {
             },
             CommWindow::default()
         );
+    }
+
+    /// PT221: on a wide surface the window's frame and its portrait's
+    /// rectangle go to the left edge with the text beside them.
+    #[test]
+    fn the_window_is_laid_out_at_the_left_edge_of_a_wide_surface() {
+        let laid = |width: i32| {
+            let mut ui = Ui::new(Surface::new(width, 1080));
+            let item = create(&mut reader("[Receiver]\n"), &mut ui).expect("the receiver");
+            let node = item.window().unwrap();
+            layout_window(&mut ui, node, true, 1.0);
+            ui.widget::<HudReceiver>(node).unwrap().window.rect
+        };
+        let narrow = laid(1440);
+        assert!(narrow[2] > narrow[0] && narrow[3] > narrow[1], "{narrow:?}");
+        assert_eq!(laid(1920), narrow);
+        assert_eq!(laid(2560), narrow);
     }
 
     #[test]

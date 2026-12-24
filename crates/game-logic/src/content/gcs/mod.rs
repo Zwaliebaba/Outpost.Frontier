@@ -494,7 +494,17 @@ pub fn is_comm_allowed(
         let Some(object) = find_ship_or_solar(cx, system, speaker) else {
             return false;
         };
-        if matches!(object, SpaceObjRef::Ship(ShipKey::Npc(_))) {
+        // Slot 1 of the speaker: an NPC ship always, a station in combat.
+        let refuses = match object {
+            SpaceObjRef::Ship(ship) => matches!(ship, ShipKey::Npc(_)),
+            SpaceObjRef::Solar { system, at } => {
+                let record = cx.logic.content.state.systems.get(&system);
+                record
+                    .and_then(|r| r.solar_npcs.get(at))
+                    .is_some_and(|n| n.in_combat)
+            }
+        };
+        if refuses {
             return false;
         }
         if players::find_by_ship(&cx.logic.content.state.players, listener).is_some() {

@@ -76,10 +76,11 @@ impl World {
             angular_velocity: i.angular_velocity,
             radius,
             center,
-            center_of_mass: i.position,
+            center_of_mass: self.center_of_mass(h),
             extents: self.surface_extents(h),
             mass: i.mass,
             hit_points: (i.hit_pts, i.max_hit_pts),
+            ring_status: (i.type_bits == 0x80).then(|| self.ring_health(h)),
             shield,
             throttle: i.ship.as_ref().map(|s| s.throttle),
             axis_throttle: i.ship.as_ref().map(|s| s.axis_throttle),
@@ -92,12 +93,12 @@ impl World {
             thrusters,
             target: i.ship.as_ref().and_then(|s| id_of(s.target)),
             subtarget: i.ship.as_ref().map(|s| s.sub_target),
-            rank: None,
-            affiliation: None,
             base: eq.map(|e| e.docking_base).filter(|&b| b != 0),
-            dock_target: None,
-            power: i.power,
-            zone_props: None,
+            // `get_dock_target`: a solar's `DockingPointBaseId`.
+            dock_target: match &o.data {
+                crate::object::KindData::Solar(_) => eq.map(|e| e.docking_point_base),
+                _ => None,
+            },
             formation_leader: ship_data.and_then(|s| id_of(s.formation_leader)),
             formation_offset: ship_data.map(|s| s.formation_offset),
             follow_leader: ship_data.and_then(|s| id_of(s.follow_leader)),
@@ -120,7 +121,6 @@ impl World {
             max_bank_angle: ship_data
                 .and_then(|_| self.data.archetypes.ships.get(&o.archetype))
                 .map_or(0.0, |s| s.max_bank_angle),
-            scanner_interference: o.simple.scanner_interference(),
             atmosphere_range: match &o.data {
                 crate::object::KindData::Solar(s) => s.atmosphere_range,
                 _ => 0.0,
@@ -699,6 +699,10 @@ impl AiWorld for World {
         self.get_lane_start(h, ring, lane)
     }
 
+    fn player_enemy_clamp(&self) -> (i32, i32) {
+        self.player_enemy_clamp
+    }
+
     /// `IObjInspectImpl::is_using_tradelane`.
     fn using_tradelane(&self, h: ObjHandle) -> bool {
         self.is_using_tradelane(h)
@@ -788,6 +792,28 @@ impl AiWorld for World {
                 .filter_map(|s| eq.equipment.get(s).map(|x| x.id))
                 .collect(),
         )
+    }
+
+    fn cargo_items(&self, h: ObjHandle) -> Vec<crate::ai::world::CargoItem> {
+        let Some(eq) = self.get(h).and_then(|o| o.as_equipped()) else {
+            return Vec::new();
+        };
+        eq.equipment
+            .traverse(crate::equip::types::CARGO, false)
+            .into_iter()
+            .filter_map(|s| {
+                let item = eq.equipment.get(s)?;
+                let EquipKind::Cargo(c) = &item.kind else {
+                    return None;
+                };
+                let arch = self.data().archetypes.equipment.get(&item.arch_id)?;
+                Some(crate::ai::world::CargoItem {
+                    id: item.id,
+                    class: arch.class(),
+                    count: c.count,
+                })
+            })
+            .collect()
     }
 
     /// The item's state (`get_equipment_status`), the values the system
@@ -1162,6 +1188,16 @@ impl AiWorld for World {
                     kind,
                     target,
                     arg,
+                });
+                return 0;
+            }
+            // `EqObj::slot_58` is the server's too; its only caller reads
+            // no answer.
+            AiCommand::UseItem { equipment, count } => {
+                self.push_server_request(super::ServerRequest::UseItem {
+                    ship: h,
+                    equipment,
+                    count,
                 });
                 return 0;
             }
@@ -1848,17 +1884,24 @@ impl World {
             if self.get(h).is_none_or(|o| o.simple.owner_player != 0) {
                 continue;
             }
-            // `Slot00` returns at once without a current behaviour.
-            if self
-                .behavior_managers
-                .get(&h)
-                .is_none_or(|m| m.state.behavior == -1)
-            {
-                continue;
-            }
-            self.leaving_system_update(h, event.ship);
-            let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
+            self.dock_event_of(h, event);
         }
+    }
+
+    /// The type-3 event of one ship, as [`World::dock_event`] gives it to
+    /// each: the client gives it to the player's ship
+    /// (`IClientImpl::SendServerSystemSwitchOut`).
+    pub fn dock_event_of(&mut self, h: ObjHandle, event: &crate::ai::behavior::DockEvent) {
+        // `Slot00` returns at once without a current behaviour.
+        if self
+            .behavior_managers
+            .get(&h)
+            .is_none_or(|m| m.state.behavior == -1)
+        {
+            return;
+        }
+        self.leaving_system_update(h, event.ship);
+        let _ = self.with_behavior_manager(h, |m, w| m.dock_event(w, h, event));
     }
 
     /// `StarSystem::notify_object_left(ObjId)` (`Server/server_classes.cpp:

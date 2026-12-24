@@ -324,6 +324,12 @@ impl WorldConfig {
     pub fn in_client(&self) -> bool {
         self.single_player || !self.server_physics
     }
+
+    /// Whether the world is a multiplayer client's own.
+    #[must_use]
+    pub fn remote_client(&self) -> bool {
+        !self.single_player && !self.server_physics
+    }
 }
 
 impl Default for WorldConfig {
@@ -497,6 +503,10 @@ pub struct World {
     /// tick runs (`ServerHooks::content_answer`, asked before it).
     pub(crate) content_answer: Option<(ObjHandle, Option<crate::ai::content::FleeAnswer>)>,
     pub(crate) behavior_managers: BTreeMap<ObjHandle, crate::ai::manager::BehaviorManager<World>>,
+    /// `TargetManager::set_player_enemy_clamp`'s bounds, the fewest and the
+    /// most ships that go for a player at once, which every ship's target
+    /// choice reads; 2 and 2 until a mission sets them (D172).
+    pub player_enemy_clamp: (i32, i32),
     /// `GAvoidIndexTableShuffled`: the first obstacle probe of the process
     /// has drawn its 50 `rand()` values.
     pub(crate) avoid_table_shuffled: bool,
@@ -530,6 +540,10 @@ pub struct World {
     /// The destroyed objects whose death the client has begun
     /// ([`World::client_takes`]).
     client_taken: std::collections::BTreeSet<ObjHandle>,
+    /// The ships whose landing the server announced this tick, and those the
+    /// reap handed over since, until the client lets go of them
+    /// ([`World::hold_landing_for_client`]).
+    landing: Vec<ObjHandle>,
     /// The systems the server unloaded while it handed objects of theirs
     /// over ([`World::unload_system`]): their physics world stays until
     /// the client lets go of the last one ([`World::release_held`]).
@@ -687,6 +701,7 @@ impl World {
             behavior: None,
             content_answer: None,
             behavior_managers: BTreeMap::new(),
+            player_enemy_clamp: (2, 2),
             avoid_table_shuffled: false,
             deferred_outbox: None,
             solar_partitions: BTreeMap::new(),
@@ -698,6 +713,7 @@ impl World {
             handed_over: Vec::new(),
             held: BTreeMap::new(),
             client_taken: std::collections::BTreeSet::new(),
+            landing: Vec::new(),
             held_physics: std::collections::BTreeSet::new(),
             server_requests: Vec::new(),
             client_lane_slots: Vec::new(),
@@ -1097,6 +1113,14 @@ impl World {
         std::mem::take(&mut self.server_requests)
     }
 
+    /// The requests `call` made of the server, oldest first, which its
+    /// caller answers for itself; those that waited before it stay.
+    pub fn requests_of(&mut self, call: impl FnOnce(&mut Self)) -> Vec<ServerRequest> {
+        let waiting = self.take_server_requests();
+        call(self);
+        std::mem::replace(&mut self.server_requests, waiting)
+    }
+
     /// The requests that the server serves as soon as a call of its own on
     /// a behaviour manager ends, outside a behaviour tick, as the C++
     /// wrappers run inside the call: the players' notices of the changes
@@ -1195,6 +1219,41 @@ impl World {
             .or_default()
             .push(h);
         h
+    }
+
+    /// The free part whose body has `key`, and the solar it belongs to
+    /// (D122); `None` for any other body.
+    #[must_use]
+    pub fn free_part(&self, key: u64) -> Option<(ObjHandle, &super::FreePart)> {
+        if key >> 32 != u64::from(super::FREE_PART_GENERATION) {
+            return None;
+        }
+        self.objects.iter().find_map(|(h, o)| {
+            let part = o.physical.free_parts.iter().find(|p| p.key == key)?;
+            Some((h, part))
+        })
+    }
+
+    /// `GetRoot(Object)` of a body's object: the solar of a free part, else
+    /// [`World::root_object`]. A key of no object answers a handle of none.
+    #[must_use]
+    pub fn root_of_key(&self, key: u64) -> ObjHandle {
+        self.free_part(key).map_or_else(
+            || self.root_object(ObjHandle::from_key(key)),
+            |(owner, _)| owner,
+        )
+    }
+
+    /// `CObject::part_to_inst` of a body's object, its own instance for a
+    /// part it does not map; `None` for a key of no object.
+    #[must_use]
+    pub fn instance_of_key(&self, key: u64, part_id: u32) -> Option<InstanceId> {
+        if let Some((_, part)) = self.free_part(key) {
+            let mapped = part.part_map.iter().find(|p| p.part_id == part_id);
+            return mapped.or(part.part_map.first()).and_then(|p| p.instance);
+        }
+        let o = self.objects.get(ObjHandle::from_key(key))?;
+        o.part_to_inst(part_id).or(o.engine.instance)
     }
 
     /// `GetRoot(Object)`: the object at the top of the instance tree `h`
@@ -1322,6 +1381,41 @@ impl World {
         }
     }
 
+    /// [`World::hold_for_client`] of a ship whose landing the server
+    /// announced (`SendServerLand`). The server's destroy without a packet
+    /// takes only its own game object; the client's stays in the client's
+    /// object list for the 3 s of `Action_Land`, and that list is the one a
+    /// single-player player's ship scans (`connect(GetClientObjDb())`,
+    /// `star_sys.cpp:884`). So the ship stays a contact of the player's ship,
+    /// and its target if it was that; to the server and its NPCs it is gone.
+    pub fn hold_landing_for_client(&mut self, h: ObjHandle) {
+        self.hold_for_client(h);
+        let ship = self
+            .objects
+            .get(h)
+            .is_some_and(|o| o.kind == super::ObjectKind::Ship);
+        if ship && self.hand_over.contains(&h) && !self.landing.contains(&h) {
+            self.landing.push(h);
+        }
+    }
+
+    /// Whether `h` is a ship that lands for the client
+    /// ([`World::hold_landing_for_client`]).
+    #[must_use]
+    pub fn is_landing_for_client(&self, h: ObjHandle) -> bool {
+        self.landing.contains(&h)
+    }
+
+    /// `ClientObjDb_FindObject(id, 0)` where it differs from the server's
+    /// [`World::find`]: a ship that lands for the client is there too.
+    #[must_use]
+    pub fn find_for_client(&self, id: u32) -> Option<ObjHandle> {
+        self.find(id).or_else(|| {
+            self.held_handle(id)
+                .filter(|&h| self.is_landing_for_client(h))
+        })
+    }
+
     /// The object with id `id` was announced to the single-player client
     /// and is to be handed over at the next reap ([`World::hold_for_client`],
     /// O64): until then [`World::held_handle`] has none.
@@ -1334,6 +1428,7 @@ impl World {
     /// (O64): it is no longer marked, so the reap frees it as any other.
     pub fn cancel_hand_over(&mut self, h: ObjHandle) {
         self.hand_over.remove(&h);
+        self.landing.retain(|&x| x != h);
     }
 
     /// The hand-overs the reaps made since the last call, each object's
@@ -1382,6 +1477,7 @@ impl World {
             return false;
         };
         self.held.remove(&id);
+        self.landing.retain(|&x| x != h);
         let system = self.objects.get(h).map(|o| o.physical.system);
         self.remove_now(h);
         if let Some(system) = system {
@@ -1483,6 +1579,23 @@ impl World {
         if self.client_taken.remove(&h) {
             self.client_taken.insert(new);
         }
+        if let Some(at) = self.landing.iter().position(|&x| x == h) {
+            self.landing[at] = new;
+            // The player's ship keeps it as target and in its scan.
+            let players: Vec<ObjHandle> = self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.simple.owner_player != 0)
+                .map(|(p, _)| p)
+                .collect();
+            for p in players {
+                let ship = self.objects.get_mut(p).and_then(|o| o.as_ship_mut());
+                if let Some(s) = ship.filter(|s| s.target == Some(h)) {
+                    s.target = Some(new);
+                }
+                self.scan_as(p, h, new);
+            }
+        }
         for owner in self.instances.values_mut() {
             if *owner == h {
                 *owner = new;
@@ -1526,6 +1639,14 @@ impl World {
         };
         for owner in attached {
             self.remove_now(owner);
+        }
+        // `ClientObjDb_Unregister` takes a solar out of the client's set; on
+        // a server the solar's own destroy has done it.
+        if self.config.remote_client()
+            && let Some(o) = self.objects.get(h)
+            && o.kind == super::ObjectKind::Solar
+        {
+            self.remove_from_solar_partition(o.physical.system, h);
         }
         let Some(mut obj) = self.objects.remove(h) else {
             return;

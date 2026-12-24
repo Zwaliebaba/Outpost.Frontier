@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use game_logic::api::ai;
 use game_logic::api::space_obj::{self, ShipInfo};
+use game_logic::content::npc_ships::{self, NpcShipParams};
 use game_logic::events::ControllerMessage;
 use game_logic::server::{ClientSink, ControllerKind, CreateParams, Cx, Logic};
 use game_logic::{dock, ship, world};
@@ -136,6 +137,21 @@ const FRAME: f32 = 1.0 / 30.0;
 /// 20 (the lane's ends), so that the multiplayer frame steps the physics
 /// and each sees one end of the lane.
 fn he01_with_players(cx: &mut Cx<'_>) -> u32 {
+    he01_with_players_after(cx, |_| {})
+}
+
+/// [`he01_with_players`] with Content's system records, which `LoadGame`
+/// over `InitialWorld.ini` makes before he01 loads.
+fn he01_with_records(cx: &mut Cx<'_>) -> u32 {
+    he01_with_players_after(cx, |cx| {
+        let text = std::fs::read(outdir().join("data/initialworld.ini")).unwrap_or_default();
+        let mut reader = neuron_core::ini::IniReader::new();
+        reader.open_memory(&text);
+        game_logic::selection::load_world_state(cx, &mut reader);
+    })
+}
+
+fn he01_with_players_after(cx: &mut Cx<'_>, before_load: impl FnOnce(&mut Cx<'_>)) -> u32 {
     let controller = neuron_server::controller::create(
         cx,
         b"Content.dll",
@@ -156,6 +172,7 @@ fn he01_with_players(cx: &mut Cx<'_>) -> u32 {
     // section 10, start-up steps 3 to 5), so the transit draws from the
     // generator as it was before them.
     *cx.world.rng() = neuron_core::rng::CrtRand::default();
+    before_load(cx);
     world::load(cx, he01());
     let parked = [
         (1, Vector::new(4400.0, 600.0, -50000.0)),
@@ -760,6 +777,189 @@ fn an_npc_rides_the_he01_lane_from_ring_16_to_ring_20() {
         "request {:?}, lane {:?}, full speed {full}, hops {:?}, end {:?}",
         seen.request, seen.enter, seen.hops, seen.exit
     );
+}
+
+/// [`content_ship`], told to dock with ring 16.
+fn content_npc(
+    cx: &mut Cx<'_>,
+    controller: u32,
+    at: Vector,
+) -> (game_logic::events::NpcShipKey, ObjHandle) {
+    let (key, h) = content_ship(cx, controller, at);
+    let op = DirectiveOp::Dock(DockOp {
+        dock_object: id(cx, ring(cx, 16)),
+        ..DockOp::default()
+    });
+    cx.world.submit_directive(h, &DirectiveOp::Cancel);
+    cx.world.submit_directive(h, &op);
+    (key, h)
+}
+
+/// Content's NPC fighter at `at`: the ship's Content side and its object.
+fn content_ship(
+    cx: &mut Cx<'_>,
+    controller: u32,
+    at: Vector,
+) -> (game_logic::events::NpcShipKey, ObjHandle) {
+    let params = NpcShipParams {
+        controller,
+        archetype: create_id(b"he_fighter"),
+        loadout: create_id(b"li_p_he_fighter_loadout01"),
+        position: at,
+        ..NpcShipParams::default()
+    };
+    let (result, key) = npc_ships::create_in_system(cx, he01(), &params, 0);
+    assert_eq!(result, 0);
+    let key = key.expect("the ship is made");
+    let ship = npc_ships::space_obj(cx, key);
+    let h = cx.world.find(ship).expect("the ship's object");
+    let graph = cx
+        .world
+        .data()
+        .state_graphs
+        .find(b"FIGHTER", GraphType::Leader);
+    assert_eq!(cx.world.submit_state(h, graph, None), 0);
+    (key, h)
+}
+
+/// The ships of ring 16's lane in Content's record of he01, forward and
+/// backward, and the times one last left them.
+fn lane_ships(cx: &Cx<'_>) -> (Vec<u32>, Vec<u32>, f32, f32) {
+    let record = &cx.logic.content.state.systems[&he01()];
+    let lane = record
+        .lane_of_ring(id(cx, ring(cx, 16)))
+        .expect("the lane of ring 16");
+    let lane = &record.trade_lanes[lane];
+    (
+        lane.forward_ships.clone(),
+        lane.backward_ships.clone(),
+        lane.last_forward_leave,
+        lane.last_backward_leave,
+    )
+}
+
+/// Steps until the ship is in the lane; the frames it took.
+fn until_in_the_lane(cx: &mut Cx<'_>, h: ObjHandle) -> usize {
+    for f in 1..=1000 {
+        frame(cx);
+        if cx.world.is_using_tradelane(h) {
+            return f;
+        }
+    }
+    panic!("the ship did not reach the lane");
+}
+
+/// `GameSupport.cpp:680-734` for an NPC (PT165): from its entry to its exit
+/// Content knows the lane it flies in (`SetField120`), and the lane its
+/// ships. The C++ saves neither, so there is nothing to load.
+#[test]
+fn content_knows_the_lane_of_an_npc_until_it_leaves() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("Content's side of a lane", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_records(&mut cx);
+    let (key, h) = content_npc(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let ship = id(&cx, h);
+    let ends = [16, 20].map(|n| id(&cx, ring(&cx, n)));
+    let pair = |cx: &Cx<'_>| {
+        let base = &npc_ships::get(cx, key).expect("the ship").base;
+        [base.lane_entry, base.lane_end]
+    };
+    assert_eq!(pair(&cx), [0, 0]);
+    assert_eq!(lane_ships(&cx), (vec![], vec![], -1.0, -1.0));
+
+    until_in_the_lane(&mut cx, h);
+    let mut frames = 0;
+    while cx.world.is_using_tradelane(h) {
+        assert_eq!(pair(&cx), ends, "frame {frames} of the lane");
+        assert_eq!(lane_ships(&cx), (vec![ship], vec![], -1.0, -1.0));
+        frame(&mut cx);
+        frames += 1;
+        assert!(frames < 1000, "the ship stays in the lane");
+    }
+    assert!(frames > 300, "{frames} frames in the lane");
+    assert_eq!(pair(&cx), [0, 0]);
+    let (forward, backward, left, back_left) = lane_ships(&cx);
+    assert!(forward.is_empty() && backward.is_empty());
+    // Stamped with the game's time, which stands at 0 here.
+    assert_eq!((left, back_left), (0.0, -1.0));
+}
+
+/// A ship that goes while it is in the lane leaves the lane's ships
+/// (`OnObjectDestroyed`, `SpaceSupport.cpp:1009-1015`), whether it is
+/// destroyed or taken away (PT165).
+#[test]
+fn a_ship_gone_inside_the_lane_leaves_its_list() {
+    // `Destroy`'s kinds: 0 taken away, 1 killed.
+    for kind in [0, 1] {
+        let sink = Shared::default();
+        let Some((mut world, mut logic)) = setup("a ship gone inside a lane", &sink) else {
+            return;
+        };
+        let mut cx = Cx {
+            world: &mut world,
+            logic: &mut logic,
+        };
+        let controller = he01_with_records(&mut cx);
+        let (_, h) = content_npc(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+        let ship = id(&cx, h);
+        until_in_the_lane(&mut cx, h);
+        for _ in 0..30 {
+            frame(&mut cx);
+        }
+        assert_eq!(lane_ships(&cx).0, [ship]);
+        assert!(space_obj::destroy(&mut cx, ship, kind).is_ok());
+        assert_eq!(lane_ships(&cx), (vec![], vec![], 0.0, -1.0), "kind {kind}");
+    }
+}
+
+/// `FleeBehavior::Perform` with a destination of type 2 (PT178): a trader
+/// whose guide sends it to a lane docks with the ring and gets away
+/// through the lane.
+#[test]
+fn a_damaged_ship_flees_through_the_lane_its_guide_names() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a flee through a lane", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_records(&mut cx);
+    let (key, h) = content_ship(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let ship = id(&cx, h);
+    let first = id(&cx, ring(&cx, 16));
+    npc_ships::set_flee_object(&mut cx, key, first, 300.0, true);
+    let mut p = ai::SetPersonalityParams {
+        state_graph: cx
+            .world
+            .data()
+            .state_graphs
+            .find(b"FIGHTER", GraphType::Leader),
+        content_callback: ai::CallbackArg::Set(npc_ships::get(&cx, key).unwrap().callback),
+        set_personality: true,
+        ..ai::SetPersonalityParams::default()
+    };
+    p.personality.job.flee_when_hull_damaged_percent = 0.75;
+    let op = ai::BaseOp::new(ai::Op::SetPersonalityParams(Box::new(p)));
+    assert_eq!(ai::submit_state(&mut cx, ship, &op), ai::OpRType::SUCCESS);
+    for _ in 0..30 {
+        frame(&mut cx);
+    }
+    let behavior = |cx: &Cx<'_>| cx.world.behavior_manager(h).unwrap().state.behavior;
+    assert_ne!(behavior(&cx), ids::FLEE);
+    let object = cx.world.get_mut(h).unwrap();
+    object.simple.hit_pts = object.simple.max_hit_pts * 0.1;
+    let frames = until_in_the_lane(&mut cx, h);
+    assert!(frames > 30, "{frames}");
+    assert_eq!(behavior(&cx), ids::FLEE);
+    assert_eq!(lane_ships(&cx).0, [ship]);
 }
 
 #[test]

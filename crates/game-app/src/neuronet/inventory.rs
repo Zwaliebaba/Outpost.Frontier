@@ -7049,6 +7049,49 @@ mod tests {
         );
     }
 
+    /// PT208: a scroll bar's arrow held down takes the rows along, in the
+    /// dealer's window and in the player's beside it.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_dealers_rows_along() {
+        use neuron_client::ui::controls::scroll::UiScroll;
+        let mut ui = Ui::new(neuron_client::ui::widescreen::Surface::new(1024, 768));
+        crate::neuronet::register(&mut ui.factory);
+        let mut bar = None;
+        super::super::main_button::system_init(&mut ui, &mut bar, true, true);
+        let button = ui
+            .find_by_name(b"NNInventoryButton")
+            .expect("the bar's inventory button");
+        let inventory =
+            open_dealer(&mut ui, button, 3, 0, &InventoryInput::default()).expect("NN_Inventory");
+        let dealer = ui.find_by_name(DEALER).expect("NN_Dealer");
+        panel_opened(&mut ui, button, DEALER_PANEL_ORIGIN, inventory);
+        ui.frame_time = 1.0 / 30.0;
+        for window in [dealer, inventory] {
+            let get = |ui: &Ui| {
+                ui.widget::<NnInventory>(window)
+                    .expect("a window")
+                    .first_row
+            };
+            let scroll = ui.widget::<NnInventory>(window).unwrap().inventory_scroll;
+            let scroll = scroll.expect("the scroll");
+            let mut rows = Vec::new();
+            for frame in 0..4 {
+                // More rows than the window has.
+                ui.property(scroll, Property::ScrollRange(0, 30));
+                ui.node_mut(scroll).unwrap().flags |= 3;
+                if frame == 0 {
+                    let hold = ui.widget_mut::<UiScroll>(scroll).unwrap();
+                    (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+                }
+                // The bar's own draw would close the panel here.
+                ui.draw_node(window, &mut neuron_client::ui::tree::QuadHost::default());
+                rows.push(get(&ui));
+            }
+            assert_eq!(rows, [1, 2, 3, 4]);
+            ui.widget_mut::<UiScroll>(scroll).unwrap().drag_part = -1;
+        }
+    }
+
     /// `ShowInfoCard`'s item mode: an archetype with a stat table fills the
     /// three panes (the card, the labels under the header, the values);
     /// one without a table gets the single card with a line break after

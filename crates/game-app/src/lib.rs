@@ -107,6 +107,7 @@ pub mod tractor_beam;
 pub mod tradelane;
 pub mod ui_sounds;
 pub mod weapons_fx;
+pub mod window_gate;
 
 /// `OpenSpewLog`: the dump log `FLSpew.txt` in the user's folder, every
 /// log id up to severity 7, installed as the process's `tracing`
@@ -197,7 +198,7 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
     use neuron_client::platform::{dpapi::Dpapi, known_folder, machine, registry};
     use neuron_client::render::ff::device::Backend as _;
     use neuron_client::user_state::{LEGACY_REGISTRY_KEY, UserPaths};
-    use neuron_client::window::{DisplayMode, WindowEvent};
+    use neuron_client::window::DisplayMode;
     use neuron_core::diag::tick_profile::{self, ClientTickSection};
     use neuron_core::time::InstantClock;
 
@@ -823,6 +824,7 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
             let _ = writeln!(out, "timing: {line}");
         }
     };
+    let mut gate = window_gate::WindowGate::default();
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<()> {
         loop {
             // The last frame posted the quit (`PostQuitMessage`, by the state
@@ -861,6 +863,8 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     .unwrap_or_default();
                 cx.core.mouse_buttons = buttons;
                 let mut ime = w.ime();
+                // What the window said during an entry's waits (D1312).
+                let waited = cx.core.entry_wait.take_events();
                 cx.core.publish_script_events();
                 let pumped = {
                     let route = input_router::KeyRoute {
@@ -911,9 +915,8 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                         wheel,
                     )
                     .serving(&mut serve);
-                    // What the window said during an entry's waits (D1312).
-                    for event in cx.core.entry_wait.take_events() {
-                        router.window_event(&event);
+                    for event in &waited {
+                        router.window_event(event);
                     }
                     let pumped = w.pump_routed(&mut entry_wait::AfterWait {
                         wait: &mut cx.core.entry_wait,
@@ -958,10 +961,22 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                         return finish(&mut states, &mut cx, &mut out);
                     }
                     Pump::Events(events) => {
-                        if events.contains(&WindowEvent::CloseRequested)
+                        let single_player = !cx.core.multiplayer;
+                        let was_active = gate.active();
+                        gate.events(&waited, single_player, None);
+                        if gate.events(&events, single_player, cx.interface.ui_mut())
                             && let Some(w) = window.take()
                         {
                             w.destroy();
+                        }
+                        // The C++'s DirectSound buffers have no global focus:
+                        // they are silent behind another application. An
+                        // oracle run is not.
+                        if gate.active() != was_active
+                            && cx.core.oracle.is_none()
+                            && let Some(audio) = cx.interface.audio_device()
+                        {
+                            audio.set_muted(!gate.active());
                         }
                     }
                 }
@@ -981,6 +996,15 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     writeln!(out, "{line}")?;
                 }
                 return finish(&mut states, &mut cx, &mut out);
+            }
+
+            // `ClientPresentAllowed`: in single player no frame runs while
+            // another application is in front. An oracle run goes on.
+            if !gate.frame_runs() && cx.core.oracle.is_none() {
+                if let Some(t) = timer.as_mut() {
+                    t.drop_turn();
+                }
+                continue;
             }
 
             // TickClientFrame: the oracle's tick, the interface update, the

@@ -343,6 +343,46 @@ fn the_view_s_buttons_step_its_sub_targets_and_hail_it() {
     assert_eq!(click(&mut ui, c.comm_button), (1, 1, None, Some(7)));
 }
 
+/// PT211: the group and the trade button post their keys' commands, the
+/// group button for a player's ship only; both answer 1 with a view.
+#[test]
+fn the_group_and_trade_buttons_post_their_commands() {
+    let (mut ui, id) = panel();
+    let c = ui.widget::<HudTarget>(id).unwrap().c;
+    let mut click = |view: Option<(bool, u32)>, from: Option<NodeId>| {
+        let view = view.map(|(ship, owner_player)| {
+            let mut view = TargetView {
+                id: 7,
+                ship,
+                ..TargetView::default()
+            };
+            view.caption.owner_player = owner_player;
+            view
+        });
+        set_player_target(&mut ui, id, Some(view));
+        let click = Property::FromChild {
+            msg: 0x26,
+            from: from.expect("the button"),
+            value: 0,
+        };
+        let taken = ui.property(id, click);
+        let mut posted = Vec::new();
+        ui.drain_requests(&mut |_, r| {
+            if let Ok(r) = r.downcast::<neuron_client::ui::tree::PostedCommand>() {
+                posted.push(r.command);
+            }
+        });
+        (taken, posted)
+    };
+    let group = c.request_group_button;
+    assert_eq!(click(None, group), (0, vec![]));
+    assert_eq!(click(Some((true, 0)), group), (1, vec![]), "a pilot's ship");
+    assert_eq!(click(Some((false, 3)), group), (1, vec![]), "no ship");
+    assert_eq!(click(Some((true, 3)), group), (1, vec![0xc9]));
+    assert_eq!(click(Some((true, 3)), c.trade_button), (1, vec![0xca]));
+    assert_eq!(click(None, c.trade_button), (0, vec![]));
+}
+
 #[test]
 fn the_hit_test_needs_the_cursor_the_player_and_no_letterbox() {
     struct InFlight;

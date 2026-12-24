@@ -147,8 +147,9 @@ pub struct SolarNpc {
     /// when the NPC has no handle (no `reputation`, or an id whose low 30
     /// bits are 0).
     pub reputation: Option<i32>,
-    /// `+0x164`: set by the combat-state notice (`Type == 0`).
-    pub field_0x164: bool,
+    /// `+0x164`: set by the combat-state notice (`Type == 0`: it engages a
+    /// target). A station in combat says nothing (`FSolarNpc::Slot04`).
+    pub in_combat: bool,
     /// The content callback's handle (`+0x160`, record 0008 point 4),
     /// given when the NPC submits its state; 0 until then.
     pub callback: u32,
@@ -187,7 +188,7 @@ impl SolarNpc {
             },
             reputation_group: desc.reputation_group,
             reputation,
-            field_0x164: false,
+            in_combat: false,
             callback: 0,
             pending_comms: Vec::new(),
         }
@@ -312,7 +313,7 @@ pub fn content_event(
     else {
         return;
     };
-    npc.field_0x164 = kind == 0;
+    npc.in_combat = kind == 0;
     let _ = cx.dispatch(
         neuron_server::controller::ControllerId::BROADCAST,
         &mut crate::events::ControllerMessage::CombatState {

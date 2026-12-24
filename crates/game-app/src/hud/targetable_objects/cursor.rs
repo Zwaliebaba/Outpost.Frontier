@@ -160,7 +160,11 @@ impl UnderCursor {
         };
         let label = |world: &mut World, h: ObjHandle| LabelObject::read(world, h, me, known);
         if inputs.contacts.hot_index < 0 {
-            let Some(h) = inputs.contacts.ray_object.and_then(|id| world.find(id)) else {
+            let Some(h) = inputs
+                .contacts
+                .ray_object
+                .and_then(|id| world.find_for_client(id))
+            else {
                 return out;
             };
             let id = world.get(h).map_or(0, |o| o.simple.id);
