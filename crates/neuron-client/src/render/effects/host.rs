@@ -61,6 +61,15 @@ pub trait ParticleHost {
     /// referenced without an effect made, its `.ale` loaded by the first
     /// reference. Nothing on a host without files.
     fn reference_vis(&mut self, _vis: &ParticleVis) {}
+    /// `ResolveMaterialEntry(path, true, -1)` for an archetype's companion:
+    /// the file's entry of the material cache loaded or counted. False, the
+    /// answer of a host without files, for none.
+    fn reference_material_file(&mut self, _path: &[u8]) -> bool {
+        false
+    }
+    /// `ReleaseMaterialEntrySlot` on an entry
+    /// [`Self::reference_material_file`] gave.
+    fn release_material_file(&mut self, _path: &[u8]) {}
     /// `IFxEffect::Slot14`, the LOD input.
     fn set_lod(&mut self, fx: FxHandle, value: f32);
     /// `IFxEffect::Slot3(0, xform)`.

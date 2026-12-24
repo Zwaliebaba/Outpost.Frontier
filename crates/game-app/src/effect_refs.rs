@@ -1,12 +1,24 @@
-//! The effect archetypes an object references as it is made (PT286): what
-//! its companions' `Load`, its equip-FX wrappers' constructors, its fuses
-//! (`Fuse::Load`) and its explosion take with `EffectArchAddRef`, in the
-//! reference's order (`client_equip_fx.cpp`'s `EquippedObjRebuildEquipFx`,
-//! `client_gameobj.cpp`'s `Slot170`s, `client_cliobj.cpp`'s `Load`s).
+//! What an object loads as it is made: the material files of its
+//! archetypes' companions (`FCliObj::BuildMaterialCache`, PT300) and the
+//! effect archetypes (PT286) its companions' `Load`, its equip-FX wrappers'
+//! constructors, its fuses (`Fuse::Load`) and its explosion take with
+//! `EffectArchAddRef`, in the reference's order (`client_equip_fx.cpp`'s
+//! `EquippedObjRebuildEquipFx`, `client_gameobj.cpp`'s `Slot170`s,
+//! `client_cliobj.cpp`'s `Load`s).
 //!
 //! The first reference of a visual effect loads its `.ale`
 //! (`VisEffectArchAddRef`), and of two files that name a node alike the
 //! first loaded keeps it, so this order decides how some explosions look.
+//! Of two loaded files that name a material alike the first loaded gives
+//! it, until both have gone, so the same order decides how some hulls look.
+//!
+//! A companion keeps what it loaded while anything uses its archetype
+//! (`Root::LoadCount`): the world's objects of it and those it is mounted
+//! on, a launcher's projectile, the system's `[Archetype]` entries and its
+//! asteroid fields. With the last the files go (`Root::free_resources`,
+//! `FCliObj::Slot11`), and the next object loads them again. A system's
+//! entry holds the last system's until its own are loaded
+//! (`G_KeepAliveRoots`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,9 +44,26 @@ pub struct EffectRefs {
     held: BTreeMap<GameobjKey, Vec<u32>>,
     /// Each drifting asteroid's effects, until the world has lost it.
     rocks: BTreeMap<ObjHandle, Vec<u32>>,
-    /// The archetypes whose companion is loaded (`CliObjFlagSlot12Done`);
-    /// their references stay.
-    companions: BTreeSet<u32>,
+    /// The archetypes whose companion is loaded (`CliObjFlagSlot12Done`).
+    companions: BTreeMap<u32, Companion>,
+    /// The archetypes each object uses, until the world has lost it.
+    users: BTreeMap<ObjHandle, Vec<u32>>,
+    /// The system's `[Archetype]` entries (`G_PreloadArchetypes`).
+    preloaded: Vec<u32>,
+    /// The material and model files of the asteroid fields' archetypes.
+    field_files: Vec<Vec<u8>>,
+}
+
+/// A loaded companion: how many use its archetype and what it holds.
+#[derive(Clone, Debug, Default)]
+struct Companion {
+    users: usize,
+    /// `ResolvedEntries`: the material files, then the model's own.
+    files: Vec<Vec<u8>>,
+    /// The hit effects.
+    effects: Vec<u32>,
+    /// A launcher's projectile, which uses its archetype too.
+    projectile: Option<u32>,
 }
 
 /// What the references read.
@@ -99,6 +128,8 @@ impl EffectRefs {
                     continue;
                 };
                 let effects = object_effects(o, cx);
+                self.use_archetype(o.archetype, cx, fx);
+                self.users.insert(rock.handle, vec![o.archetype]);
                 for &id in &effects {
                     reference(&cx.data.effects, id, fx);
                 }
@@ -115,6 +146,23 @@ impl EffectRefs {
             there
         });
         self.end_gone(objects, cx, fx);
+        self.end_users(cx, fx);
+    }
+
+    /// The objects the world has lost use their archetypes no more
+    /// (`~CObject`'s and `~CAttachedEquip`'s `Root::Release`).
+    fn end_users(&mut self, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
+        let mut ended = Vec::new();
+        self.users.retain(|&h, archetypes| {
+            let there = cx.world.get(h).is_some();
+            if !there {
+                ended.append(archetypes);
+            }
+            there
+        });
+        for archetype in ended {
+            self.end_use(archetype, &cx.data.effects, fx);
+        }
     }
 
     /// What one object's making references.
@@ -135,12 +183,10 @@ impl EffectRefs {
             }
         };
         // One that is gone already has no record to read.
-        if let Some(o) = objects
-            .get(key)
-            .and_then(|o| o.handle)
-            .and_then(|h| cx.world.get(h))
+        if let Some(h) = objects.get(key).and_then(|o| o.handle)
+            && let Some(o) = cx.world.get(h)
         {
-            self.make(key, o, cx, fx);
+            self.make(key, h, o, cx, fx);
         }
     }
 
@@ -158,32 +204,83 @@ impl EffectRefs {
         }
     }
 
-    /// `StarSysLoadIni`'s `[Archetype]` entries: each archetype's companion
-    /// loaded.
-    pub fn preload(&mut self, preloads: &[Preload], cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
+    /// A system's entry (`StarSysLoadIni`, whose files name their sections
+    /// in this order): its `[Archetype]` entries' companions loaded, its
+    /// asteroid fields' (every common field's `asteroid` lines with the
+    /// first field, `CmnAsteroid::Load`, then each field's
+    /// `CliDynamicAsteroidParseIni`), then its objects' as [`Self::follow`]
+    /// does; the last system's entries and fields go after that.
+    pub fn enter_system(
+        &mut self,
+        preloads: &[Preload],
+        fields: &[ClientAsteroidField],
+        objects: &mut ClientObjects,
+        cx: &RefsCx<'_>,
+        fx: &mut dyn ParticleHost,
+    ) {
+        let left = std::mem::take(&mut self.preloaded);
+        let left_files = std::mem::take(&mut self.field_files);
         for preload in preloads {
             if let Preload::Archetype { id, .. } = preload {
-                self.load_companion(*id, cx, fx);
+                self.use_archetype(*id, cx, fx);
+                self.preloaded.push(*id);
             }
+        }
+        let cubes = fields.iter().flat_map(|f| &f.cube_rocks);
+        let dynamic = fields.iter().flat_map(|f| &f.dynamic);
+        let rocks = cubes.chain(dynamic.filter_map(|m| m.model.as_ref()));
+        for path in rocks.flat_map(|r| r.materials.iter().chain([&r.path])) {
+            if !path.is_empty() && fx.reference_material_file(path) {
+                self.field_files.push(path.clone());
+            }
+        }
+        self.follow(objects, cx, fx);
+        for archetype in left {
+            self.end_use(archetype, &cx.data.effects, fx);
+        }
+        for path in left_files {
+            fx.release_material_file(&path);
         }
     }
 
-    /// The space state's objects go (`~FClientGameobj`): their references
-    /// released.
+    /// The space state's objects go (`~FClientGameobj`), and the system's
+    /// entries and fields (`StarSysLeave`): what they hold released.
     pub fn release_all(&mut self, db: &EffectArchDb, fx: &mut dyn ParticleHost) {
         let held = std::mem::take(&mut self.held).into_values();
         let rocks = std::mem::take(&mut self.rocks).into_values();
         for id in held.chain(rocks).flatten() {
             release(db, id, fx);
         }
+        let users = std::mem::take(&mut self.users).into_values().flatten();
+        let preloaded = std::mem::take(&mut self.preloaded);
+        for archetype in users.chain(preloaded) {
+            self.end_use(archetype, db, fx);
+        }
+        for path in std::mem::take(&mut self.field_files) {
+            fx.release_material_file(&path);
+        }
     }
 
     /// One object made: its archetype's companion and its mounted
     /// equipment's (`LoadMountedEquipmentCompanions`), then its `Slot170`.
-    fn make(&mut self, key: GameobjKey, o: &Object, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
-        self.load_companion(o.archetype, cx, fx);
-        for equip in mounted(o) {
-            self.load_companion(equip.arch_id, cx, fx);
+    fn make(
+        &mut self,
+        key: GameobjKey,
+        handle: ObjHandle,
+        o: &Object,
+        cx: &RefsCx<'_>,
+        fx: &mut dyn ParticleHost,
+    ) {
+        let used: Vec<u32> = [o.archetype]
+            .into_iter()
+            .chain(mounted(o).map(|equip| equip.arch_id))
+            .collect();
+        // An object the client lets go and gets again is the same user.
+        if !self.users.contains_key(&handle) {
+            for &archetype in &used {
+                self.use_archetype(archetype, cx, fx);
+            }
+            self.users.insert(handle, used);
         }
         self.hold(key, object_effects(o, cx), cx, fx);
     }
@@ -202,24 +299,61 @@ impl EffectRefs {
         self.held.entry(key).or_default().extend(effects);
     }
 
-    /// `ICliObj::Load`, once per archetype.
-    fn load_companion(&mut self, archetype: u32, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
-        if !self.companions.insert(archetype) {
-            return;
-        }
-        for id in companion_effects(archetype, cx) {
-            reference(&cx.data.effects, id, fx);
-        }
-        // `FCliLauncher::Load`: its projectile's companion after its own.
-        if let Some(launcher) = cx
-            .world
-            .data()
-            .archetypes
+    /// One user more of the archetype; with the first `ICliObj::Load`: its
+    /// material files and its model's own (`BuildMaterialCache`), then its
+    /// hit effects (`Slot12`). A launcher's projectile after it
+    /// (`FCliLauncher::Load`).
+    fn use_archetype(&mut self, archetype: u32, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
+        let a = &cx.world.data().archetypes;
+        let projectile = a
             .equipment
             .get(&archetype)
             .and_then(|e| e.launcher())
+            .map(|l| l.projectile_archetype);
+        let companion = self.companions.entry(archetype).or_default();
+        companion.users += 1;
+        if companion.users == 1 {
+            let strings = cx.world.strings();
+            let paths = root(a, archetype).into_iter().flat_map(|r| {
+                let libraries = r.material_paths.iter().map(|(path, _)| *path);
+                libraries.chain([r.da_archetype])
+            });
+            for path in paths.map(|p| strings.get(p)).filter(|p| !p.is_empty()) {
+                if fx.reference_material_file(path) {
+                    companion.files.push(path.to_vec());
+                }
+            }
+            companion.effects = companion_effects(archetype, cx);
+            for &id in &companion.effects {
+                reference(&cx.data.effects, id, fx);
+            }
+            companion.projectile = projectile;
+        }
+        if let Some(projectile) = projectile {
+            self.use_archetype(projectile, cx, fx);
+        }
+    }
+
+    /// One user less; the last frees what the companion holds
+    /// (`Root::Release`, `FCliObj::Slot11`).
+    fn end_use(&mut self, archetype: u32, db: &EffectArchDb, fx: &mut dyn ParticleHost) {
+        let Some(companion) = self.companions.get_mut(&archetype) else {
+            return;
+        };
+        let projectile = companion.projectile;
+        companion.users -= 1;
+        if companion.users == 0
+            && let Some(freed) = self.companions.remove(&archetype)
         {
-            self.load_companion(launcher.projectile_archetype, cx, fx);
+            for path in &freed.files {
+                fx.release_material_file(path);
+            }
+            for &id in &freed.effects {
+                release(db, id, fx);
+            }
+        }
+        if let Some(projectile) = projectile {
+            self.end_use(projectile, db, fx);
         }
     }
 }

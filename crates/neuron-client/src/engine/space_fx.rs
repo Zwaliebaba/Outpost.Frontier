@@ -362,6 +362,16 @@ impl<B: Backend + 'static> ParticleHost for EngineFx<'_, B> {
         self.engine.vis_release(vis);
     }
 
+    fn reference_material_file(&mut self, path: &[u8]) -> bool {
+        let mut instances = self.engine.instances();
+        instances.resolve_material_entry(path, true).is_some()
+    }
+
+    fn release_material_file(&mut self, path: &[u8]) {
+        let entry = super::MaterialEntry::of_path(path);
+        self.engine.instances().release_material_entry(entry);
+    }
+
     fn dispatch(&mut self, fx: FxHandle, flags: u32) {
         self.with_live(fx, |live, particles, svc| {
             live.effect.dispatch(particles, flags, svc);

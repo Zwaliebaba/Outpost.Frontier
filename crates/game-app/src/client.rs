@@ -7360,12 +7360,20 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         cx.interface.with_sound(&mut |s| {
             system_preloads.load(&preloads, &mut crate::system_preloads::SoundPreloads(s));
         });
-        // The entry's objects made, under the loading screen: the files of
-        // the effects they reference (PT286).
+        // The entry's objects made, under the loading screen: their material
+        // files (PT300) and those of the effects they reference (PT286).
         if let (Some(link), Some(session)) = (cx.core.link.as_mut(), cx.core.session.as_deref_mut())
         {
+            let fields = &cx.core.entry_fields;
             cx.interface.with_fx(&mut |fx| {
-                space_state::preload_effects(&mut app, link, session.world(), fx, &preloads);
+                space_state::load_system_files(
+                    &mut app,
+                    link,
+                    session.world(),
+                    fx,
+                    &preloads,
+                    &fields.fields,
+                );
             });
         }
         self.app = Some(app);

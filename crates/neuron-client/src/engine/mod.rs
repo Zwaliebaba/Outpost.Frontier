@@ -1548,19 +1548,33 @@ impl<B: Backend + 'static> Engine<B> {
         )
     }
 
-    /// A model through the scene engine: the archive's libraries
-    /// ([`Engine::load_archive`]), its archetype (a compound's parts each
-    /// offered to the render manager and the `VMeshWire` component) and an
-    /// instance tree at the origin.
+    /// A model through the scene engine: the archive's libraries (its entry
+    /// of the material cache, `ResolveMaterialEntry`, which the model holds:
+    /// a name another loaded file has too keeps that one's material until
+    /// both have gone), its archetype (a compound's parts each offered to
+    /// the render manager and the `VMeshWire` component) and an instance
+    /// tree at the origin.
     ///
     /// # Errors
     ///
     /// The archive does not open, or the scene engine makes no archetype
     /// or instance from it.
     pub fn create_model(&mut self, path: &[u8]) -> Result<ModelId, EngineError> {
-        self.load_archive(path)?;
         let fs = self.open_archive(path)?;
-        self.create_model_in(path, fs)
+        let entry = self.instances().resolve_material_entry(path, true);
+        let made = self.create_model_in(path, fs);
+        match (&made, entry) {
+            (Ok(id), Some(entry)) => {
+                if let Some(m) = self.models.get_mut(id.0) {
+                    m.materials.push(entry);
+                }
+            }
+            (Err(_), Some(entry)) => {
+                self.instances().release_material_entry(entry);
+            }
+            (_, None) => {}
+        }
+        made
     }
 
     /// [`Engine::create_model`] from an archive's bytes instead of a file
@@ -1646,7 +1660,7 @@ impl<B: Backend + 'static> Engine<B> {
         match self.create_model(path) {
             Ok(id) => {
                 if let Some(m) = self.models.get_mut(id.0) {
-                    m.materials = entries;
+                    m.materials.extend(entries);
                 }
                 Ok(id)
             }
