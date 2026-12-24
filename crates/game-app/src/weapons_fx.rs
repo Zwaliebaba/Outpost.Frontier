@@ -310,6 +310,68 @@ fn launcher_info(world: &World, h: ObjHandle, id: SubObjId) -> Option<LauncherIn
     })
 }
 
+/// `TryFire`'s part in the world: `CELauncher::Fire` at the target, and
+/// `ConsumeFireResources` of a shot that went off. `None` for no launcher.
+fn fire_launcher(
+    world: &mut World,
+    h: ObjHandle,
+    id: SubObjId,
+    target: Vector,
+) -> Option<FireResult> {
+    let result = world.launcher_fire(h, id, target)?;
+    if result == FireResult::Ok {
+        world.launcher_consume_fire_resources(h, id);
+    }
+    Some(result)
+}
+
+/// `FireBarrelAim`'s target: the barrels' average position plus their
+/// average direction scaled to 1e10 over its length.
+fn barrel_aim(world: &World, h: ObjHandle, id: SubObjId) -> Vector {
+    let (pos, dir) = world
+        .launcher_barrel_average(h, id)
+        .unwrap_or((Vector::ZERO, Vector::ZERO));
+    let length = ((e(dir.y) * e(dir.y) + e(dir.z) * e(dir.z)) + e(dir.x) * e(dir.x)).sqrt();
+    let scale = 1.0e10 / length;
+    let d = Vector::new(
+        r(e(dir.x) * scale),
+        r(e(dir.y) * scale),
+        r(e(dir.z) * scale),
+    );
+    Vector::new(
+        r(e(pos.x) + e(d.x)),
+        r(e(pos.y) + e(d.y)),
+        r(e(pos.z) + e(d.z)),
+    )
+}
+
+/// A shot of the player's counter-measure dropper at a missile that came
+/// for its ship (`FCliCmDropperFx::notify`, event 0x19): fired in the
+/// ship's update, before the dropper's own; the client's part follows
+/// ([`WeaponsFx::dropped`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dropped {
+    pub host: ObjHandle,
+    pub dropper: SubObjId,
+    /// `FireBarrelAim`'s target.
+    pub aim: Vector,
+    pub result: FireResult,
+}
+
+impl Dropped {
+    /// `CliShipFireWeapons({id}, 1, null, me)` as far as the world goes.
+    pub fn fire(world: &mut World, host: ObjHandle, dropper: SubObjId) -> Option<Self> {
+        let aim = barrel_aim(world, host, dropper);
+        let result = fire_launcher(world, host, dropper, aim)?;
+        Some(Self {
+            host,
+            dropper,
+            aim,
+            result,
+        })
+    }
+}
+
 /// The launcher's client state, made on its first use with its sounds
 /// (`CliLauncherFxBaseFill`): the launcher companion's `dry_fire_sound`,
 /// then the munition companion's `one_shot_sound`, each looked up and
@@ -709,9 +771,22 @@ impl WeaponsFx {
         id: SubObjId,
         target: Vector,
     ) -> bool {
-        let Some(result) = cx.world.launcher_fire(h, id, target) else {
-            return false;
-        };
+        fire_launcher(cx.world, h, id, target)
+            .is_some_and(|result| self.after_fire(cx, h, id, target, result))
+    }
+
+    /// The rest of `TryFire` once the launcher answered
+    /// ([`fire_launcher`]): the dry-fire sound, or the muzzle flash, the
+    /// ammunition out of the player's list and an unguided gun's bolts;
+    /// whether it fired.
+    fn after_fire(
+        &mut self,
+        cx: &mut FireCx<'_>,
+        h: ObjHandle,
+        id: SubObjId,
+        target: Vector,
+        result: FireResult,
+    ) -> bool {
         if result == FireResult::NoAmmo {
             // The player's own launcher seen from the cockpit plays its
             // dry-fire sound (`PlayClientSoundArch`, no key, no handle).
@@ -735,7 +810,6 @@ impl WeaponsFx {
             return false;
         }
         self.play_muzzle(cx, h, id);
-        cx.world.launcher_consume_fire_resources(h, id);
         // The player's ship firing a munition that requires ammo takes the
         // per-fire rounds out of its list's first item of the munition
         // (`FindPlayerNonMissionEquipbaseline`, `RemovePlayerEquipbaseline`).
@@ -912,28 +986,29 @@ impl WeaponsFx {
         h: ObjHandle,
         id: SubObjId,
     ) -> Option<FireWeapon> {
-        let (pos, dir) = cx
-            .world
-            .launcher_barrel_average(h, id)
-            .unwrap_or((Vector::ZERO, Vector::ZERO));
-        let length = ((e(dir.y) * e(dir.y) + e(dir.z) * e(dir.z)) + e(dir.x) * e(dir.x)).sqrt();
-        let scale = 1.0e10 / length;
-        let d = Vector::new(
-            r(e(dir.x) * scale),
-            r(e(dir.y) * scale),
-            r(e(dir.z) * scale),
-        );
-        let aim = Vector::new(
-            r(e(pos.x) + e(d.x)),
-            r(e(pos.y) + e(d.y)),
-            r(e(pos.z) + e(d.z)),
-        );
+        let aim = barrel_aim(cx.world, h, id);
         if !self.try_fire(cx, h, id, aim) {
             return None;
         }
         let object_id = cx.world.get(h).map_or(0, |o| o.simple.id);
         Some(FireWeapon {
             object_id,
+            target: FireWeapon::target_from([aim.x, aim.y, aim.z]),
+            hardpoints: vec![id],
+        })
+    }
+
+    /// The rest of the player's counter-measure dropper's own shot at a
+    /// missile ([`Dropped`]), which its ship's update fired: the flash, the
+    /// ammunition, the sound and the message for the server.
+    pub fn dropped(&mut self, cx: &mut FireCx<'_>, shot: &Dropped) -> Option<FireWeapon> {
+        let (h, id, aim) = (shot.host, shot.dropper, shot.aim);
+        if !self.after_fire(cx, h, id, aim, shot.result) {
+            return None;
+        }
+        self.play_fire_sounds(cx, h, &[id]);
+        Some(FireWeapon {
+            object_id: cx.world.get(h).map_or(0, |o| o.simple.id),
             target: FireWeapon::target_from([aim.x, aim.y, aim.z]),
             hardpoints: vec![id],
         })

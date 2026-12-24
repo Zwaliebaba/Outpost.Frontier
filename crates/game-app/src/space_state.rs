@@ -3542,13 +3542,9 @@ where
             ship: link.receiver.player.character_id,
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
-        let (requests, mut paused) = crate::space_frame::begin_simulation(
-            world,
-            &link.receiver.objects,
-            app.system,
-            local,
-            dt,
-        );
+        let requests = crate::space_frame::update_objects(world, &link.receiver.objects, local, dt);
+        counter_measures(app, link, world, &mut weapons, &requests.drops);
+        let mut paused = crate::space_frame::begin_physics(world, app.system, local, dt);
         let mut reports = requests.messages;
         link.receiver
             .player
@@ -5190,6 +5186,55 @@ fn rock_hit<T>(
             },
         ),
     ));
+}
+
+/// The client's part of the counter-measures the player's dropper dropped
+/// by itself in the objects' update (`FCliCmDropperFx::notify`, event 0x19:
+/// `CliShipFireWeapons` with the player's connection), each sent to the
+/// server.
+fn counter_measures<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    drops: &[crate::weapons_fx::Dropped],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if drops.is_empty() {
+        return;
+    }
+    let data = app.weapon_data.clone();
+    let ship = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let single_player = world.config().single_player;
+    let mut cx = crate::weapons_fx::FireCx {
+        world,
+        objects: &mut link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        cli: &data.cli,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        player: ship,
+        player_id: link.receiver.login.connection_id,
+        first_person: app.cameras.active()
+            == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+        single_player,
+        player_state: Some(&mut link.receiver.player),
+    };
+    let messages: Vec<_> = drops
+        .iter()
+        .filter_map(|shot| app.weapons.dropped(&mut cx, shot))
+        .collect();
+    for m in messages {
+        link.send(ToServer::Common(
+            game_sim::protocol::CommonMessage::FireWeapon(m),
+        ));
+    }
 }
 
 /// The HUD's fire commands after the interface update, before the local
