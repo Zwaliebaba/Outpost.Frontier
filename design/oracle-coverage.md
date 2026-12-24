@@ -1,11 +1,13 @@
 # What the oracle comparisons rest on
 
 Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
-on 2026-12-23. It lists every comparison of the port with the C++ and says
-whether committed vectors pin it, or whether only a run of the C++ on the
-data checks it. It is the input to P7.4: what is pinned stays as it is when
-`CppSource/` goes; what is live only moves to the job that builds the C++
-from the tag `cpp-reference-final`. Nothing of phase 7 starts with this page.
+on 2026-12-23 and checked against the tests on 2026-12-24 (stream D). It
+lists every comparison of the port with the C++ and says whether committed
+vectors pin it, or whether only a run of the C++ on the data checks it; then
+what was compared by reading only, and what by nothing. It is the input to
+P7.4: what is pinned stays as it is when `CppSource/` goes; what is live only
+moves to the job that builds the C++ from the tag `cpp-reference-final`.
+Nothing of phase 7 starts with this page.
 
 - **Pinned**: the C++'s output is in the repository. `cargo test` compares
   the port with it on every pull request, on any host, without the C++.
@@ -14,15 +16,19 @@ from the tag `cpp-reference-final`. Nothing of phase 7 starts with this page.
 - **Live only**: the C++ runs in the job, and its output is thrown away
   after the comparison, because it is made from the original data, which is
   committed only once (O15).
+- **By reading**: somebody read the two sources side by side. It holds for
+  the day it was done. No test fails if the port changes afterwards, and a
+  reader can miss a thing: two streams read `IServerImpl.cpp` on the same
+  day, and one of them missed PT255.
 
 ## In short
 
-| | Pinned | Live only |
-| --- | --- | --- |
-| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - |
-| The same code on the original data | - | the data dumps |
-| The simulation, the server and the missions over time | the physics and AI steps they consist of | every whole run |
-| The client: screens, HUD, scenes, frames, sounds, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else |
+| | Pinned | Live only | By reading only |
+| --- | --- | --- | --- |
+| Library code on synthetic input: formats, arithmetic, physics primitives, AI, protocol, materials, particles, sound, text, interface | 144 suites and 11 render traces | - | - |
+| The same code on the original data | - | the data dumps | - |
+| The simulation, the server and the missions over time | the physics and AI steps they consist of | every whole run | what only a multiplayer server does |
+| The client: screens, HUD, scenes, frames, sounds, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches | commands no script gives, sound device |
 
 So without the C++, the parts stay checked, and their work together does
 not. For the second, P7.4's job is the only guard.
@@ -105,8 +111,8 @@ hand.
 ## Not comparisons
 
 These judge the port alone and need nothing of the C++: the two real clients
-of Gate G6.2 (`g62.yml`), the soaks (`soak_data`), the frame times, the
-walk-mode run, and the tests with values worked out by hand.
+of Gate G6.2 (`g62.yml`), the load run (`load.yml`), the soaks
+(`soak_data`), the frame times, the walk-mode run, and the tests with values worked out by hand.
 
 ## Compared by reading: the commands each window takes
 
@@ -225,6 +231,30 @@ with the port for how often it runs.
   and pan curves (D229), and how wide the stereo background of a field or a
   room is (PT246). Reverb (D224) is heard on neither side: none of the 1506
   scene scripts asks for it.
+
+## Compared by nothing
+
+What the statement cannot claim, so that nobody reads it into the tables:
+
+- **A multiplayer session.** The original's server and client have not
+  played one on the runner (P6.0, open). What two players see of each other
+  is asserted (Gate G6.2) and what the server does is read, but neither was
+  held against the original in play.
+- **What is heard.** See the section on sound.
+- **The story between the points that are played.** The runs start all 14
+  mission files at their beginning (Gate G5.3) and play Mission 1A to its
+  end, its pirates removed by a command in the last part. Of Missions 3, 5, 7
+  and 13 they play one point each, with damage to the player switched off.
+  The mission scripts are read alike in both (`mission_scripts`), but the
+  whole story has not been played in both clients.
+- **Other surfaces.** The runs draw 1024x768 in a window; one run of
+  1600x900 is prepared (ws1). Full screen and other sizes are read, or
+  tested against the port's own rules.
+- **Real devices.** The scripts post commands and set the cursor; they do not
+  move a mouse or press a key on hardware. The pictures come from the
+  runner's video adapter, not from a player's graphics card.
+- **Time.** The longest runs beside the original last minutes. The two-hour
+  soak runs the port alone.
 
 ## What P7.4 has to settle
 
