@@ -646,7 +646,15 @@ pub struct PlayerView<'a> {
 /// [`status::StatusInput`] (with the client's latches, when it hands
 /// them), and the target panel's player target and client state.
 pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
-    let mut nav = player.nav.take();
+    update_player(ui, hud, &mut player);
+    update_lists(ui, hud, player);
+}
+
+/// The part of [`update_flight`] the elements' `Update` reads, which the
+/// space state's `Init` hands them too: the reference has the player's ship
+/// from `SpawnPlayerShip` on (`G_PlayerShipWatcher`), before the first
+/// interface update.
+pub fn update_player(ui: &mut Ui, hud: &HudElements, player: &mut PlayerView<'_>) {
     let window = |name: &[u8]| {
         hud.items
             .iter()
@@ -817,6 +825,19 @@ pub fn update_flight(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>)
             player.connection_id,
         );
     }
+}
+
+/// The rest of [`update_flight`]: what the contact list and the targetable
+/// objects draw this frame.
+fn update_lists(ui: &mut Ui, hud: &HudElements, mut player: PlayerView<'_>) {
+    let mut nav = player.nav.take();
+    let window = |name: &[u8]| {
+        hud.items
+            .iter()
+            .find(|i| i.name() == name)
+            .and_then(|i| i.window())
+    };
+    let ship = player.ship;
     // The contact list's draw: its timers and, when due, its rebuild from
     // the client's objects.
     if let (Some(window), Some(objects)) = (window(contact_list::SECTION), player.objects) {

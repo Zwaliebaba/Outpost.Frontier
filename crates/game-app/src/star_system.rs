@@ -153,6 +153,9 @@ pub struct StarSystemFile {
     pub light_sources: Vec<u32>,
     /// `[Object]`: the reader position after each section's header.
     pub objects: Vec<u32>,
+    /// The `archetype` values of the `[Object]` sections, in order
+    /// (`PreloadSystemObjectArchetypes`).
+    pub object_archetypes: Vec<u32>,
     /// `[TexturePanels]` `file` names, in order.
     pub texture_panels: Vec<Vec<u8>>,
     /// `[Asteroids]` sections, in order (`CliAsteroidCreateAndLoad`); the
@@ -235,6 +238,12 @@ impl StarSystemFile {
                 file.light_sources.push(reader.tell());
             } else if reader.is_header(b"Object") {
                 file.objects.push(reader.tell());
+                while reader.read_value() {
+                    if reader.is_value(b"archetype") {
+                        let archetype = create_id(&reader.value_string());
+                        file.object_archetypes.push(archetype);
+                    }
+                }
             } else if reader.is_header(b"TexturePanels") {
                 while reader.read_value() {
                     if reader.is_value(b"file") {
@@ -380,6 +389,7 @@ pub fn enter_system(
         }
         // The sound and voice preloads, for the client's sounds.
         fields.preloads.clone_from(&file.preloads);
+        fields.solars.clone_from(&file.object_archetypes);
         // Each solar's `ring` lines, by its nickname's id.
         let rings: Vec<_> = system_file_path(world, system)
             .map(|path| crate::environment::planet_ring::system_rings(&file.contents, &path))
@@ -701,7 +711,7 @@ mod tests {
 [Music]\nspace = music_space\nexplore = old\n[Archetype]\nship = li_fighter\nsnd = boom\n\
 voice = pilot, msg_1\nbogus = x\n[Ambient]\ncolor = 30, 40, 50\n[Background]\n\
 basic_stars = a.cmp\nfile = b.cmp\n[Dust]\nspacedust = dust\n[Dust]\n[LightSource]\n\
-nickname = l1\n[Object]\nnickname = o1\n[Object]\nnickname = o2\n[TexturePanels]\nfile = p1\n\
+nickname = l1\n[Object]\nnickname = o1\n[Object]\nnickname = o2\narchetype = a2\n[TexturePanels]\nfile = p1\n\
 file = p2\n[Asteroids]\nfile = af.ini\nzone = z1\n[Nebula]\nzone = z2\n[Nebula]\nfile = n1\n\
 file = n2\nzone = z3\n";
 
@@ -713,6 +723,7 @@ file = n2\nzone = z3\n";
         assert_eq!(f.far_clip, Some(25000.0));
         assert_eq!(f.music.space, create_id(b"music_space"));
         assert_eq!((f.music.danger, f.music.battle), (0, 0));
+        assert_eq!(f.object_archetypes, [create_id(b"a2")]);
         assert_eq!(f.preloads.len(), 4);
         assert_eq!(
             f.preloads[0],

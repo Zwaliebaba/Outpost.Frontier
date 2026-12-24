@@ -74,10 +74,6 @@ fn r(v: f64) -> f32 {
     v as f32
 }
 
-fn neg(v: Vector) -> Vector {
-    Vector::new(-v.x, -v.y, -v.z)
-}
-
 /// One collision event of a system, resolved (`ResolveCollisionSide` on
 /// each side): the objects and the sub-objects hit, the contact point, the
 /// surface normal toward `a` and `a`'s velocity relative to `b`.
@@ -93,9 +89,9 @@ pub struct Contact {
     pub sub_b: SubObjId,
     /// The contact point.
     pub point: Vector,
-    /// The surface normal, toward `a`.
+    /// The surface normal, from `a` to `b`.
     pub normal: Vector,
-    /// `a`'s velocity relative to `b` at the contact.
+    /// `b`'s velocity relative to `a` at the contact.
     pub relative_velocity: Vector,
 }
 
@@ -748,11 +744,7 @@ impl World {
                     .is_some_and(|o| o.kind == ObjectKind::Guided)
             };
             let swap = guided(self, b) && !guided(self, a);
-            let (normal, relative_velocity) = if swap {
-                (neg(ev.surface_normal), neg(ev.relative_velocity))
-            } else {
-                (ev.surface_normal, ev.relative_velocity)
-            };
+            let ev = if swap { ev.turned() } else { ev };
             let ((a, sub_a), (b, sub_b)) = if swap {
                 ((b, sub_b), (a, sub_a))
             } else {
@@ -764,8 +756,8 @@ impl World {
                 b,
                 sub_b,
                 point: ev.point,
-                normal,
-                relative_velocity,
+                normal: ev.surface_normal,
+                relative_velocity: ev.relative_velocity,
             });
         }
         out

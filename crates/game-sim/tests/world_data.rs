@@ -315,6 +315,39 @@ fn a_bullet_has_a_beam_arch_instance_that_follows_it() {
     );
 }
 
+/// PT302: six turrets (the Veilborn lair's and Dyson sphere's, a liner's)
+/// shoot ammunition with a model; its bolt has the model's instance, and the
+/// effect that shows it flies on that.
+#[test]
+fn a_bullet_with_a_model_has_its_instance() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: nothing to fire");
+        return;
+    };
+    let system = create_id(b"ep02");
+    world.load_system(system);
+    let spawn = game_sim::object::world::ProjectileSpawn {
+        archetype: create_id(b"lair_turret01_ammo"),
+        owner: 0,
+        position: Vector::new(10.0, 20.0, 30.0),
+        orientation: Matrix::IDENTITY,
+        velocity: Vector::new(0.0, 0.0, -1500.0),
+        target: None,
+        angular_velocity: Vector::ZERO,
+    };
+    let bullet = world.create_bullet(system, &spawn).expect("a bullet");
+    let instance = world.get(bullet).and_then(|o| o.engine.instance);
+    let instance = instance.expect("an instance");
+    world.move_beams(system, 0.1);
+    let moved = world.get(bullet).expect("bullet").engine.position;
+    assert!(moved.z < 30.0);
+    let shown = world.scene().instance_transform(Some(instance)).translation;
+    assert_eq!(shown, moved);
+    world.destroy(bullet, 0);
+    world.step(system, 1.0 / 30.0);
+    assert!(world.scene().instance(instance).is_none(), "gone with it");
+}
+
 #[test]
 fn a_fighter_shatters_into_pieces_with_bodies() {
     let Some(mut world) = support::world::world(WorldConfig::default()) else {

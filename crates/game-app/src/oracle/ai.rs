@@ -6,7 +6,10 @@
 use game_sim::equip::types;
 use game_sim::object::World;
 
-use super::script::{AiKey, AiRow, DebrisView, PlayerShipView, PlayersView, ShipView};
+use super::script::{
+    AiKey, AiRow, BodyObject, BodyRow, BodyRowKind, DebrisView, PlayerShipView, PlayersView,
+    ShipView,
+};
 use crate::objects::{ClientObjectKind, ClientObjects};
 
 /// The client's ships (`ClientObjDb`'s ship bucket, 1) that have a
@@ -181,6 +184,44 @@ pub fn players_view(
         counts,
         ships,
     }
+}
+
+/// A note of the bodies' collision states and contacts as a `solid` or
+/// `contact` record reads it (D87): the objects as the frame left them.
+#[must_use]
+pub fn body_row(world: &World, system: u32, note: &neuron_core::physics::BodyNote) -> BodyRow {
+    use neuron_core::physics::BodyNote;
+    let object = |key| {
+        world.noted_object(key).map_or(
+            BodyObject {
+                class: -1,
+                id: 0,
+                arch: 0,
+            },
+            |(class, id, arch)| BodyObject {
+                class: class.cast_signed(),
+                id,
+                arch,
+            },
+        )
+    };
+    let kind = match *note {
+        BodyNote::Collisions { key, what, pos } => BodyRowKind::Solid {
+            object: object(key),
+            what,
+            pos: pos.to_words(),
+        },
+        BodyNote::Contact(c) => BodyRowKind::Contact {
+            a: object(c.object_a),
+            a_part: c.part_id_a,
+            b: object(c.object_b),
+            b_part: c.part_id_b,
+            point: c.point.to_words(),
+            normal: c.surface_normal.to_words(),
+            vel: c.relative_velocity.to_words(),
+        },
+    };
+    BodyRow { system, kind }
 }
 
 /// The client's kind-10 objects (debris, the plain objects) in link order,

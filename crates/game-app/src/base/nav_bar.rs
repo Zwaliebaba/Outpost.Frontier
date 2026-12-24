@@ -879,7 +879,12 @@ impl Widget for NavBar {
             }
         }
         if up {
-            self.update_return_to_desk(ui);
+            // A window's `NavBarOpenButton` ran at the click in the
+            // reference: its camera move had hidden the cursor by now, so
+            // the desk was not asked for (PT303).
+            if self.open_button_due.is_none() {
+                self.update_return_to_desk(ui);
+            }
             if self.layout_delay > 0.0 {
                 self.layout_delay = (f64::from(self.layout_delay) - ui.frame_time) as f32;
             } else {
@@ -2440,5 +2445,46 @@ mod tests {
         assert!(!bar.buttons[0].disabled && bar.buttons[1].disabled);
         assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
         assert_eq!(calls.camera.position[0], 0.0);
+    }
+
+    /// `BackToShipDealer`: the dealer window closes and the bar opens the
+    /// ship dealer's tab in one call (`nn_dealer.cpp:1116-1122`), so the
+    /// update between them does not go back to the desk; the camera keeps
+    /// the dealer's view and the desk tab stays (PT303).
+    #[test]
+    fn a_due_open_keeps_the_bar_from_the_desk() {
+        let mut ui = ui();
+        let node = ui
+            .create_by_class(None, b"ButtonControl", None, &mut Payload::None)
+            .expect("a node for the update");
+        let mut bar = dealer_bar(&mut ui);
+        let hotspots = [hotspot(6, 1, None), hotspot(5, 2, None)];
+        let room = NavRoom {
+            hotspots: &hotspots,
+            location: 0x1234,
+        };
+        let mut calls = Calls::new();
+        let mut desk = calls.cameras[0].clone();
+        desk.name = Some(b"Camera_0".to_vec());
+        desk.frame.pos = [0.0; 3];
+        calls.cameras.push(desk);
+        ui.cursor_drawn = true;
+        bar.click(&mut ui, 0, &room, &mut calls);
+        assert_eq!(calls.finish_move(), Some(CameraDone::NavBarScriptDone));
+        bar.script_done(&mut ui, &room, &mut calls);
+        assert!(bar.return_to_desk && ui.cursor_drawn);
+        let kept = calls.camera.position;
+
+        // No dealer window is up any more, the open is due.
+        let kind = bar.buttons[0].kind;
+        bar.open_button_due = Some(kind);
+        bar.update(&mut ui, node);
+        assert_eq!(bar.desk_due, None);
+        bar.run_update_actions(&mut ui, &room, &mut calls);
+        assert_eq!(bar.current, Some(0), "the dealer's tab");
+        assert!(bar.return_to_desk);
+        assert!(bar.buttons[0].disabled && !bar.buttons[1].disabled);
+        assert!(!calls.camera_move.moving, "the camera is there already");
+        assert_eq!(calls.camera.position, kept);
     }
 }

@@ -18,7 +18,9 @@
 //! asteroid fields. With the last the files go (`Root::free_resources`,
 //! `FCliObj::Slot11`), and the next object loads them again. A system's
 //! entry holds the last system's until its own are loaded
-//! (`G_KeepAliveRoots`).
+//! (`G_KeepAliveRoots`). It begins with the material files of the solars
+//! its file names (`PreloadSystemObjectArchetypes`), before its
+//! `[Archetype]` entries load theirs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,7 +46,8 @@ pub struct EffectRefs {
     held: BTreeMap<GameobjKey, Vec<u32>>,
     /// Each drifting asteroid's effects, until the world has lost it.
     rocks: BTreeMap<ObjHandle, Vec<u32>>,
-    /// The archetypes whose companion is loaded (`CliObjFlagSlot12Done`).
+    /// The archetypes whose companion has loaded its files
+    /// (`CliObjFlagCacheBuilt`).
     companions: BTreeMap<u32, Companion>,
     /// The archetypes each object uses, until the world has lost it.
     users: BTreeMap<ObjHandle, Vec<u32>>,
@@ -58,6 +61,8 @@ pub struct EffectRefs {
 #[derive(Clone, Debug, Default)]
 struct Companion {
     users: usize,
+    /// What comes after the files is loaded too (`CliObjFlagSlot12Done`).
+    loaded: bool,
     /// `ResolvedEntries`: the material files, then the model's own.
     files: Vec<Vec<u8>>,
     /// The hit effects.
@@ -204,14 +209,18 @@ impl EffectRefs {
         }
     }
 
-    /// A system's entry (`StarSysLoadIni`, whose files name their sections
-    /// in this order): its `[Archetype]` entries' companions loaded, its
-    /// asteroid fields' (every common field's `asteroid` lines with the
-    /// first field, `CmnAsteroid::Load`, then each field's
-    /// `CliDynamicAsteroidParseIni`), then its objects' as [`Self::follow`]
-    /// does; the last system's entries and fields go after that.
+    /// A system's entry (`StarSysEnter`): the material files of `solars`,
+    /// the archetypes of the file's `[Object]` sections
+    /// (`PreloadSystemObjectArchetypes`), which hold them until the rest is
+    /// loaded; then `StarSysLoadIni`, whose files name their sections in
+    /// this order: the `[Archetype]` entries' companions, the asteroid
+    /// fields' (every common field's `asteroid` lines with the first field,
+    /// `CmnAsteroid::Load`, then each field's `CliDynamicAsteroidParseIni`),
+    /// the objects' as [`Self::follow`] does. The last system's entries and
+    /// fields go after that.
     pub fn enter_system(
         &mut self,
+        solars: &[u32],
         preloads: &[Preload],
         fields: &[ClientAsteroidField],
         objects: &mut ClientObjects,
@@ -220,6 +229,9 @@ impl EffectRefs {
     ) {
         let left = std::mem::take(&mut self.preloaded);
         let left_files = std::mem::take(&mut self.field_files);
+        for &solar in solars {
+            self.use_files(solar, cx, fx);
+        }
         for preload in preloads {
             if let Preload::Archetype { id, .. } = preload {
                 self.use_archetype(*id, cx, fx);
@@ -235,6 +247,9 @@ impl EffectRefs {
             }
         }
         self.follow(objects, cx, fx);
+        for &solar in solars {
+            self.end_use(solar, &cx.data.effects, fx);
+        }
         for archetype in left {
             self.end_use(archetype, &cx.data.effects, fx);
         }
@@ -299,17 +314,10 @@ impl EffectRefs {
         self.held.entry(key).or_default().extend(effects);
     }
 
-    /// One user more of the archetype; with the first `ICliObj::Load`: its
-    /// material files and its model's own (`BuildMaterialCache`), then its
-    /// hit effects (`Slot12`). A launcher's projectile after it
-    /// (`FCliLauncher::Load`).
-    fn use_archetype(&mut self, archetype: u32, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
+    /// One user more of the archetype; the first loads its material files
+    /// and its model's own (`BuildMaterialCache`).
+    fn use_files(&mut self, archetype: u32, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
         let a = &cx.world.data().archetypes;
-        let projectile = a
-            .equipment
-            .get(&archetype)
-            .and_then(|e| e.launcher())
-            .map(|l| l.projectile_archetype);
         let companion = self.companions.entry(archetype).or_default();
         companion.users += 1;
         if companion.users == 1 {
@@ -323,6 +331,22 @@ impl EffectRefs {
                     companion.files.push(path.to_vec());
                 }
             }
+        }
+    }
+
+    /// `ICliObj::Load` for one user more of the archetype: its files, then
+    /// its hit effects (`Slot12`). A launcher's projectile after it
+    /// (`FCliLauncher::Load`).
+    fn use_archetype(&mut self, archetype: u32, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {
+        self.use_files(archetype, cx, fx);
+        let equipment = &cx.world.data().archetypes.equipment;
+        let projectile = equipment
+            .get(&archetype)
+            .and_then(|e| e.launcher())
+            .map(|l| l.projectile_archetype);
+        let companion = self.companions.entry(archetype).or_default();
+        if !companion.loaded {
+            companion.loaded = true;
             companion.effects = companion_effects(archetype, cx);
             for &id in &companion.effects {
                 reference(&cx.data.effects, id, fx);

@@ -136,9 +136,10 @@ raised-desk-later port-nb2 nb2 commodity-room-later D1731
 # A shot's splash on a rock of he01's Badlands field (PT97). What differs is the HUD's small text, the
 # contacts and the weapon list, which is drawn thinner (D1731's cause; 0.619 and 0.676 % in run
 # 51369150819); the tiles that differ most hold nothing but that text.
+# The turret view: 0.919 % in run 51603970948, the text and the gloss of the bar at the top.
 rock-hit      port-ast1  ast1  rock-hit           D1731
 rock-hit-later port-ast1 ast1  rock-hit-later     D1731
-turret-in-field port-ast1 ast1 turret-in-field    new
+turret-in-field port-ast1 ast1 turret-in-field    D1731
 # An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
 # run 51245552841 (0.334 %). The later two stay reported: three ships fight about the player, and from
 # frame 201 on their shots part in an accepted order of two draws (D852), so the player is turned
@@ -250,18 +251,23 @@ ds-jobs-second              port-ds1 ds1 jobs-second              D1731
 ds-jobs-last                port-ds1 ds1 jobs-last                D1731
 # A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
 # bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
-wide-menu           port-ws1  ws1  wide-menu            new
-wide-load-page      port-ws1  ws1  wide-load-page       new
-wide-space          port-ws1  ws1  wide-space           new
-wide-contacts       port-ws1  ws1  wide-contacts        new
-wide-panel-opening  port-ws1  ws1  wide-panel-opening   new
-wide-panel          port-ws1  ws1  wide-panel           new
-wide-panel-closing  port-ws1  ws1  wide-panel-closing   new
-wide-panel-closed   port-ws1  ws1  wide-panel-closed    new
+# The first three are judged since run 51603970948 (0.198 to 0.252 %). The contacts and the panel on
+# its way pass too close to the limit there (0.484 to 0.490 %, the bar's gloss among it) and stay
+# reported, as the open panel does (1.403 %, its text).
+wide-menu           port-ws1  ws1  wide-menu            judged
+wide-load-page      port-ws1  ws1  wide-load-page       judged
+wide-space          port-ws1  ws1  wide-space           judged
+wide-contacts       port-ws1  ws1  wide-contacts        D1731
+wide-panel-opening  port-ws1  ws1  wide-panel-opening   D1731
+wide-panel          port-ws1  ws1  wide-panel           D1731
+wide-panel-closing  port-ws1  ws1  wide-panel-closing   D1731
+wide-panel-closed   port-ws1  ws1  wide-panel-closed    D1731
 # The navigation map there (PT249): the names during and after a zoom, the change to the universe
 # view and the player's marker in it.
-wide-map            port-ws1  ws1  wide-map             new
-wide-map-zooming    port-ws1  ws1  wide-map-zooming     new
-wide-map-zoomed     port-ws1  ws1  wide-map-zoomed      new
-wide-map-switching  port-ws1  ws1  wide-map-switching   new
-wide-map-universe   port-ws1  ws1  wide-map-universe    new
+# 0.553 to 0.740 % in that run: the text, and the scaled map's background and grid lines, sampled
+# a little darker at this size (D1731).
+wide-map            port-ws1  ws1  wide-map             D1731
+wide-map-zooming    port-ws1  ws1  wide-map-zooming     D1731
+wide-map-zoomed     port-ws1  ws1  wide-map-zoomed      D1731
+wide-map-switching  port-ws1  ws1  wide-map-switching   D1731
+wide-map-universe   port-ws1  ws1  wide-map-universe    D1731

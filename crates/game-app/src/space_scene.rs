@@ -1676,19 +1676,24 @@ impl SpaceScene {
                     && frame
                         .fields
                         .is_some_and(|f| f.fields.enclosure != 0 && f.fields.controller.is_some());
-                // Its solar's own node (a star takes nothing off the key).
-                let node = frame.camera.filter(|_| drawn && options.sun).map(|camera| {
-                    let raw = distance_sq(camera, pose.position);
-                    let key = narrow_f32(raw);
-                    let range = f64::from(frame.draw_range);
-                    let pass = if raw >= range * range {
-                        neuron_client::engine::ModelPass::Far
-                    } else {
-                        near_pass(frame, own, key, false)
-                    };
-                    (pass, key)
-                });
-                if (drawn && options.sun) || enclosed {
+                // Its solar's own node (a star takes nothing off the key), as
+                // any object's only within the pass's far plane: in a nebula
+                // that ends with the fog (PT301).
+                let node = frame
+                    .camera
+                    .filter(|_| queued && options.sun)
+                    .map(|camera| {
+                        let raw = distance_sq(camera, pose.position);
+                        let key = narrow_f32(raw);
+                        let range = f64::from(frame.draw_range);
+                        let pass = if raw >= range * range {
+                            neuron_client::engine::ModelPass::Far
+                        } else {
+                            near_pass(frame, own, key, false)
+                        };
+                        (pass, key)
+                    });
+                if (queued && options.sun) || enclosed {
                     let glow_shape = self.star_shape(models, &star.glow.shape);
                     let center_shape = match &star.center {
                         Some(c) => self.star_shape(models, &c.shape),
@@ -4316,6 +4321,59 @@ mod tests {
             // The two change places.
             view.0[0].1 = at(50_000.0);
             view.0[1].1 = at(-50_000.0);
+        }
+    }
+
+    /// PT301: a sun's own draw is queued within the pass's far plane only,
+    /// which ends with the fog inside a nebula. Its glow there is the star
+    /// list's alone: its own, all fog, would cover it (fr05's second sun).
+    #[test]
+    fn a_sun_beyond_the_fog_is_drawn_by_the_star_list_alone() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        let ahead = ObjectPose {
+            position: Vector::new(0.0, 0.0, -13_000.0),
+            ..pose(0.0, 1000.0, 1)
+        };
+        let view = View(vec![(1, ahead, b"sun.sph")]);
+        let mut objects = ClientObjects::default();
+        objects.register(object(1, ClientObjectKind::Solar), &view);
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = Vector::new(100_000.0, 100_000.0, 100_000.0);
+        let mut camera = Camera::new(Surface::new(1024, 768));
+        let transform = camera.view_transform();
+        for (fog_far, own) in [(1600.0, false), (19_000.0, true)] {
+            let mut nebula = SpaceNebula::new(zone.clone(), fog_far, 0.0);
+            nebula.fog_far = fog_far;
+            let fields = crate::space_effects::FieldFrame {
+                replaced: Default::default(),
+                overlay: None,
+                nebulae: vec![nebula],
+                fields: SpaceFields {
+                    controller: Some(0),
+                    enclosure: 2,
+                    radius_sq: 0.0,
+                },
+                options: FieldOptions {
+                    effects: true,
+                    nebula: true,
+                },
+                camera: Vector::ZERO,
+                queue: Vec::new(),
+            };
+            let mut f = frame(&objects, &view, ALL);
+            f.fields = Some(&fields);
+            f.frustum = Some((transform, &camera));
+            let mut models = Models::default();
+            let mut scene = SpaceScene::default();
+            scene.stars.insert(1, Default::default());
+            scene.update(&mut models, &f);
+            let [sun] = scene.star_billboards.as_slice() else {
+                panic!("one sun: {:?}", scene.star_billboards);
+            };
+            assert_eq!(sun.node.is_some(), own, "fog to {fog_far}");
         }
     }
 

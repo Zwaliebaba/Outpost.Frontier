@@ -6,10 +6,10 @@ use parry3d::query::{Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, inters
 use parry3d::shape::Ball;
 
 use super::{
-    Body, BodyHandle, CollisionEvent, ControllerContext, ControllerHost, ControllerKind, GolemKind,
-    IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom, PhantomEvent, PhantomHandle,
-    PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e, names_collide, r, revive_core,
-    short_name, unit_psi_begin, unit_psi_end,
+    Body, BodyHandle, CollisionChange, CollisionEvent, ControllerContext, ControllerHost,
+    ControllerKind, Entry, GolemKind, IvpQuat, IvpRandom, IvpTime, MOTION_IDLE_TIME, Phantom,
+    PhantomEvent, PhantomHandle, PhysicsWorld, PsiClock, RayHit, Vector, cross, dot, e,
+    names_collide, r, revive_core, short_name, unit_psi_begin, unit_psi_end,
 };
 use crate::diag::tick_profile::{self, PhysicsTickSection};
 use crate::physics::golem::GolemOutcome;
@@ -17,7 +17,7 @@ use crate::physics::ivp::core::FLAG_FIXED_MASK;
 use crate::physics::ivp::math::IvpMatrix;
 use crate::physics::ivp::psi;
 use crate::physics::ivp::ray::OsRay;
-use crate::physics::shape::{self, Geometry};
+use crate::physics::shape::{self, Geometry, GeometryKind};
 use crate::sur::CompactLedge;
 
 /// A phantom's description (`PhySys::PhantomParms` and the shape
@@ -88,6 +88,16 @@ struct UnitProgress {
     before: Option<crate::physics::replay::CoreRecord>,
     motion_check: bool,
     controllers: Vec<ControllerKind>,
+}
+
+/// The body's shape when it is a single convex one.
+fn one_shape(body: &Body) -> Option<&shape::Ledge> {
+    let mut shown = body
+        .geometry
+        .ledges
+        .iter()
+        .filter(|l| !body.detached_parts.contains(&l.part_id));
+    shown.next().filter(|_| shown.next().is_none())
 }
 
 impl PhysicsWorld {
@@ -450,9 +460,11 @@ impl PhysicsWorld {
 
     // ---- contacts (the port's solver, decision O19) --------------------
 
-    /// A body that can give a contact: present, and no phantom itself.
+    /// A body that can give a contact: present, and no phantom itself, for
+    /// good or until it is free.
     fn collidable(&self, h: BodyHandle) -> Option<&Body> {
-        self.present(h).filter(|body| !body.phantom)
+        self.present(h)
+            .filter(|body| !body.phantom && body.entry == Entry::Solid)
     }
 
     /// A body with mindists, which a phantom reports: a solid one or a
@@ -540,8 +552,24 @@ impl PhysicsWorld {
                 let t = hit.time_of_impact;
                 let mut at = iso_a;
                 at.translation.vector += va * t;
-                let point = at * hit.witness1;
-                let normal = at.rotation * hit.normal1.into_inner();
+                let mut point = at * hit.witness1;
+                let mut normal = at.rotation * hit.normal1.into_inner();
+                // Of a ball that is already inside, IVP names the place on
+                // the ball's own surface along the normal (bp1 f1452).
+                // `parry3d`'s normal of two overlapping balls is shorter
+                // than one.
+                if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
+                    normal = normal.try_normalize(0.0).unwrap_or(normal);
+                    match (body_a.geometry.kind, body_b.geometry.kind) {
+                        (GeometryKind::Ball(radius), GeometryKind::Polygon) => {
+                            point = (at.translation.vector + normal * radius).into();
+                        }
+                        (GeometryKind::Polygon, GeometryKind::Ball(radius)) => {
+                            point = (iso_b.translation.vector + vb * t - normal * radius).into();
+                        }
+                        _ => {}
+                    }
+                }
                 best = Some(Impact {
                     a,
                     b,
@@ -559,7 +587,83 @@ impl PhysicsWorld {
         (best, overlapping)
     }
 
+    /// The bodies whose collisions were switched on turn solid at the first
+    /// PSI that finds them free (`PhyCollisionStateManager::update`). What
+    /// counts as inside is known from the reference's records (D87): another
+    /// body with collisions that may meet it and overlaps it, when each of
+    /// the two is one convex shape; two fixed ones never
+    /// (`PhySys_CountsAsIntruder`). A body inside a compound, as a piece of
+    /// a dome in its base's arm, is solid at once.
+    fn settle_entering(&mut self, clock: &PsiClock) {
+        let all = || self.bodies.indices().into_iter().map(BodyHandle);
+        let entering: Vec<_> = all()
+            .filter(|&h| {
+                self.body(h).is_some_and(|b| {
+                    b.collisions_enabled && matches!(b.entry, Entry::Phantom | Entry::Waiting)
+                })
+            })
+            .collect();
+        if entering.is_empty() {
+            return;
+        }
+        let single: Vec<_> = all()
+            .filter(|&h| {
+                self.body(h)
+                    .is_some_and(|b| b.collisions_enabled && one_shape(b).is_some())
+            })
+            .map(|h| (h, self.is_fixed(h)))
+            .collect();
+        let settled: Vec<_> = entering
+            .into_iter()
+            .map(|h| (h, self.has_intruder(h, &single, clock)))
+            .collect();
+        for (h, inside) in settled {
+            let Some(body) = self.bodies.get_mut(h.0) else {
+                continue;
+            };
+            let was = body.entry;
+            body.entry = match (inside, body.never_updated) {
+                (false, _) => Entry::Solid,
+                (true, false) => Entry::Waiting,
+                // No update will ask again.
+                (true, true) => Entry::Held,
+            };
+            let now = body.entry;
+            if was == Entry::Phantom && now == Entry::Waiting {
+                self.note_collisions(h, CollisionChange::Waits);
+            } else if was == Entry::Waiting && now == Entry::Solid {
+                self.note_collisions(h, CollisionChange::Solid);
+            }
+        }
+    }
+
+    fn has_intruder(&self, h: BodyHandle, single: &[(BodyHandle, bool)], clock: &PsiClock) -> bool {
+        let (Some(body), Some((iso, _))) = (self.body(h), self.body_motion(h, clock)) else {
+            return false;
+        };
+        let Some(own) = one_shape(body) else {
+            return false;
+        };
+        let fixed = self.is_fixed(h);
+        single.iter().any(|&(o, other_fixed)| {
+            if o == h || fixed && other_fixed {
+                return false;
+            }
+            let (Some(other), Some((other_iso, _))) = (self.body(o), self.body_motion(o, clock))
+            else {
+                return false;
+            };
+            let apart = (iso.translation.vector - other_iso.translation.vector).norm();
+            apart <= (body.bound_radius + other.bound_radius) * 1.001 + 0.01
+                && self.pair_allowed(body, other)
+                && one_shape(other).is_some_and(|shape| {
+                    intersection_test(&iso, &*own.shape, &other_iso, &*shape.shape).unwrap_or(false)
+                })
+        })
+    }
+
     fn contacts(&mut self, clock: &PsiClock) {
+        self.settle_entering(clock);
         // Every collidable body once: whether its core is still, and its
         // swept bounding sphere (origin, radius plus the PSI's motion).
         struct Candidate {
@@ -749,19 +853,8 @@ impl PhysicsWorld {
             self.rebuild_controller_buckets(impact.a);
             self.rebuild_controller_buckets(impact.b);
         }
-        // The event's speed (D89): IVP's long-term speed is B's velocity
-        // minus A's at the contact, and the impact negates it when B's core
-        // is fixed (`ivp_impact.cpp`: `CoreB->Flags & 0xc`), so a contact
-        // with a fixed body reads A's minus B's and one between two moving
-        // bodies B's minus A's.
-        let b_fixed = self.is_fixed(impact.b);
-        let relative_velocity = [0, 1, 2].map(|i| {
-            if b_fixed {
-                r(va[i] - vb[i])
-            } else {
-                r(vb[i] - va[i])
-            }
-        });
+        // The event's speed is B's velocity minus A's at the contact (D89).
+        let relative_velocity = [0, 1, 2].map(|i| r(vb[i] - va[i]));
         self.apply_impulse(impact.b, impulse, rb, t);
         self.apply_impulse(impact.a, impulse.map(|c| -c), ra, t);
         self.record_collision(impact, relative_velocity, clock);
@@ -816,15 +909,24 @@ impl PhysicsWorld {
             let (Some(ka), Some(kb)) = (self.user_key(impact.a), self.user_key(impact.b)) else {
                 return;
             };
-            self.collisions.push(CollisionEvent {
+            let mut event = CollisionEvent {
                 object_a: ka,
                 object_b: kb,
                 part_id_a: impact.part_a,
                 part_id_b: impact.part_b,
                 point: Vector::from_words(impact.point),
-                surface_normal: Vector::from_words(impact.normal.map(|c| -c)),
+                surface_normal: Vector::from_words(impact.normal),
                 relative_velocity: Vector::from_words(relative_velocity),
-            });
+            };
+            // A fixed body is the second of a contact in IVP, whose mindist
+            // names the body first that moved up to the other (D89).
+            if self.is_fixed(impact.a) && !self.is_fixed(impact.b) {
+                event = event.turned();
+            }
+            self.collisions.push(event);
+            if let Some(notes) = self.body_notes.as_mut() {
+                notes.push(super::BodyNote::Contact(event));
+            }
         }
         for h in [impact.a, impact.b] {
             if single(self, h) {
