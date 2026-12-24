@@ -285,3 +285,17 @@ flight-drift              port-fc1  fc1  drift              new
 flight-turret             port-fc1  fc1  turret             new
 flight-turret-rolled      port-fc1  fc1  turret-rolled      new
 flight-chase              port-fc1  fc1  chase              new
+
+# A base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0): the rooms' view angle, a talk
+# between its bars, a dealer's window over its room, and the first person's view with the cockpit.
+# New until their first run is read.
+wide-city           port-wb1  wb1  wide-city            new
+wide-bar            port-wb1  wb1  wide-bar             new
+wide-talk           port-wb1  wb1  wide-talk            new
+wide-offer          port-wb1  wb1  wide-offer           new
+wide-offer-closed   port-wb1  wb1  wide-offer-closed    new
+wide-ship-room      port-wb1  wb1  wide-ship-room       new
+wide-ship-dealer    port-wb1  wb1  wide-ship-dealer     new
+wide-launched       port-wb1  wb1  wide-launched        new
+wide-cockpit        port-wb1  wb1  wide-cockpit         new
+wide-chase          port-wb1  wb1  wide-chase           new

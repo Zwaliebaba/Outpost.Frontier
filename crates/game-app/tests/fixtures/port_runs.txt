@@ -268,3 +268,8 @@ port-ws1   wide_screen.txt        ws1   wide-map-universe  wide-menu,wide-load-p
 # the turret view, in open space in dm04 at the owner's options. Judged to the main menu until its
 # first run is read; the rest is reported. Branches leave it out (OUTPOST_PORT_RUNS).
 port-fc1   flight_commands.txt    fc1   main-menu  main-menu  fade
+# port-wb1 is a base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0), as port-ws1 is the
+# menu, space and the windows there: the first base's city and bar, a talk, the ship dealer, the
+# launch and the first person's view. Judged to its first dump until its first run is read; the rest
+# is reported. Branches leave it out (OUTPOST_PORT_RUNS).
+port-wb1   wide_base.txt          wb1   wide-menu  wide-menu  fade

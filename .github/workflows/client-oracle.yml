@@ -333,6 +333,8 @@ jobs:
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
+        #   wb1    wide_base.txt after BaseFreeSave, at the owner's options: a 1600x900 surface in the
+        #          first base (its city, its bar with a talk, the ship dealer) and in the cockpit (P7.0)
         #   nb2    navbar_rooms.txt after BaseFreeSave with the player docked at he01_08: the
         #          trader's desk there is 1.1 m above the deck (PT226)
         #   ds1    dealer_states.txt after BaseFreeSave with 5000 credits and rank 5: the
@@ -442,7 +444,7 @@ jobs:
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 wp1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1 dk1'
-            '4' = 'wr1 sn1 sn2 ast1 dr1 neb4 jg1 ws1 fc1 sp3 sp5 sp7 sp13 mv1 bk1 ds1 lb1'
+            '4' = 'wr1 sn1 sn2 ast1 dr1 neb4 jg1 ws1 fc1 sp3 sp5 sp7 sp13 mv1 wb1 bk1 ds1 lb1'
           }
           $before = @{
             '1' = ''
@@ -985,6 +987,13 @@ jobs:
           }
           BaseFreeSave
           $result += RunOracle 'mv1' 'mission_board.txt' 'none'
+          # A base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0), from the same save.
+          if (Want 'wb1') {
+            BaseFreeSave
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'wb1' 'wide_base.txt' 'none'
+            $script:perfFile = $null
+          }
           # bk1: the bar's characters clicked and their offers accepted, to reach a Know offer's
           # info box (bar_know.txt, D2014). A character's offer is drawn by weight among a
           # mission (its misn lines), a bribe (a bribe group under 0.6), a Know (its level's
@@ -1625,7 +1634,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52; 'port-sn2' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-ds1' = 300; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-ws1' = 45; 'port-fc1' = 110; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-ws1' = 45; 'port-fc1' = 110; 'port-wb1' = 120; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })
