@@ -740,29 +740,41 @@ mod tests {
     }
 
     /// How long one save takes, with the write-through to the disk and
-    /// without: the server's step waits for it (PT310).
+    /// without: the server's step waits for it (PT310). A server's save
+    /// comes from the accounts' one temporary file, single player's from
+    /// one beside it.
     #[test]
     fn a_save_takes() {
         let dir = folder("time");
-        let save = dir.join("character.fl");
+        let account = dir.join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        let save = account.join("character.fl");
         let text = vec![b'x'; 8000];
-        for through in [false, true] {
+        let plain = |temp: &Path| {
+            std::fs::write(temp, &text).unwrap();
+            std::fs::rename(temp, &save).unwrap();
+        };
+        let ways: [(&str, &dyn Fn()); 3] = [
+            ("not written through", &|| plain(&dir.join("temp.fl"))),
+            ("of a server", &|| {
+                let draft = Draft::new(dir.join("temp.fl"), &save).unwrap();
+                draft.finish(&text).unwrap();
+            }),
+            ("in single player", &|| {
+                Draft::beside(&save).unwrap().finish(&text).unwrap();
+            }),
+        ];
+        for (way, save) in ways {
             let mut times: Vec<_> = (0..200)
                 .map(|_| {
                     let start = std::time::Instant::now();
-                    if through {
-                        Draft::beside(&save).unwrap().finish(&text).unwrap();
-                    } else {
-                        let temp = dir.join("temp.fl");
-                        std::fs::write(&temp, &text).unwrap();
-                        std::fs::rename(&temp, &save).unwrap();
-                    }
+                    save();
                     start.elapsed()
                 })
                 .collect();
             times.sort_unstable();
-            let (median, worst) = (times[100], times[199]);
-            println!("a save, written through {through}: median {median:?}, worst {worst:?}");
+            let [median, most, worst] = [100, 190, 199].map(|n| times[n]);
+            println!("a save {way}: median {median:?}, 95 % {most:?}, worst {worst:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
