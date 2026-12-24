@@ -1980,6 +1980,31 @@ impl World {
         out
     }
 
+    /// The oracle's `solid` and `contact` notes (D87): with `on`, every
+    /// system's physics records them, and those since the last call come
+    /// back system by system; off, none. [`World::noted_object`] tells what
+    /// a key stands for.
+    pub fn take_body_notes(&mut self, on: bool) -> Vec<(u32, neuron_core::physics::BodyNote)> {
+        let mut out = Vec::new();
+        for (system, w) in self.physics.worlds_mut() {
+            w.set_body_notes(on);
+            out.extend(w.take_body_notes().into_iter().map(|n| (system, n)));
+        }
+        out
+    }
+
+    /// The class, the id and the archetype of a body key's object: a plain
+    /// object without an id for a part that hangs free of its solar, with
+    /// the solar's archetype; `None` for an object that is gone.
+    #[must_use]
+    pub fn noted_object(&self, key: u64) -> Option<(u32, u32, u32)> {
+        if let Some((owner, _)) = self.free_part(key) {
+            return Some((super::class::OBJECT, 0, self.get(owner)?.archetype));
+        }
+        let o = self.get(ObjHandle::from_key(key))?;
+        Some((o.kind.class(), o.simple.id, o.archetype))
+    }
+
     /// The physics body of an object.
     #[must_use]
     pub fn body(&self, h: ObjHandle) -> Option<(u32, BodyHandle)> {

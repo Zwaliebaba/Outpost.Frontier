@@ -59,9 +59,9 @@ pub use shape::Geometry;
 pub use systems::{PhysicsSystems, StepMode};
 pub use world::step::{BeamQuery, PhantomDesc};
 pub use world::{
-    BodyDesc, BodyHandle, CONTROLLER_PRIORITY, ControllerContext, ControllerHandle, ControllerHost,
-    CreateParms, DetachParms, NoControllers, PhantomEvent, PhantomHandle, PhysicsWorld,
-    PsiUnitNote, RayHit,
+    BodyDesc, BodyHandle, BodyNote, CONTROLLER_PRIORITY, ControllerContext, ControllerHandle,
+    ControllerHost, CreateParms, DetachParms, NoControllers, PhantomEvent, PhantomHandle,
+    PhysicsWorld, PsiUnitNote, RayHit,
 };
 
 use crate::math::Vector;

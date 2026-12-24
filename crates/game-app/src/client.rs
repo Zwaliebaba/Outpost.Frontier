@@ -4592,6 +4592,21 @@ impl<I: Interface, C: Clock> ClientContext<'_, I, C> {
                     );
                 }
             }
+            // The bodies' collision states and contacts of the previous
+            // frame (`solid` and `contact`, D87), noted while the script asks.
+            if let Some(session) = core.session.as_deref_mut() {
+                let on = run.script.watching_bodies();
+                let notes = session.world().take_body_notes(on);
+                if on {
+                    let world = session.world_ref();
+                    run.script.set_body_rows(
+                        notes
+                            .iter()
+                            .map(|(system, n)| crate::oracle::ai::body_row(world, *system, n))
+                            .collect(),
+                    );
+                }
+            }
             // The ships' behaviour managers as the earlier frames left them
             // (`OracleAi`, PT31).
             if let (Some(session), Some(link)) = (core.session.as_deref(), core.link.as_ref()) {

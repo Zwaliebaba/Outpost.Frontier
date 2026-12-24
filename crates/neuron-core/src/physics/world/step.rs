@@ -915,6 +915,9 @@ impl PhysicsWorld {
                 event = event.turned();
             }
             self.collisions.push(event);
+            if let Some(notes) = self.body_notes.as_mut() {
+                notes.push(super::BodyNote::Contact(event));
+            }
         }
         for h in [impact.a, impact.b] {
             if single(self, h) {

@@ -37,6 +37,9 @@ wait 60
 row CharSelDesc 0
 click LoadCharacter
 waitscreen client 2 900
+# D87: which bodies are solid at once, and every contact, of the next 1200 frames (solid and
+# contact records); a command takes no frame.
+solidtrace 1200
 shipview 19 25
 wait 1
 contactview cv-1
