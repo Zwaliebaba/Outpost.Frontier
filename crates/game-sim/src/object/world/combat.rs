@@ -1721,16 +1721,7 @@ impl World {
                 }
             }
         }
-        let mut none = Vec::new();
-        for id in self.group_ids(h) {
-            let killed = self
-                .group(h, id)
-                .is_some_and(|g| g.state == GroupState::Killed);
-            if killed {
-                self.destroy_lower_groups(h, id, &mut none);
-                none.extend(self.destroy_group_state(h, id));
-            }
-        }
+        self.destroy_dead_groups(h);
         out
     }
 
@@ -1942,6 +1933,15 @@ impl World {
                 }
             }
         }
+        out.extend(self.destroy_dead_groups(h));
+        out
+    }
+
+    /// `CArchGroupManager::DestroyDeadGroups` (`common_carchgroup.cpp:
+    /// 818-834`): every killed group destroys its lower groups and itself.
+    /// The separations, in order.
+    pub(crate) fn destroy_dead_groups(&mut self, h: ObjHandle) -> Vec<GroupSeparation> {
+        let mut out = Vec::new();
         for id in self.group_ids(h) {
             let killed = self
                 .group(h, id)

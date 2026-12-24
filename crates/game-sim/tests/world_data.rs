@@ -2691,6 +2691,105 @@ fn a_ship_that_loses_a_wing_leaves_its_twin_whole() {
     assert_eq!(count(&rays(&world, third)), count(&whole));
 }
 
+/// A ship made with lost wings (`CEqObj::load_arch_groups`, then
+/// `DestroyDeadGroups`) is the ship that lost them in flight: rays meet the
+/// same parts, and the same damage caps are on it. The equipment comes
+/// after the groups, so what was mounted on a lost wing finds no hardpoint.
+#[test]
+fn a_ship_made_without_its_wings_is_one_that_lost_them() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    let system = create_id(b"he01");
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let make = |loadout: u32, groups: Option<Vec<(u16, f32)>>| {
+        let mut world = support::world::world(WorldConfig::default())?;
+        world.load_system(system);
+        let mut spawn = ShipSpawn::new(create_id(b"bh_elite"), loadout, at, Matrix::IDENTITY);
+        spawn.collision_groups = groups;
+        let ship = world.spawn_ship(system, &spawn).expect("bh_elite spawns");
+        Some((world, ship))
+    };
+    let Some((mut world, ship)) = make(0, None) else {
+        println!("outdir/ is missing: no ship");
+        return;
+    };
+    let rays = |world: &World, ship: ObjHandle| {
+        let physics = world.physics(system).unwrap();
+        let mut met = Vec::new();
+        for x in -40..=40 {
+            for z in -40..=40 {
+                let (x, z) = (at.x + x as f32 * 0.5, at.z + z as f32 * 0.5);
+                let from = Vector::new(x, at.y + 60.0, z);
+                let to = Vector::new(x, at.y - 60.0, z);
+                let hits = physics.find_ray_collisions(from, to, 1);
+                let first = hits.first().filter(|h| h.user_key == ship.to_key());
+                met.push(first.map(|h| (h.part_id, h.point.y.to_bits())));
+            }
+        }
+        met
+    };
+    let caps = |world: &World| {
+        let mut places: Vec<_> = world
+            .objects_in(system)
+            .into_iter()
+            .filter_map(|h| world.get(h))
+            .filter(|o| o.kind == ObjectKind::Object)
+            .map(|o| {
+                (o.archetype, {
+                    let p = o.engine.position;
+                    [p.x, p.y, p.z].map(f32::to_bits)
+                })
+            })
+            .collect();
+        places.sort_unstable();
+        places
+    };
+    let count = |met: &[Option<(u32, u32)>]| met.iter().flatten().count();
+    let whole = rays(&world, ship);
+    let groups = &world.get(ship).unwrap().as_equipped().unwrap().arch_groups;
+    let off = |g: &game_sim::object::damage::ArchGroup| g.separable && g.root_instance.is_some();
+    let health = |g| (g, if off(g) { 0.0 } else { 1.0 });
+    let described: Vec<_> = groups.iter().map(health).map(|(g, h)| (g.id, h)).collect();
+    let entries: Vec<_> = groups
+        .iter()
+        .filter(|g| off(g))
+        .map(|g| DamageEntry {
+            sub_obj_id: g.id,
+            hit_pts: 0.0,
+            fate: Fate::HealthProxy,
+        })
+        .collect();
+    assert!(!entries.is_empty(), "parts that come off");
+    let list = DamageList {
+        entries,
+        ..DamageList::default()
+    };
+    world.apply_damage_list(ship, &list);
+    let left = rays(&world, ship);
+    assert!(count(&left) < count(&whole), "the wings' hulls are gone");
+    assert!(!caps(&world).is_empty(), "the breaches have their caps");
+
+    let (made, hurt) = make(0, Some(described.clone())).unwrap();
+    assert_eq!(rays(&made, hurt), left);
+    assert_eq!(caps(&made), caps(&world));
+
+    let loadout = create_id(b"gd_bh_bh_elite_loadout01");
+    let mounted = |groups| {
+        let (world, ship) = make(loadout, groups).unwrap();
+        let equipment = &world.get(ship).unwrap().as_equipped().unwrap().equipment;
+        let on = |e: &&game_sim::equip::Equip| e.mount.as_ref().is_some_and(|m| m.connected);
+        (
+            equipment.iter().count(),
+            equipment.iter().filter(on).count(),
+        )
+    };
+    let (all, on_whole) = mounted(None);
+    let (still_all, on_hurt) = mounted(Some(described));
+    println!("{all} items, {on_whole} mounted, {on_hurt} without the wings");
+    assert_eq!(all, still_all, "each item is there");
+    assert!(on_hurt < on_whole, "a lost wing carries nothing");
+}
+
 /// On a server a ship's collision group destroyed with the separated fate
 /// comes off in the damage list itself (`CArchGroup::Destroy` from
 /// `CEqObj::destroy_sub_objs`, D1083): a piece of its own with the group's
