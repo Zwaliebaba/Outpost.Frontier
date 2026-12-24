@@ -401,7 +401,8 @@ impl Destruction {
         }
     }
 
-    /// `Slot15c(true)` of a ship that landed (`Action_Land::update`): it is
+    /// `Slot15c(true)` of a ship that landed (`Action_Land::update`) or
+    /// jumped (`SetJumpState(2)`): it is
     /// marked done; the frame's reap takes the client's record and the
     /// client's hold of the world's object, whose own end is the server's.
     pub fn landed(&mut self, key: GameobjKey, h: ObjHandle, objects: &mut ClientObjects) {

@@ -913,7 +913,7 @@ impl WeaponsFx {
             let offline = cx.world.get(h).and_then(|o| o.equipped.as_deref());
             let offline = offline.is_some_and(|eq| eq.weapons_offline);
             let disabled = crate::equip_fx::item(cx.world, h, id)
-                .filter(|e| e.is_connected() && e.is_disabled(offline));
+                .filter(|e| e.is_connected() && !e.is_destroyed() && e.is_disabled(offline));
             let (Some(e), Some(&watch)) = (disabled, hosts.get(&h)) else {
                 continue;
             };

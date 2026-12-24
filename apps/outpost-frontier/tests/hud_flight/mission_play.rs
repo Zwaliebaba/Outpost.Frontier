@@ -123,6 +123,8 @@ struct Hand {
     fail: u32,
     /// The way the party is on.
     cruise: Option<Cruise>,
+    /// A friend the way leads to, which stays where it is.
+    stays: u32,
     /// The nags followed.
     nags: BTreeSet<u32>,
     /// The mission's ships, and the player's, at the last look.
@@ -389,7 +391,7 @@ fn go(
         system,
         next: hand.frame,
     });
-    cruise(hand, cx, s);
+    hand.stays = 0;
 }
 
 /// A long way in legs of 3 km, as fast as a ship cruises (300 m/s; twice
@@ -435,7 +437,8 @@ fn cruise(hand: &mut Hand, cx: &mut Cx<'_>, s: &MissionScript) {
     let new = along(at, shift, 1.0);
     let facing = looking(new, way.facing);
     for id in friends(cx, s) {
-        if let Some(h) = cx.world.find(id)
+        if id != hand.stays
+            && let Some(h) = cx.world.find(id)
             && let Some(p) = cx.world.get(h).map(|o| o.engine.position)
         {
             cx.world.beam_object(h, along(p, shift, 1.0), facing);
@@ -686,7 +689,8 @@ enum Step {
     Near(Vector, f32),
     /// The party so that the friend now at the second place is within the
     /// range of the first.
-    Bring(Vector, f32, Vector),
+    /// The object of the last number stays where it is.
+    Bring(Vector, f32, Vector, u32),
     /// The player out of it.
     Away(Vector, f32),
     Kill(u32),
@@ -711,9 +715,9 @@ fn class(step: &Step, here: bool, far: u32, first: bool) -> u32 {
         // A long way is no step on the way.
         Step::Near(..) | Step::Bring(..) if far > 100 => 3,
         Step::Client(Goal::Launch) => 3,
+        // What the mission doesn't go on by can wait.
+        Step::Dock(_) | Step::Bring(..) if !first => 5,
         Step::Dock(_) if !here => 4,
-        // A base the mission doesn't go on by can wait.
-        Step::Dock(_) if !first => 5,
         Step::Dock(_) => 3,
         Step::Client(Goal::Shoot(_)) | Step::Hurt(..) | Step::Away(..) => 5,
         _ => 1,
@@ -750,7 +754,9 @@ fn step_for(
             // A scene that plays by itself here takes the player along.
             let scene = s.rtc_scripts.iter().any(|r| {
                 !r.finished
-                    && r.script.as_ref().is_some_and(|e| e.autoplay && e.base_id == base)
+                    && r.script
+                        .as_ref()
+                        .is_some_and(|e| e.autoplay && e.base_id == base)
             });
             return if scene { None } else { launch_step() };
         }
@@ -845,7 +851,7 @@ fn step_for(
                 }
                 return friends(cx, s)
                     .contains(&id)
-                    .then_some((Step::Bring(c.position, range * 0.5, at), true));
+                    .then_some((Step::Bring(c.position, range * 0.5, at, 0), true));
             }
             near(c.position, range, c.inside)
         }
@@ -867,13 +873,26 @@ fn step_for(
                 // strangers, come together by themselves.
                 let party = friends(cx, s);
                 match (party.contains(&a), party.contains(&b)) {
-                    (true, false) => (at_b, Some(at_a)),
-                    (false, true) => (at_a, Some(at_b)),
+                    (true, false) => (at_b, Some((at_a, b))),
+                    (false, true) => (at_a, Some((at_b, a))),
+                    // Two friends: the one beside the player to the other.
+                    (true, true) => {
+                        let me = own_ship(cx)?.2;
+                        let (da, db) = (length(minus(at_a, me)), length(minus(at_b, me)));
+                        if da.min(db) > 2000.0 || da.max(db) < 3000.0 {
+                            return None;
+                        }
+                        if da < db {
+                            (at_b, Some((at_a, b)))
+                        } else {
+                            (at_a, Some((at_b, a)))
+                        }
+                    }
                     _ => return None,
                 }
             };
-            if let Some(friend) = friend.filter(|_| c.inside) {
-                return Some((Step::Bring(to, range * 0.5, friend), true));
+            if let Some((friend, stays)) = friend.filter(|_| c.inside) {
+                return Some((Step::Bring(to, range * 0.5, friend, stays), true));
             }
             near(to, range, c.inside).or(Some((Step::Near(to, range * 0.3), true)))
         }
@@ -1212,7 +1231,11 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         let again = s.triggers[&id].repeatable && tries > 0;
         // What the mission goes on by comes first.
         let first = ways.succeed.contains(&id) || hand.after.iter().any(|(_, t)| *t == name);
-        let order = if first { far } else { far.saturating_add(100_000) };
+        let order = if first {
+            far
+        } else {
+            far.saturating_add(100_000)
+        };
         let rank = (
             class(&step, here, far, first).max(if again { 4 } else { 0 }),
             tries,
@@ -1233,7 +1256,16 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
                 .map(|b| (b.0, text(&s.triggers[&b.1].nickname)))
         );
     }
-    let held = hand.after.iter().any(|(t, until)| *t == "a nag" && begun(until));
+    // Drifted off a place to stay at: back.
+    let off = own_ship(cx).and_then(|(.., me)| {
+        let mut stay = nagged.stay.iter();
+        stay.find(|(at, r)| *r > 1000.0 && length(minus(me, *at)) > r * 0.6)
+            .copied()
+    });
+    let held = hand
+        .after
+        .iter()
+        .any(|(t, until)| *t == "a nag" && begun(until));
     if let Some((nag, at, range, soon)) = nagged.go.filter(|_| !held)
         && !hand.nags.contains(&nag)
         && best
@@ -1243,6 +1275,9 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
         // Once: it is the way there that counts.
         going = Some(nag);
         best = Some(((2, 0, 0, 0), NAG, Step::Near(at, range * 0.5)));
+    }
+    if let Some((at, r)) = off {
+        best = Some(((0, 0, 0, 0), NAG, Step::Near(at, r * 0.2)));
     }
     // Nothing to do for a trigger: the marker, as a player follows it.
     let far_off = best.as_ref().is_none_or(|b| b.0.0 >= 4);
@@ -1258,7 +1293,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     // A player listens, and does not leave in the middle of a talk.
     let ring = matches!(step, Step::Through(..));
     let patience = match (class, waits) {
-        _ if ring => 0,
+        _ if ring || off.is_some() => 0,
         (5, _) => 1800,
         (_, true) => 900,
         (_, false) => 90,
@@ -1292,7 +1327,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             hand.say(format!("for `{trigger}`:"));
             go(hand, cx, &s, at, range, None);
         }
-        Step::Bring(at, range, friend) => {
+        Step::Bring(at, range, friend, stays) => {
             let Some((.., me)) = own_ship(cx) else { return };
             hand.say(format!("for `{trigger}`, a friend:"));
             // The friend goes there; the player keeps its place beside it.
@@ -1300,6 +1335,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             let l = length(d).max(1.0);
             let shift = minus(along(at, d, range / l), friend);
             go(hand, cx, &s, along(me, shift, 1.0), 0.0, None);
+            hand.stays = stays;
         }
         Step::Away(at, range) => {
             hand.say(format!("for `{trigger}`, away:"));

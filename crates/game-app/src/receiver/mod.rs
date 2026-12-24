@@ -3515,8 +3515,7 @@ impl ClientReceiver {
     /// jump system). Before that the player's behaviour manager hears of the
     /// ship that goes (event 3): in a formation behind it the player's ship
     /// keeps the gate to follow through. Another ship's hand-over
-    /// and control exclusion, the targets' drop and the effects are not
-    /// ported yet (D1425).
+    /// and control exclusion are not ported yet (D1425).
     fn system_switch_out(
         &mut self,
         mut world: Option<&mut World>,

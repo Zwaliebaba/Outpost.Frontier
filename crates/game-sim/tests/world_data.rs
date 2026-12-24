@@ -1544,6 +1544,40 @@ fn an_asteroid_field_fills_around_a_ship_and_empties_behind_it() {
     );
 }
 
+/// A system unloaded while rocks are off the server's list, in the step
+/// between their cube's going far and its end, takes them with it (PT242).
+#[test]
+fn an_unload_takes_the_rocks_of_the_cubes_that_went_far() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no asteroid fields");
+        return;
+    };
+    let system = create_id(b"ve03");
+    world.load_asteroid_fields(system);
+    let ship = fighter(&mut world, system, Vector::new(53637.0, 0.0, -25391.0));
+    world.step(system, 1.0 / 30.0);
+    world.destroy(ship, 0);
+    // The rocks on the list, and those the cubes hold.
+    let listed = |w: &game_sim::object::World| {
+        let fields = w.asteroid_fields(system).iter();
+        let held = fields
+            .flat_map(|f| f.cubes.values())
+            .flat_map(|c| &c.objects);
+        (rocks(w, system).len(), held.count())
+    };
+    let mut steps = 0;
+    while listed(&world).0 > 0 {
+        world.step(system, 1.0 / 30.0);
+        steps += 1;
+        assert!(steps < 200, "the cubes go far");
+    }
+    let (_, there) = listed(&world);
+    println!("{there} rocks off the list after {steps} steps");
+    assert!(there > 0, "their cubes end at the next walk");
+    world.unload_system(system);
+    assert_eq!(world.census(), (0, 0));
+}
+
 /// A station whose behaviour ticks (one that holds a dock request) gives its
 /// thrust commands as a ship does. In the reference they end in `GameObject`'s
 /// bodies (`server_gameobject.cpp:913-916`, `:931-939`): each of the slots that
