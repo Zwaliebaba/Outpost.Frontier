@@ -360,6 +360,28 @@ pub fn update_lands(
     landed
 }
 
+/// The nebulae the objects are in (`Slot1b8` in `FClientGameobj::update`,
+/// after the object's actions): [`crate::objects::ClientObjects::
+/// update_nebulae`] over the system's list, a ship's jump state as the last
+/// frame left it.
+fn object_nebulae<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &World, dt: f32) {
+    load_nebulae(app, world);
+    let receiver = &mut link.receiver;
+    let player = receiver
+        .objects
+        .find(receiver.player.character_id, 1)
+        .map(|(key, _)| key);
+    let jumps = &receiver.jumps.ships;
+    receiver.objects.update_nebulae(
+        world,
+        app.nebulae.as_deref().unwrap_or_default(),
+        app.field_options,
+        player,
+        &|id| jumps.get(&id).is_some_and(|j| matches!(j.state, 2 | 3)),
+        dt,
+    );
+}
+
 /// The bays the jettisons opened (`FClientShipGameobj::update`'s +0xe4
 /// countdown): once a ship's time is up its bay closes as often as it
 /// opened. A ship that is gone takes its count with it.
@@ -428,6 +450,9 @@ where
             player,
         });
         let keep: Vec<_> = player.into_iter().collect();
+        for &key in &keep {
+            objects.forget_nebula(key);
+        }
         objects.clear_except(&keep);
         w.keep_client_lights(ship);
         crate::star_system::leave_own_system(w, left);
@@ -488,7 +513,7 @@ where
     S: Session + ?Sized,
 {
     // `new FClientShipGameobj()` first.
-    let _ = link.receiver.objects.construct_ship();
+    link.receiver.objects.construct_ship();
     let id = link.receiver.player.character_id;
     // `Archetype::GetShip(GetPlayerShipArchetypeIdbaseline())`
     // (`player_spawn.cpp:369-375`): the archetype `SendServerSetShipArch`
@@ -990,17 +1015,10 @@ fn rock_effects<T>(
     }
 }
 
-/// `StarSysUpdate`'s nebulae (P5.8): the system's list made at the first
-/// frame (`StarSysLoadIni`, `system_nebulae`, with the draw range from the
-/// system's far clip), each nebula's fog updated around the active camera
-/// with both options on. The frame's field controller is the draw's
-/// ([`select_draw_fields`]).
-fn star_sys_nebulae(
-    app: &mut SpaceApp,
-    world: &World,
-    rand: &mut neuron_core::rng::CrtRand,
-    dt: f32,
-) {
+/// `StarSysLoadIni`'s nebulae: the system's list (`system_nebulae`, with the
+/// draw range from the system's far clip), made at the system's first frame,
+/// before anything asks for it.
+fn load_nebulae(app: &mut SpaceApp, world: &World) {
     let system = app.system;
     if app.nebulae.is_none() {
         let file = crate::star_system::system_file_path(world, system)
@@ -1037,6 +1055,18 @@ fn star_sys_nebulae(
             }
         }
     }
+}
+
+/// `StarSysUpdate`'s nebulae (P5.8): each nebula's fog updated around the
+/// active camera with both options on. The frame's field controller is the
+/// draw's ([`select_draw_fields`]).
+fn star_sys_nebulae(
+    app: &mut SpaceApp,
+    world: &World,
+    rand: &mut neuron_core::rng::CrtRand,
+    dt: f32,
+) {
+    load_nebulae(app, world);
     let Some(camera) = app.cameras.active_camera() else {
         return;
     };
@@ -2386,13 +2416,6 @@ fn cockpit_inputs<T>(
         return None;
     }
     let player = link.receiver.player.character_id;
-    let ship = link
-        .receiver
-        .objects
-        .find(player, 1)
-        .and_then(|(_, o)| o.handle)
-        .and_then(|h| world.get(h))
-        .map(|o| o.engine.position);
     Some(crate::cockpit_pass::CockpitInputs {
         pose: neuron_core::math::Transform::new(
             app.first_person.mesh_orientation,
@@ -2400,7 +2423,6 @@ fn cockpit_inputs<T>(
         ),
         option: app.cockpit_option,
         effect_perf_one_minus: 1.0 - f64::from(app.effects.walk.generic_effect_perf),
-        ship,
         tunnel: in_tunnel.then(|| link.receiver.jumps.player_tunnel_ambient(player)),
         base_ambient: app.scene.base_ambient(),
     })
@@ -3673,12 +3695,14 @@ where
             .collect();
         player_fires(app, link, world, &mut weapons, single_player, &droppers);
         // The rest of `FClientShipGameobj::update`, before the physics step
-        // too: a landing's clock (the ship's `ActionDB`), the bays, the jump.
+        // too: a landing's clock (the ship's `ActionDB`), the nebula it is
+        // in, the bays, the jump.
         {
             let _profile = tick_profile::scope(ClientTickSection::Objects);
             for (key, h) in update_lands(&mut link.receiver, world, dt) {
                 app.destruction.landed(key, h, &mut link.receiver.objects);
             }
+            object_nebulae(app, link, world, dt);
             update_bays(&mut link.receiver, world, dt);
             update_jumps(app, link, world, &mut weapons, dt);
         }

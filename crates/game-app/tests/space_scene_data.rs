@@ -690,7 +690,6 @@ fn the_cockpit_is_drawn_behind_what_follows_it() {
         pose: Transform::IDENTITY,
         option: 1.0,
         effect_perf_one_minus: 0.0,
-        ship: None,
         tunnel: None,
         base_ambient: [40; 3],
     };

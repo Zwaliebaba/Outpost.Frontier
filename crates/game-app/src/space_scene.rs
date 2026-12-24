@@ -1343,6 +1343,7 @@ impl SpaceScene {
                 continue;
             };
             seen.push(key);
+            let own = own_nebula(frame, key);
             // The world object the entry draws follows the client's record,
             // which the server's reap may have handed over (O64) since the
             // entry was made: a piece split off it later names the new
@@ -1552,7 +1553,7 @@ impl SpaceScene {
             if debris
                 && drawn
                 && !frame.jump_tunnel
-                && field_keeps(frame, &pose, true, 0.0)
+                && field_keeps(frame, &pose, own, true, 0.0)
                 && let Some((view, camera)) = &pass_camera
             {
                 let distance_render = frame.view.distance_render(object);
@@ -1590,7 +1591,7 @@ impl SpaceScene {
             } else {
                 0.0
             };
-            let drawn = drawn && field_keeps(frame, &pose, !solar, planet_radius);
+            let drawn = drawn && field_keeps(frame, &pose, own, !solar, planet_radius);
             // `FClientEquippedObj::Slot17c`: cloaked to 1 or more, an
             // equipped object picks no LOD and is not drawn.
             let cloak = frame.view.cloak_percent(object);
@@ -1684,7 +1685,7 @@ impl SpaceScene {
                     let pass = if raw >= range * range {
                         neuron_client::engine::ModelPass::Far
                     } else {
-                        near_pass(frame, &pose, key, false)
+                        near_pass(frame, own, key, false)
                     };
                     (pass, key)
                 });
@@ -1721,10 +1722,7 @@ impl SpaceScene {
                         (neuron_client::engine::ModelPass::Far, narrow_f32(raw))
                     } else {
                         let key = near_key(raw, planet_radius);
-                        (
-                            near_pass(frame, &pose, key, frame.view.veilborn(object)),
-                            key,
-                        )
+                        (near_pass(frame, own, key, frame.view.veilborn(object)), key)
                     }
                 })
             };
@@ -1840,7 +1838,7 @@ impl SpaceScene {
                         frame.now,
                     )
                 } else {
-                    let nebula = object_nebula(frame, pos, pos);
+                    let nebula = object_nebula(frame, own, pos);
                     self.lights.object_lighting_in(
                         pos,
                         light_radius,
@@ -2249,21 +2247,27 @@ fn destroy_equipment(models: &mut dyn SceneModels, items: &mut Vec<EquipmentDraw
     }
 }
 
-/// `StarSysFindNebula` at an object's position (its +0x38 and +0x3c) and
-/// what `StarSysApplyObjectLighting` takes from the nebula: its ambient
+/// `Slot18c`: the nebula an object keeps and its depth in it
+/// ([`ClientObjects::own_nebula`]); none without the frame's fields.
+pub(crate) fn own_nebula(frame: &SceneFrame<'_>, key: GameobjKey) -> (Option<usize>, f32) {
+    frame.fields.map_or((None, 0.0), |f| {
+        frame.objects.own_nebula(key, &f.nebulae, f.options)
+    })
+}
+
+/// What `StarSysApplyObjectLighting` takes from an object's own nebula (its
+/// `DrawStateA` and `DrawStateB`, [`own_nebula`]): its ambient
 /// bytes, the object's depth, and its fog (`FogApplyColorAndRange` of the
 /// fog colour, the frame's fog start and `FogFactor` at the point `fogged`,
 /// the lit sphere's centre). None outside every nebula, or without the frame's fields.
 pub(crate) fn object_nebula(
     frame: &SceneFrame<'_>,
-    pos: [f32; 3],
+    (nebula, depth): (Option<usize>, f32),
     fogged: [f32; 3],
 ) -> Option<crate::scene_lights::ObjectNebula> {
     let fields = frame.fields?;
-    let (found, depth) =
-        crate::environment::fields::find_nebula(&fields.nebulae, fields.options, pos, None);
-    let index = found?;
-    let n = &fields.nebulae[index];
+    let index = nebula?;
+    let n = fields.nebulae.get(index)?;
     let [r, g, b] = n.fog_color.map(|c| {
         u32::try_from(neuron_core::num::trunc_to_i32(f64::from(c) * 255.0).clamp(0, 0xff))
             .unwrap_or(0)
@@ -2284,8 +2288,7 @@ pub(crate) fn object_nebula(
 /// `EnqueueObject`'s field rules for an object the other tests keep: past
 /// the draw range a solar is dropped inside a field's core or inside a
 /// nebula of its own; nearer, with a field controller, the object's own
-/// nebula and its depth in it (`Slot18c`, `StarSysFindNebula` at its
-/// position) decide: in another nebula deeper than 0.25 it is dropped (and
+/// nebula and its depth in it (`Slot18c`, [`own_nebula`]) decide: in another nebula deeper than 0.25 it is dropped (and
 /// otherwise counts as outside); fully inside the controller's core only
 /// objects in it are kept, outside it only those not fully in it, and
 /// partly inside those not fully in it or within the field's radius by
@@ -2293,6 +2296,7 @@ pub(crate) fn object_nebula(
 fn field_keeps(
     frame: &SceneFrame<'_>,
     pose: &crate::objects::ObjectPose,
+    (nebula, depth): (Option<usize>, f32),
     ship: bool,
     planet_radius: f32,
 ) -> bool {
@@ -2303,12 +2307,6 @@ fn field_keeps(
         return true;
     };
     let p = pose.position;
-    let (nebula, depth) = crate::environment::fields::find_nebula(
-        &fields.nebulae,
-        fields.options,
-        [p.x, p.y, p.z],
-        None,
-    );
     let dist_sq = distance_sq(camera, p);
     let range = f64::from(frame.draw_range);
     if dist_sq >= range * range {
@@ -2347,7 +2345,7 @@ fn near_key(dist_sq: f64, planet_radius: f32) -> f32 {
 /// outside; a Veilborn object three buckets up.
 fn near_pass(
     frame: &SceneFrame<'_>,
-    pose: &crate::objects::ObjectPose,
+    (nebula, depth): (Option<usize>, f32),
     key: f32,
     veilborn: bool,
 ) -> neuron_client::engine::ModelPass {
@@ -2358,16 +2356,9 @@ fn near_pass(
         if key < 40000.0 {
             return f.fields.enclosure != 0;
         }
-        let p = pose.position;
-        f.fields.controller.is_some_and(|c| {
-            let (nebula, depth) = crate::environment::fields::find_nebula(
-                &f.nebulae,
-                f.options,
-                [p.x, p.y, p.z],
-                None,
-            );
-            nebula == Some(c) && depth > 0.0
-        })
+        f.fields
+            .controller
+            .is_some_and(|c| nebula == Some(c) && depth > 0.0)
     });
     match (inside, veilborn) {
         (false, false) => ModelPass::Near,
@@ -2636,30 +2627,30 @@ mod tests {
             camera: Vector::ZERO,
             queue: Vec::new(),
         };
-        let (inside, outside) = (pose(0.0, 10.0, 0), pose(5000.0, 10.0, 0));
+        let (inside, outside) = ((Some(0), 1.0), (None, 0.0));
         let far = 1e6;
         let bare = frame(&objects, &view, ALL);
-        assert_eq!(near_pass(&bare, &inside, far, false), ModelPass::Near);
+        assert_eq!(near_pass(&bare, inside, far, false), ModelPass::Near);
         {
             let f = SceneFrame {
                 fields: Some(&fields),
                 ..frame(&objects, &view, ALL)
             };
-            assert_eq!(near_pass(&f, &inside, far, false), ModelPass::Inside);
-            assert_eq!(near_pass(&f, &inside, far, true), ModelPass::InsideVeilborn);
-            assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
-            assert_eq!(near_pass(&f, &outside, far, true), ModelPass::NearVeilborn);
-            assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+            assert_eq!(near_pass(&f, inside, far, false), ModelPass::Inside);
+            assert_eq!(near_pass(&f, inside, far, true), ModelPass::InsideVeilborn);
+            assert_eq!(near_pass(&f, outside, far, false), ModelPass::Near);
+            assert_eq!(near_pass(&f, outside, far, true), ModelPass::NearVeilborn);
+            assert_eq!(near_pass(&f, inside, 100.0, false), ModelPass::Near);
         }
         fields.fields.enclosure = 1;
         let mut f = SceneFrame {
             fields: Some(&fields),
             ..frame(&objects, &view, ALL)
         };
-        assert_eq!(near_pass(&f, &outside, 100.0, false), ModelPass::Inside);
-        assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
+        assert_eq!(near_pass(&f, outside, 100.0, false), ModelPass::Inside);
+        assert_eq!(near_pass(&f, outside, far, false), ModelPass::Near);
         f.jump_tunnel = true;
-        assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+        assert_eq!(near_pass(&f, inside, 100.0, false), ModelPass::Near);
     }
 
     /// PT276: the `level_of_detail` option moved in space reaches the
@@ -2852,7 +2843,7 @@ mod tests {
             fields: Some(&fields),
             ..frame(&objects, &view, ALL)
         };
-        let keeps = |x, radius| field_keeps(&f, &pose(x, 1500.0, 1), false, radius);
+        let keeps = |x, radius| field_keeps(&f, &pose(x, 1500.0, 1), (Some(0), 1.0), false, radius);
         assert!(keeps(5990.0, 0.0) && !keeps(6010.0, 0.0));
         // The root of 6000 squared plus 1500 squared is 6184.7.
         assert!(keeps(6180.0, 1500.0) && !keeps(6190.0, 1500.0));
@@ -3323,6 +3314,7 @@ mod tests {
         let mut objects = ClientObjects::default();
         let inside = objects.register(object(1, ClientObjectKind::Ship), &view);
         let outside = objects.register(object(2, ClientObjectKind::Ship), &view);
+        objects.update_nebulae(&view, &field_frame.nebulae, options, None, &|_| false, 1.5);
         let mut scene = SpaceScene::default();
         scene.set_background(Some(&Background {
             nebulae: b"nebulae.cmp".to_vec(),

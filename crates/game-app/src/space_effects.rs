@@ -415,15 +415,13 @@ impl FieldFrame {
 }
 
 /// [`EffectFields`] over a [`FieldFrame`] and the client's objects. An
-/// object's own field is `StarSysFindNebula` at its position, which the
-/// reference's game object keeps from its last update with its previous
-/// field as the hint; the port asks without the hint, which differs only
-/// where nebulae overlap (D1405).
+/// object's own field is the nebula it keeps
+/// ([`crate::objects::ClientObjects::own_nebula`]).
 pub struct FrameFields<'a> {
     /// The frame's fields.
     pub frame: &'a FieldFrame,
-    /// Where the objects' positions are read.
-    pub view: &'a dyn ObjectView,
+    /// The client's objects.
+    pub objects: &'a crate::objects::ClientObjects,
 }
 
 impl EffectFields for FrameFields<'_> {
@@ -436,15 +434,10 @@ impl EffectFields for FrameFields<'_> {
     fn radius_sq(&self) -> f32 {
         self.frame.fields.radius_sq
     }
-    fn object_field(&self, object: &crate::objects::ClientObject) -> Option<usize> {
-        let p = self.view.pose(object)?.position;
-        crate::environment::fields::find_nebula(
-            &self.frame.nebulae,
-            self.frame.options,
-            [p.x, p.y, p.z],
-            None,
-        )
-        .0
+    fn object_field(&self, object: crate::objects::GameobjKey) -> Option<usize> {
+        self.objects
+            .own_nebula(object, &self.frame.nebulae, self.frame.options)
+            .0
     }
     fn camera_position(&self) -> Vector {
         self.frame.camera
@@ -621,7 +614,7 @@ pub trait EffectFields {
     fn radius_sq(&self) -> f32;
     /// The object's own field (`Gameobj` slot 0x18c's answer, which the
     /// object sets from `StarSysFindNebula` in its update).
-    fn object_field(&self, object: &crate::objects::ClientObject) -> Option<usize>;
+    fn object_field(&self, object: crate::objects::GameobjKey) -> Option<usize>;
     /// The camera's position (its slot 0x0c).
     fn camera_position(&self) -> Vector;
 }
@@ -693,7 +686,7 @@ impl EffectHost for ObjectEffects<'_> {
     /// while the camera is fully inside one, inside another field, or
     /// strictly beyond the field's radius from the camera.
     fn hides_particles(&self, watch: u32, world: Vector) -> bool {
-        let Some((_, object)) = self
+        let Some((key, object)) = self
             .objects
             .iter()
             .find(|(k, o)| k.watch() == watch && matches!(o.kind.bucket(), 1 | 2))
@@ -709,7 +702,7 @@ impl EffectHost for ObjectEffects<'_> {
         let Some(controller) = fields.controller() else {
             return false;
         };
-        match fields.object_field(object) {
+        match fields.object_field(key) {
             // Outside every field while the camera is fully inside one.
             None => fields.enclosure() == 2,
             // Inside another field than the camera's.
@@ -1244,7 +1237,7 @@ impl<B: Backend + 'static> SceneEffects<B> for SpaceScene<'_> {
         let frame = self.effects.field_frame.take();
         let fields = frame.as_ref().map(|frame| FrameFields {
             frame,
-            view: self.view,
+            objects: self.objects,
         });
         let host = ObjectEffects {
             objects: self.objects,
@@ -2190,7 +2183,7 @@ mod tests {
             fn radius_sq(&self) -> f32 {
                 100.0
             }
-            fn object_field(&self, _: &ClientObject) -> Option<usize> {
+            fn object_field(&self, _: crate::objects::GameobjKey) -> Option<usize> {
                 self.object
             }
             fn camera_position(&self) -> Vector {
