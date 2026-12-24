@@ -196,6 +196,10 @@ void PhysicalSystem::event_pre_collision(IVP_Event_Collision* Event)
             Collision.RelativeVelocity.y = Situation->speed[1];
             Collision.RelativeVelocity.z = Situation->speed[2];
             Collisions.push_back(Collision);
+            // Oracle instrumentation (D87, solidtrace)
+            if (GOracleSimHooks.OnContact != nullptr)
+                GOracleSimHooks.OnContact(ObjectA, ObjectB, Collision.PartIdA, Collision.PartIdB, Collision.Point,
+                                          Collision.SurfaceNormal, Collision.RelativeVelocity);
         }
 
         // an object whose class has the three low bits set

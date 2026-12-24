@@ -435,6 +435,10 @@ impl World {
         if phantom {
             world.make_body_phantom(body);
         }
+        if kind == ObjectKind::DynamicAsteroid {
+            // The client moves its rocks itself and never updates them.
+            world.never_updated(body);
+        }
         world.set_client_class(body, kind.class());
         if fixed {
             // The construction template's fixed flag (+0x1c): the body

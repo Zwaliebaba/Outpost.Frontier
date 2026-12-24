@@ -59,9 +59,9 @@ pub use shape::Geometry;
 pub use systems::{PhysicsSystems, StepMode};
 pub use world::step::{BeamQuery, PhantomDesc};
 pub use world::{
-    BodyDesc, BodyHandle, CONTROLLER_PRIORITY, ControllerContext, ControllerHandle, ControllerHost,
-    CreateParms, DetachParms, NoControllers, PhantomEvent, PhantomHandle, PhysicsWorld,
-    PsiUnitNote, RayHit,
+    BodyDesc, BodyHandle, BodyNote, CONTROLLER_PRIORITY, CollisionChange, ControllerContext,
+    ControllerHandle, ControllerHost, CreateParms, DetachParms, NoControllers, PhantomEvent,
+    PhantomHandle, PhysicsWorld, PsiUnitNote, RayHit,
 };
 
 use crate::math::Vector;
@@ -80,9 +80,27 @@ pub struct CollisionEvent {
     pub part_id_b: u32,
     /// +0x10 the contact point.
     pub point: Vector,
-    /// +0x1c the contact surface's normal, pointing toward object A.
+    /// +0x1c the contact surface's normal, pointing from object A to object
+    /// B (D89).
     pub surface_normal: Vector,
-    /// +0x28 object A's velocity relative to object B at the contact (for
-    /// a beam: the beam's velocity minus the surface speed).
+    /// +0x28 object B's velocity relative to object A at the contact (for
+    /// a beam, which is B: its velocity minus the surface speed).
     pub relative_velocity: Vector,
+}
+
+impl CollisionEvent {
+    /// The same contact with its sides exchanged.
+    #[must_use]
+    pub fn turned(self) -> Self {
+        let neg = |v: Vector| Vector::new(-v.x, -v.y, -v.z);
+        Self {
+            object_a: self.object_b,
+            object_b: self.object_a,
+            part_id_a: self.part_id_b,
+            part_id_b: self.part_id_a,
+            point: self.point,
+            surface_normal: neg(self.surface_normal),
+            relative_velocity: neg(self.relative_velocity),
+        }
+    }
 }
