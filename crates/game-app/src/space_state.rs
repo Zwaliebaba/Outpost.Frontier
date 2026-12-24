@@ -4561,14 +4561,16 @@ pub fn reference_effects<T>(
     app.effect_refs.follow(&mut link.receiver.objects, &cx, fx);
 }
 
-/// A system's entry (`StarSysLoadIni`): the companions of the archetypes
-/// `preloads` names load, its asteroid fields', then its solars' and the
-/// ship's ([`crate::effect_refs::EffectRefs::enter_system`]).
+/// A system's entry (`StarSysEnter`): the material files of the archetypes
+/// `solars` load, the companions of those `preloads` names, its asteroid
+/// fields', then its solars' and the ship's
+/// ([`crate::effect_refs::EffectRefs::enter_system`]).
 pub fn load_system_files<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
     world: &World,
     fx: &mut dyn crate::fx_host::FxHost,
+    solars: &[u32],
     preloads: &[crate::star_system::Preload],
     fields: &[crate::environment::billboards::ClientAsteroidField],
 ) {
@@ -4578,7 +4580,7 @@ pub fn load_system_files<T>(
     };
     let objects = &mut link.receiver.objects;
     app.effect_refs
-        .enter_system(preloads, fields, objects, &cx, fx);
+        .enter_system(solars, preloads, fields, objects, &cx, fx);
 }
 
 /// The doors that moved since the last call, heard by the client's ships
@@ -4825,6 +4827,7 @@ where
         link,
         session.world(),
         &mut *weapons.fx,
+        &fields.solars,
         &fields.preloads,
         &fields.fields,
     );

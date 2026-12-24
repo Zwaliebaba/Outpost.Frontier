@@ -7371,6 +7371,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                     link,
                     session.world(),
                     fx,
+                    &fields.solars,
                     &preloads,
                     &fields.fields,
                 );

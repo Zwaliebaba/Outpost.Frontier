@@ -40,6 +40,8 @@ struct Files {
     /// The material and model files held, with their counts, in the order
     /// they loaded.
     materials: Vec<(String, u32)>,
+    /// Every material and model file loaded, in order.
+    order: Vec<String>,
 }
 
 impl ParticleHost for Files {
@@ -62,7 +64,10 @@ impl ParticleHost for Files {
         let file = file_name(path);
         match self.materials.iter_mut().find(|m| m.0 == file) {
             Some(m) => m.1 += 1,
-            None => self.materials.push((file, 1)),
+            None => {
+                self.order.push(file.clone());
+                self.materials.push((file, 1));
+            }
         }
         true
     }
@@ -226,13 +231,13 @@ fn a_ship_loads_its_material_files_as_it_is_made() {
         println!("notice: outdir/ has no data; nothing was made");
         return;
     };
-    let lifter = |c: &mut Client, preloads: &[Preload]| {
+    let enter = |c: &mut Client, solars: &[u32], preloads: &[Preload]| {
         let cx = RefsCx {
             world: &c.world,
             data: &c.data,
         };
         c.refs
-            .enter_system(preloads, &[], &mut c.objects, &cx, &mut c.files);
+            .enter_system(solars, preloads, &[], &mut c.objects, &cx, &mut c.files);
     };
     let at = |c: &Client, name: &str| c.files.materials.iter().position(|m| m.0 == name);
     let preload = Preload::Archetype {
@@ -240,18 +245,33 @@ fn a_ship_loads_its_material_files_as_it_is_made() {
         id: create_id(b"ge_lifter"),
     };
     let player = c.ship(b"ge_fighter", b"", 0.0);
-    lifter(&mut c, std::slice::from_ref(&preload));
+    enter(&mut c, &[], std::slice::from_ref(&preload));
     let utility = at(&c, "utility_ships.mat").expect("the entry's");
     let civil = at(&c, "cv_ships.mat").expect("the ship's");
     assert!(utility < civil, "{:?}", c.files.materials);
     assert!(civil < at(&c, "cv_starflier.cmp").expect("its model"));
 
     // The next system: a miner of the last one is gone, its entry is not.
-    lifter(&mut c, std::slice::from_ref(&preload));
+    enter(&mut c, &[], std::slice::from_ref(&preload));
     assert_eq!(at(&c, "utility_ships.mat"), Some(utility), "kept");
-    lifter(&mut c, &[]);
+    enter(&mut c, &[], &[]);
     assert_eq!(at(&c, "utility_ships.mat"), None);
     assert!(at(&c, "cv_ships.mat").is_some());
+
+    // A solar of the file loads its files before the `[Archetype]` entries
+    // do (fr09, fr10 and ve04 name a civil ship there), and they go again,
+    // as no object was made of it.
+    let miner = create_id(b"Roid_Miner");
+    let mut other = Client::new().expect("the data");
+    let civil_ship = Preload::Archetype {
+        kind: PreloadKind::Ship,
+        id: create_id(b"ge_fighter4"),
+    };
+    enter(&mut other, &[miner], std::slice::from_ref(&civil_ship));
+    assert_eq!(at(&other, "utility_ships.mat"), None);
+    let order = |c: &Client, name: &str| c.files.order.iter().position(|m| m == name);
+    let utility_first = order(&other, "utility_ships.mat").expect("the miner's");
+    assert!(utility_first < order(&other, "cv_ships.mat").expect("the entry's"));
 
     // The client's record goes, the world's ship is still there; then both.
     let handle = c.objects.get(player).and_then(|o| o.handle).expect("ship");
@@ -266,7 +286,7 @@ fn a_ship_loads_its_material_files_as_it_is_made() {
 
     // What is left goes with the space state.
     c.ship(b"ge_fighter", b"msn_playerloadout", 0.0);
-    lifter(&mut c, &[preload]);
+    enter(&mut c, &[], &[preload]);
     assert!(!c.files.materials.is_empty());
     c.refs.release_all(&c.data.effects, &mut c.files);
     assert_eq!(c.files.materials, []);
