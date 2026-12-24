@@ -4516,6 +4516,57 @@ fn the_bars_windows_close_by_their_own_button() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT215 in the whole client: Escape in a base finishes the room camera's
+/// move at once. The move holds the open panel, which the first Escape
+/// leaves alone; the next one closes it. (No room of the original data
+/// starts a move from its hotspots, so the test starts one.)
+#[test]
+fn escape_finishes_the_room_cameras_move() {
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-room-{}", std::process::id()));
+    let made = launch_user(&dir);
+    play_game(&made, &std::cell::Cell::new(0), &|game| {
+        game.at_the_menu();
+        game.load_the_first();
+        game.key(0x66);
+        game.until("the inventory", |g| g.shows("NN_Inventory"));
+        game.frames(60);
+        let to = {
+            let rooms = &mut game.cx.core.location_parts.runtimes;
+            let room = rooms.values_mut().next().expect("the room");
+            let from = room.camera.position;
+            let to = [from[0] + 2.0, from[1], from[2]];
+            let m = &mut room.camera_move;
+            (m.moving, m.duration, m.elapsed) = (true, 2.0, 0.0);
+            (m.from_pos, m.to_pos) = (from, to);
+            m.panel_hold = Some(true);
+            to
+        };
+        let room = |g: &Played<'_, '_>| {
+            let rooms = &g.cx.core.location_parts.runtimes;
+            let room = rooms.values().next().expect("the room");
+            (room.camera_move.moving, room.camera.position)
+        };
+        game.frames(20);
+        let (moving, at) = room(game);
+        assert!(moving && at[0] < to[0] - 1.0, "{at:?} on the way to {to:?}");
+        game.key(0x0f);
+        assert_eq!(room(game), (false, to));
+        game.frames(60);
+        assert!(
+            game.shows("NN_Inventory"),
+            "the first Escape was the camera's"
+        );
+        game.key(0x0f);
+        game.frames(60);
+        assert!(!game.shows("NN_Inventory"), "the second closes the panel");
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The jettison run's name.
 const JETTISON_RUN: &str = "m01-jettison";
 /// The goods it drops: the first from the inventory, the second as the scan

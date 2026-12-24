@@ -1689,6 +1689,8 @@ impl LocationHost for ClientLocationHost<'_> {
             lines.push(room_flashlights_line(*frame, &runtime));
         }
         self.runtimes.insert(room, runtime);
+        // The runtime's face, the last registered for the event (0xf).
+        self.room_camera_event(true);
         // The runtime's tail (`room_control.cpp:2424-2440`): the fade
         // opened at its duration's speed, the letterbox away, the cursor
         // drawn, the time held and the hotspots unlocked. A scene the
@@ -1719,6 +1721,9 @@ impl LocationHost for ClientLocationHost<'_> {
         let Some(mut runtime) = self.runtimes.remove(&room) else {
             return;
         };
+        if self.runtimes.is_empty() {
+            self.room_camera_event(false);
+        }
         // `~FObjectShip`'s engine arrays.
         if let Some(ship) = runtime.ships.iter_mut().find(|s| s.player) {
             let flames = std::mem::take(&mut ship.flames);
@@ -3308,6 +3313,18 @@ impl ClientLocationHost<'_> {
             needs_repair,
         };
         nav_bar::rebuild(ui, bar, &inputs);
+    }
+
+    /// The rooms' `Event::Handler` face for `USER_CANCEL`: the last made
+    /// runtime's on top, or gone with the last of them.
+    fn room_camera_event(&mut self, on: bool) {
+        use crate::hud_events::{EVENT_CANCEL, Handler};
+        let Some(events) = self.events else { return };
+        let mut events = events.borrow_mut();
+        events.unregister_handler_event(Handler::RoomCamera, EVENT_CANCEL);
+        if on {
+            events.register_handler(Handler::RoomCamera, EVENT_CANCEL);
+        }
     }
 
     /// `G_bNnKeepPanelOpen` as the room camera moves last wrote it (the

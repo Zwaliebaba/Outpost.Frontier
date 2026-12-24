@@ -3795,12 +3795,15 @@ impl PageLogin for NoServer {
 impl<C: Clock> ClientCore<'_, C> {
     /// What the Gf script manager's face reads when an event reaches it
     /// (`FGfScriptManager::OnEvent`): whether a sequence is letterboxed,
-    /// and the arrival caption. Set before the frame's dispatches (the
+    /// and the arrival caption; and the room runtimes': whether a room's
+    /// camera moves. Set before the frame's dispatches (the
     /// message pump's and the oracle's commands).
     pub fn publish_script_events(&mut self) {
         let mut events = self.events.borrow_mut();
         events.gf_script.letterboxed = self.location_parts.sequences.letterboxed();
         events.gf_script.arrival_text = self.nn_arrival_text;
+        let rooms = &mut self.location_parts.runtimes;
+        events.room_camera.moving = rooms.values().any(|r| r.camera_move.moving);
     }
 
     /// After the dispatches: a `USER_CANCEL` the manager took marks the
@@ -3811,6 +3814,11 @@ impl<C: Clock> ClientCore<'_, C> {
         if std::mem::take(&mut events.gf_script.skip) {
             self.location_parts.sequences.skip();
             self.nn_arrival_text = events.gf_script.arrival_text;
+        }
+        if std::mem::take(&mut events.room_camera.skip) {
+            for room in self.location_parts.runtimes.values_mut() {
+                room.camera_move.skip_asked = room.camera_move.moving;
+            }
         }
     }
 }
