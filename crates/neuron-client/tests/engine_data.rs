@@ -275,6 +275,12 @@ fn the_engine_draws_frames_of_the_original_data() {
         .load_archive(b"SHIPS\\CIVILIAN\\cv_ships.mat")
         .expect("the ship materials");
     assert!(library.materials.is_some());
+    // PT256: loaded again, whatever the letters' case, it gives the groups
+    // it has and makes none.
+    let again = engine
+        .load_archive(b"Ships\\Civilian\\CV_SHIPS.mat")
+        .expect("the ship materials");
+    assert_eq!(again, library);
     let ship = engine
         .create_model(b"SHIPS\\CIVILIAN\\CV_STARFLIER\\cv_starflier.cmp")
         .expect("the ship");

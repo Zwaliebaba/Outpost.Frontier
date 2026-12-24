@@ -68,6 +68,7 @@ pub use instances::{EngineInstances, MaterialEntry, SceneHandle};
 pub mod windows;
 
 use std::cell::{RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -728,6 +729,9 @@ pub struct Engine<B: Backend + 'static> {
     /// The scene passes' far planes ([`Engine::set_scene_planes`]).
     scene_planes: Option<ScenePlanes>,
     loaded: Rc<RefCell<Loaded>>,
+    /// What [`Engine::load_archive`] loaded, by the archive's lower-cased
+    /// path, with its material animations' group: all of it is in `loaded`.
+    archives: BTreeMap<Vec<u8>, (ArchiveLoad, Option<GroupId>)>,
     material_cache: instances::SharedMaterialCache,
     win3d: crate::ui::win3d_immediate::Win3dLayer,
     batchers: crate::ui::win3d_renderables::LineBatchers,
@@ -1234,6 +1238,7 @@ impl<B: Backend + 'static> Engine<B> {
             starspheres: Vec::new(),
             scene_planes: None,
             loaded,
+            archives: BTreeMap::new(),
             material_cache,
             win3d: crate::ui::win3d_immediate::Win3dLayer::new(width, height),
             batchers: crate::ui::win3d_renderables::LineBatchers::new(),
@@ -1493,14 +1498,37 @@ impl<B: Backend + 'static> Engine<B> {
     /// archetype's files: its `Texture library` into the texture library,
     /// its `Material library` into the material library (verified and
     /// resolved), its material animations and its `VMeshLibrary` into the
-    /// shared registry. The groups are freed at the teardown.
+    /// shared registry. The groups are freed at the teardown, so an
+    /// archive that is loaded again gives what it has: only its materials
+    /// are verified and resolved once more (`ResolveMaterialEntry` on an
+    /// entry the cache has) and its material animations read again, which
+    /// another archive's unload takes out of the map by their names.
     ///
     /// # Errors
     ///
     /// The archive does not open.
     pub fn load_archive(&mut self, path: &[u8]) -> Result<ArchiveLoad, EngineError> {
-        let fs = self.open_archive(path)?;
-        Ok(self.load_libraries(fs))
+        let mut fs = self.open_archive(path)?;
+        let key = path.to_ascii_lowercase();
+        let Some((load, animations)) = self.archives.get_mut(&key) else {
+            let load = self.load_libraries(fs);
+            let animations = self.loaded.borrow().animations.last().copied();
+            let animations = animations.filter(|_| load.animations);
+            self.archives.insert(key, (load, animations));
+            return Ok(load);
+        };
+        let load = *load;
+        let mut side = self.render.borrow_mut();
+        let stack = &mut side.stack;
+        if let (Some(library), Some(old)) = (stack.shading.animations.as_mut(), *animations) {
+            let mut loaded = self.loaded.borrow_mut();
+            loaded.animations.retain(|g| *g != old);
+            library.unload_group(old);
+            *animations = library.load_group(&mut fs);
+            loaded.animations.extend(*animations);
+        }
+        apply_materials(stack, load.materials);
+        Ok(load)
     }
 
     /// [`Engine::load_archive`] over an open archive.
@@ -2898,14 +2926,19 @@ fn load_libraries<B: Backend + 'static>(
     // `ResolveMaterialEntryFromFs` orders them (`client_cliobj.cpp`): a
     // material's verify binds the animation of its name
     // (`CreateAnimationInstance`), which must be loaded by then (D2033).
-    if let Some(group) = out.materials {
+    apply_materials(stack, out.materials);
+    out
+}
+
+/// `ApplyVerifyGroup` and `ResolveTexturesGroup` on an archive's materials.
+fn apply_materials<B: Backend + 'static>(stack: &mut RenderStack<B>, group: Option<u32>) {
+    if let Some(group) = group {
         stack.with_batcher(|b, s| {
             b.library_mut().apply_verify_group(s, group.cast_signed());
             b.library_mut()
                 .resolve_textures_group(s, group.cast_signed(), 0.0);
         });
     }
-    out
 }
 
 /// Applies the extent writes the scene engine could not take while it was
