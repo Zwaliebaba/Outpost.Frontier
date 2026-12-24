@@ -8,6 +8,7 @@
 //! for the interface's next draw pass (D2017).
 
 use neuron_client::ui::tree::{MeshPass, QueuedMesh, SharedMesh, Ui};
+use neuron_client::ui::widescreen::{Surface, equivalent_surface_width};
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Transform, Vector, scale, transform_matrix};
 
@@ -158,10 +159,10 @@ impl HudSteer {
     pub fn segments(
         &self,
         cursor: (i32, i32),
-        width: i32,
-        height: i32,
+        surface: &Surface,
         inverse_y: bool,
     ) -> Vec<Transform> {
+        let (width, height) = (surface.width, surface.height);
         let cursor_y = if inverse_y {
             height.wrapping_sub(cursor.1)
         } else {
@@ -169,8 +170,10 @@ impl HudSteer {
         };
         let half_w = (width / 2) as f32;
         let half_h = (height / 2) as f32;
-        let range_pixels =
-            (f64::from(self.range) * f64::from(width) * 0.001_249_999_972_060_322_8) as f32;
+        // On a wide surface the width a 4:3 one of its height has.
+        let range_pixels = (f64::from(self.range)
+            * equivalent_surface_width(surface)
+            * 0.001_249_999_972_060_322_8) as f32;
         let offset = Vector::new(cursor.0 as f32 - half_w, cursor_y as f32 - half_h, 0.0);
         let dir = scale_by_inverse(offset, -range_pixels);
         let dead_zone = (f64::from(self.radius) / f64::from(self.range)) as f32;
@@ -271,8 +274,7 @@ impl HudItem for HudSteer {
         };
         let inverse = ui.services.game_option(OPT_INVERSE_MOUSE) != 0;
         let surface = ui.camera.surface;
-        let (width, height) = (surface.width, surface.height);
-        for transform in self.segments(ui.cursor, width, height, inverse) {
+        for transform in self.segments(ui.cursor, &surface, inverse) {
             ui.queued_meshes.push(QueuedMesh {
                 mesh: std::rc::Rc::clone(&mesh),
                 transform,
@@ -354,10 +356,11 @@ mod render_tests {
     #[test]
     fn segments_run_from_the_centre_towards_the_cursor_up_to_full_range() {
         let steer = HudSteer::default();
+        let surface = Surface::new(800, 600);
         // Inside the dead zone (40 of 200 at 800 wide): none.
-        assert!(steer.segments((420, 300), 800, 600, false).is_empty());
+        assert!(steer.segments((420, 300), &surface, false).is_empty());
         // Straight up at full range: six segments at 0.15 steps (t < 1).
-        let up = steer.segments((400, 0), 800, 600, false);
+        let up = steer.segments((400, 0), &surface, false);
         assert_eq!(up.len(), 6);
         for (k, s) in up.iter().enumerate() {
             let t = 0.15 * (k as f64 + 1.0);
@@ -370,20 +373,34 @@ mod render_tests {
             assert!((f64::from(s.rotation.m[1][1]) - (t * 0.5 + 0.1)).abs() < 1e-5);
         }
         // To the right: the segments lie on +x.
-        let right = steer.segments((800, 300), 800, 600, false);
+        let right = steer.segments((800, 300), &surface, false);
         assert!(
             right
                 .iter()
                 .all(|s| s.translation.x > 0.0 && s.translation.y.abs() < 1e-5)
         );
         // "INVERSE MOUSE" flips the cursor: the top becomes the bottom.
-        let flipped = steer.segments((400, 0), 800, 600, true);
+        let flipped = steer.segments((400, 0), &surface, true);
         assert!(flipped.iter().all(|s| s.translation.y < 0.0));
+    }
+
+    /// PT222: on a wide surface the range is that of a 4:3 one of its
+    /// height, so the arrow grows with the cursor as it does there.
+    #[test]
+    fn a_wide_surface_keeps_the_range_of_its_height() {
+        let steer = HudSteer::default();
+        let arrow = |width: i32, pixels: i32| {
+            let cursor = (width / 2 + pixels, 540);
+            steer.segments(cursor, &Surface::new(width, 1080), false)
+        };
+        for pixels in [40, 100, 200, 300, 360] {
+            assert_eq!(arrow(1920, pixels), arrow(1440, pixels), "{pixels}");
+        }
+        assert_eq!(arrow(1920, 360).len(), 6, "full at a quarter of 1440");
     }
 
     #[test]
     fn the_arrow_draws_only_in_a_locked_or_held_mouse_flight() {
-        use neuron_client::ui::widescreen::Surface;
         struct Mesh(Transform);
         impl neuron_client::ui::control::ControlMesh for Mesh {
             fn transform(&self) -> Transform {
