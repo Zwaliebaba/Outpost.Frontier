@@ -318,12 +318,17 @@ fn serve(
             let now = || {
                 let mut transport = transport.borrow_mut();
                 let (ships, objects) = host.world.census();
+                let players = &host.logic.players;
+                let with_character =
+                    |id: &u32| players.get(*id).is_some_and(|slot| slot.rep_vibe != -1);
                 Now {
                     links: transport.link_loads().collect(),
                     sent: transport.sent_bytes(),
                     ceiling: LINK_SATURATION_CEILING,
                     ships,
                     objects,
+                    players: players.active_ids().filter(with_character).count(),
+                    vibes: host.logic.vibe_ids.in_use(),
                     kinds: transport.sent_kinds(),
                 }
             };
