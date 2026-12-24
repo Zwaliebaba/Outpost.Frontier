@@ -375,6 +375,119 @@ fn a_consumed_arm_takes_the_loot_into_the_hold() {
     assert!(sink.take().is_empty());
 }
 
+/// PT260 (`CLoot::set_hit_pts`, `common_cloot.cpp:129`): a gun adrift is
+/// its own container, so what a shot, a ram or a blast takes from it the
+/// gun has lost when it is tractored in, and a remote client's own record
+/// says so too. A commodity in a crate keeps its state while the crate is
+/// hit.
+#[test]
+fn a_gun_adrift_keeps_the_damage_it_takes() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("guns adrift", &sink) else {
+        return;
+    };
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_a_player(&mut cx);
+    let at = Vector::new(15000.0, 3000.0, -25000.0);
+    let near = Vector::new(15000.0, 3000.0, -24980.0);
+    let gun = create_id(b"li_gun01_mark01");
+    let full = cx.world.data().archetypes.equipment[&gun].root.hit_pts;
+    let state = |cx: &Cx<'_>, h: ObjHandle| {
+        let o = cx.world.get(h).expect("the container");
+        let KindData::Loot(l) = &o.data else {
+            panic!("not a container");
+        };
+        (o.simple.hit_pts, l.contents_hit_pts)
+    };
+    let adrift = |cx: &mut Cx<'_>| {
+        let spawn = LootSpawn {
+            archetype: gun,
+            contents: gun,
+            units: 1,
+            contents_hit_pts: full,
+            position: near,
+            hit_pts: full,
+            orientation: Matrix::IDENTITY,
+            can_ai_tractor: true,
+            ..LootSpawn::default()
+        };
+        let h = cx.world.spawn_loot(he01(), &spawn).expect("the gun");
+        let _ = cx.logic.objects.entry(cx.world, h);
+        h
+    };
+    let shot = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        let ammo = create_id(b"li_gun01_mark01_ammo");
+        let root = game_sim::equip::SUBOBJ_ID_ROOT;
+        cx.world
+            .munition_collision_hooked(h, 0, ammo, root, near, &mut hooks);
+    };
+    let ram = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let root = game_sim::equip::SUBOBJ_ID_ROOT;
+        world::collision_damage(cx, he01(), 0, h, root, 10.0);
+    };
+    let blast = |cx: &mut Cx<'_>, h: ObjHandle| {
+        let blast = damage::Blast {
+            position: cx.world.get(h).expect("the container").engine.position,
+            radius: 30.0,
+            hull_damage: 10.0,
+            energy_damage: 0.0,
+        };
+        let mut hooks = Hooks {
+            logic: &mut *cx.logic,
+        };
+        cx.world
+            .explode_caused_hooked(he01(), &blast, 5, 0, None, 0.0, &mut hooks);
+    };
+    type Hit<'a> = &'a dyn Fn(&mut Cx<'_>, ObjHandle);
+    let hits: [(&str, Hit<'_>); 3] = [("shot", &shot), ("ram", &ram), ("blast", &blast)];
+    for (what, hit) in hits {
+        let loot = adrift(&mut cx);
+        hit(&mut cx, loot);
+        let (hull, contents) = state(&cx, loot);
+        println!("{what}: {full} -> {hull}, contents {contents}");
+        assert!(hull > 0.0 && hull < full, "{what}");
+        assert_eq!(contents, hull, "{what}");
+        // Into the hold.
+        let (ship, _) = fighter(&mut cx, controller, at);
+        let tractor = first_item(&cx, ship, types::TRACTOR);
+        let _ = cx.world.tractor_add_target(ship, tractor, loot);
+        let event = EquipEvent::TractorConsume(Some(loot));
+        equip_fire::equip_event(&mut cx, ship, tractor, event);
+        let (_, count, held) = stack(&cx, ship, gun).expect("the gun is in the hold");
+        assert_eq!(count, 1);
+        assert!((held - hull).abs() < 1e-2, "{what}: {held} of {hull}");
+        cx.world.destroy(ship, 0);
+        cx.world.reap();
+
+        let crate_ = food(&mut cx, near, 2);
+        let before = state(&cx, crate_);
+        hit(&mut cx, crate_);
+        let after = state(&cx, crate_);
+        assert!(after.0 < before.0, "{what}: the crate is hit");
+        assert_eq!(after.1, before.1, "{what}: the food is as it was");
+        cx.world.destroy(crate_, 0);
+        cx.world.reap();
+    }
+    // A remote client's record of the container.
+    let root = damage::DamageEntry {
+        sub_obj_id: game_sim::equip::SUBOBJ_ID_ROOT,
+        hit_pts: full / 4.0,
+        fate: game_sim::equip::Fate::None,
+    };
+    let loot = adrift(&mut cx);
+    cx.world.client_apply_damage_entries(loot, &[root], false);
+    assert_eq!(state(&cx, loot), (full / 4.0, full / 4.0));
+    let crate_ = food(&mut cx, at, 2);
+    cx.world.client_apply_damage_entries(crate_, &[root], false);
+    assert_eq!(state(&cx, crate_), (full / 4.0, 100.0));
+}
+
 #[test]
 fn a_tractor_pulls_its_loot_in_over_the_frames() {
     let sink = Shared::default();

@@ -203,7 +203,7 @@ impl Destruction {
         }
         // `FClientSimpleGameobj::Slot19c`: `set_hit_pts(0)` first.
         if let Some(o) = cx.world.get_mut(death.handle) {
-            o.simple.hit_pts = 0.0;
+            o.set_hit_pts(0.0);
         }
         if death.destroy_type == 0 {
             // `Slot15c(true)` in the delivery: the record and the world's

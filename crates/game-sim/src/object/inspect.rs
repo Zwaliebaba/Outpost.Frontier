@@ -248,7 +248,7 @@ impl World {
             }
             Command::SetHitPts(hp) => {
                 if let Some(o) = self.get_mut(h) {
-                    o.simple.hit_pts = hp;
+                    o.set_hit_pts(hp);
                 }
                 CommandResult::Ok
             }

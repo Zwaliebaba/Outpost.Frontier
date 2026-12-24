@@ -1233,7 +1233,7 @@ impl World {
             };
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             let Some(eq) = o.equipped.as_deref_mut() else {
@@ -1332,7 +1332,7 @@ impl World {
         for entry in entries {
             let id = entry.sub_obj_id;
             if id == SUBOBJ_ID_ROOT {
-                o.simple.hit_pts = entry.hit_pts;
+                o.set_hit_pts(entry.hit_pts);
                 continue;
             }
             if let KindData::Loot(l) = &mut o.data {

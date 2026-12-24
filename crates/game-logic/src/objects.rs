@@ -807,7 +807,7 @@ pub fn base_destroy(cx: &mut Cx<'_>, h: ObjHandle, kind: i32) {
     let Some(o) = cx.world.get_mut(h) else {
         return;
     };
-    o.simple.hit_pts = 0.0;
+    o.set_hit_pts(0.0);
     let (session, id) = (o.simple.owner_player, o.simple.id);
     on_object_destroyed(cx, h, session, id, kind);
     if let Some(o) = cx.logic.objects.entry(cx.world, h) {
