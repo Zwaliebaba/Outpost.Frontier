@@ -736,7 +736,11 @@ impl MapState {
         view_mode: i32,
         current_system: u32,
     ) {
-        let (pos, heading) = self.player_map_position(place);
+        let (pos, mut heading) = self.player_map_position(place);
+        if view_mode == 0 {
+            // Among the stars `PlayerMapPosition` gives no heading.
+            heading = 0.0;
+        }
         self.player_item = self.add_item(
             ui,
             2,
