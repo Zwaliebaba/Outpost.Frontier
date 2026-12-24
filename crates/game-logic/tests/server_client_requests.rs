@@ -504,7 +504,12 @@ fn the_lanes_take_only_the_players_own_ship() {
             .unwrap()
             .using_tradelane
     );
-    let expected = CommonMessage::StopTradeLane(stop);
+    // The others hear it without the rings (PT274).
+    let expected = CommonMessage::StopTradeLane(StopTradeLane {
+        tradelane_ring1: 0,
+        tradelane_ring2: 0,
+        ..stop
+    });
     assert_eq!(common(&sink.take()), [(2, expected.clone()), (3, expected)]);
 }
 
