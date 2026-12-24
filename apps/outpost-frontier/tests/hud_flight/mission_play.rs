@@ -32,7 +32,10 @@
 //! For a look at one: `RT_FAST` leaves the loads of the saves out,
 //! `RT_FRAMES=<n>` is the budget, `RT_TRACE` and `RT_COMMS` print more,
 //! `RT_SAVES=<folder>` keeps the saves, `RT_LOAD=<save>` begins with one,
-//! and `RT_SKIP` cancels every scene that lets itself be.
+//! `RT_KILL=<frames>` is the time for an enemy, `RT_SKIP` cancels every scene
+//! that lets itself be, and `RT_HASTE` is a player who listens to nobody: on
+//! the way at once, deaf to the reminders. `NAG` and `STALE` lines are about
+//! those (see `reminders`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -145,6 +148,10 @@ struct Hand {
     cruise: Option<Cruise>,
     /// A friend the way leads to, which stays where it is.
     stays: u32,
+    /// The reminders nothing can switch off any more.
+    stale: BTreeSet<u32>,
+    /// The calls each reminder has left.
+    spoken: BTreeMap<u32, i32>,
     /// The nags followed, and when.
     nags: BTreeMap<u32, u32>,
     /// When the player last had a line on the comm, or one to come.
@@ -392,9 +399,18 @@ fn go(
     range: f32,
     from: Option<Vector>,
 ) {
-    let Some((_, system, at)) = own_ship(cx) else {
+    let Some((own, system, at)) = own_ship(cx) else {
         return;
     };
+    // Held by the mission in a formation or on a way of its own.
+    let held = cx
+        .world
+        .find(own)
+        .and_then(|h| cx.world.behavior_manager(h))
+        .is_some_and(|m| m.state.lock);
+    if held && haste() {
+        return;
+    }
     let d = minus(from.unwrap_or(at), to);
     let l = length(d);
     let dir = if l < 1.0 {
@@ -438,6 +454,17 @@ struct Cruise {
 }
 
 const LEG: f32 = 3000.0;
+
+/// The frames from one enemy to the next.
+fn pace() -> u32 {
+    let set = std::env::var("RT_KILL").ok().and_then(|v| v.parse().ok());
+    set.unwrap_or(200)
+}
+
+/// `RT_HASTE`.
+fn haste() -> bool {
+    std::env::var_os("RT_HASTE").is_some()
+}
 
 /// The cruise's next leg when its time has come: the player and the friends
 /// round it are put further on their way.
@@ -643,6 +670,39 @@ fn marked(s: &MissionScript) -> Option<(u32, Vector)> {
     })
 }
 
+/// Prints each call a reminder uses up (`NAG`; the fourth fails the
+/// mission), and each reminder that stays on though all that switches it off
+/// has run (`STALE`).
+fn reminders(hand: &mut Hand, cx: &Cx<'_>, s: &MissionScript) {
+    for (id, nag) in &s.nags {
+        let nags::NagKind::Dist(d) = &nag.kind else {
+            continue;
+        };
+        // What switches it off has all run already.
+        let mut ends = s.triggers.values().filter(|t| {
+            t.actions
+                .iter()
+                .any(|a| matches!(a, Action::NagOff(a) if a.nag_id == *id))
+        });
+        let none = ends.clone().next().is_none();
+        if !none && ends.all(|t| t.state == 2) && hand.stale.insert(*id) {
+            hand.say(format!("STALE {} {:#x}", d.fail_mad_lib, d.target));
+        }
+        let left = hand.spoken.insert(d.fail_mad_lib, d.nags_left);
+        if left.is_some_and(|l| l > d.nags_left) {
+            hand.say(format!(
+                "NAG {} left {} of {:#x} at {:?} within {:.0}, player {:x?}",
+                d.fail_mad_lib,
+                d.nags_left,
+                d.target,
+                d.position,
+                d.distance,
+                own_ship(cx)
+            ));
+        }
+    }
+}
+
 /// The place a nag is about, in the player's system: none once its object is
 /// gone, when the nag is silent and its own position the origin.
 fn nagged(cx: &Cx<'_>, d: &nags::NagDist) -> Option<Vector> {
@@ -671,7 +731,7 @@ fn nags_of(homes: &mut BTreeMap<u32, u32>, cx: &Cx<'_>, s: &MissionScript) -> Na
         tied: Vec::new(),
         into: None,
     };
-    let Some((_, here, me)) = own_ship(cx) else {
+    let Some((_, here, me)) = own_ship(cx).filter(|_| !haste()) else {
         return out;
     };
     homes.retain(|id, _| s.nags.contains_key(id));
@@ -1124,6 +1184,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
             .collect();
     }
     hand.fail = s.field_0x2e8;
+    reminders(hand, cx, &s);
     hand.warned = s
         .nags
         .values()
@@ -1423,7 +1484,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     // A player listens, and does not leave in the middle of a talk.
     let ring = matches!(step, Step::Through(..));
     let patience = match (class, waits) {
-        _ if ring || off.is_some() => 0,
+        _ if ring || off.is_some() || haste() => 0,
         (5, _) => 1800,
         (_, true) => 900,
         (_, false) => 90,
@@ -1431,7 +1492,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     let last = match step {
         _ if hand.docking => 1800,
         Step::Through(..) => 1,
-        Step::Kill(_) if hand.frame - hand.killed < 200 => return,
+        Step::Kill(_) if hand.frame - hand.killed < pace() => return,
         Step::Kill(_) | Step::Fight(..) => 60,
         _ => 60 + tries.min(5) * 120,
     };
