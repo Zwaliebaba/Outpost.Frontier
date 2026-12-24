@@ -1878,7 +1878,10 @@ impl CommHost for ClientComm<'_> {
         self.watched(h).map(|_| h)
     }
     fn watched(&self, speaker: ObjHandle) -> Option<Vector> {
-        self.world?.get(speaker).map(|o| o.engine.position)
+        let world = self.world?;
+        // A ship that dies speaks on until the client lets go of it.
+        let o = world.get(world.client_handle(speaker))?;
+        Some(o.engine.position)
     }
     fn player(&self) -> Option<(u32, Vector)> {
         self.player

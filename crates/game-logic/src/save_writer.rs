@@ -194,6 +194,8 @@ pub struct Written {
     pub orientation: [[f32; 3]; 3],
     /// The rank `rank` printed.
     pub rank: u32,
+    /// The faction `rep_group` printed (`0xffffffff` when none).
+    pub affiliation: u32,
     /// The feeling overrides `house` printed.
     pub relations: Vec<(u32, f32)>,
 }
@@ -204,8 +206,10 @@ pub struct Written {
 /// local time (high, low). `None` for a session without a slot.
 ///
 /// The slot's vibe must exist; for one that does not, the C++ hands an
-/// uninitialised pointer to `WideToHex` and the port writes an empty name,
-/// no rank, no `house` and no `rep_group` lines (D601).
+/// uninitialised pointer to `WideToHex` and the port writes the name and the
+/// standing the selected character's record has, so that no save loses them
+/// (D1326), or, without a record, an empty name, no rank, no `house` and no
+/// `rep_group` lines (D601).
 pub fn save_text(
     cx: &mut Cx<'_>,
     session: u32,
@@ -227,6 +231,35 @@ fn prepare(cx: &mut Cx<'_>, session: u32) -> Option<()> {
     }
     player::flush_pending_visits(cx.logic.players.get_mut(session)?);
     Some(())
+}
+
+/// The faction, rank, feelings and name of the selected character's last
+/// save, for a slot without a vibe.
+fn standing_on_record(cx: &mut Cx<'_>, session: u32) -> (u32, u32, Vec<(u32, f32)>, Vec<u16>) {
+    let record = cx
+        .logic
+        .players
+        .get(session)
+        .and_then(|slot| slot.saved_characters.get(&slot.selected_character));
+    let Some(record) = record else {
+        return (u32::MAX, 0, Vec::new(), Vec::new());
+    };
+    let relations = record.relations.iter().map(|r| (r.group_id, r.feeling));
+    let standing = (
+        record.saved_group.unwrap_or(record.rep_group),
+        record.rank,
+        relations.collect(),
+        record.name.clone(),
+    );
+    cx.logic.reports.push(
+        crate::login::PLAYER_DB,
+        0,
+        format!(
+            "*** WARNING: player {session} has no reputation: its save keeps the name and the \
+             standing of the last one, what changed since is lost"
+        ),
+    );
+    standing
 }
 
 fn print(
@@ -263,7 +296,7 @@ fn print(
     };
     let (affiliation, mut rank, relations, display_name) = match summary {
         Some(s) => (s.affiliation, s.rank, s.relations, s.display_name),
-        None => (u32::MAX, 0, Vec::new(), Vec::new()),
+        None => standing_on_record(cx, session),
     };
     key(&mut out, "name", wide_to_hex(&display_name).as_bytes());
     if single_player {
@@ -506,6 +539,7 @@ fn print(
         position: saved_pos,
         orientation: saved_orient,
         rank,
+        affiliation,
         relations,
     })
 }

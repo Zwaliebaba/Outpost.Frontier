@@ -3633,6 +3633,7 @@ where
         });
     reference_effects(app, link, world, &mut *weapons.fx);
     let player = link.receiver.login.connection_id;
+    link.receiver.lanes.forget_gone(&link.receiver.objects);
     // The lanes' companions as alive as they are (`CreateEffectCompanionAlive`).
     app.lane_effects
         .note_alive(&mut link.receiver.lanes, &app.effects, &*weapons.fx);
@@ -4655,9 +4656,11 @@ pub fn server_pumped<T>(
 }
 
 /// The objects the server's reap handed over (O64) since the last frame:
-/// the client records and the deaths begun on the server's handle (their
-/// destroy reached the client's pump before the reap, D2040) follow the
-/// handle the world now holds each under.
+/// what the client keeps of each follows the handle the world now holds it
+/// under, as the reference's client points at the object itself: the client
+/// records, the deaths begun on the server's handle (their destroy reached
+/// the client's pump before the reap, D2040), the cameras that watch it
+/// (PT304), its launchers' state, its hits and what it uses.
 pub fn follow_hand_overs<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) {
     for (old, new) in world.take_handed_over() {
         let keys: Vec<_> = link
@@ -4678,6 +4681,17 @@ pub fn follow_hand_overs<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world:
             }
         }
         app.destruction.follow_hand_over(old, new);
+        app.cameras.follow_hand_over(old, new);
+        if app.script.watched == Some(old) {
+            app.script.watched = Some(new);
+        }
+        app.weapons.follow_hand_over(old, new);
+        app.hit_effects.follow_hand_over(old, new);
+        app.effect_refs.follow_hand_over(old, new);
+        let warned = &mut link.receiver.player.hull_warned;
+        if *warned == Some(old) {
+            *warned = Some(new);
+        }
     }
 }
 
@@ -6820,5 +6834,93 @@ mod tests {
                 (0x21, 36, b"BAY".to_vec()),
             ]
         );
+    }
+
+    /// The frame in which the server destroys the player's ship: the client
+    /// hears of it a frame later, and until then everything it keeps of
+    /// the ship is there, as in the reference, whose client points at the
+    /// object itself (O64, PT304). The chase camera follows the ship and
+    /// shakes (two numbers of `rand`), and what is held by the ship's
+    /// handle goes over to the new one.
+    #[test]
+    fn the_client_keeps_a_ship_its_server_destroyed() {
+        use crate::weapons_fx::LauncherFx;
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::equip::SubObjId;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::{Matrix, Vector};
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            client_hand_over: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+        let old = world.spawn_ship(7, &spawn).expect("the ship");
+        let id = world.get(old).expect("the ship").simple.id;
+        let (client, _server) = loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, ClientReceiver::new(true));
+        link.receiver.player.character_id = id;
+        let record = crate::objects::ClientObject {
+            id,
+            kind: ClientObjectKind::Ship,
+            archetype: 0x1234,
+            handle: Some(old),
+            remote_physics: false,
+        };
+        let key = link.receiver.objects.register(record, &world);
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.switch_applied(&mut world, b"player", Some(old));
+        app.update_camera(&mut world, Some(old), 0.02);
+        let gun: SubObjId = 34;
+        app.weapons
+            .launchers
+            .insert((old, gun), LauncherFx::default());
+        app.script.watched = Some(old);
+        app.hit_effects.ship_hits.insert(old, 1);
+        link.receiver.player.hull_warned = Some(old);
+
+        world.hold_for_client(old);
+        world.destroy(old, 0);
+        world.reap();
+        assert!(world.get(old).is_none(), "gone for the server");
+        let new = world.client_handle(old);
+        assert_eq!(world.held_handle(id), Some(new));
+        world.get_mut(new).expect("held").engine.position = Vector::new(50.0, 0.0, 0.0);
+
+        follow_hand_overs(&mut app, &mut link, &mut world);
+        assert_eq!(
+            link.receiver.objects.get(key).and_then(|o| o.handle),
+            Some(new)
+        );
+        assert_eq!(
+            app.cameras.active_camera().and_then(|c| c.watched),
+            Some(new)
+        );
+        assert_eq!(app.script.watched, Some(new));
+        assert!(app.weapons.launchers.contains_key(&(new, gun)));
+        assert_eq!(app.weapons.launchers.len(), 1);
+        assert_eq!(link.receiver.player.hull_warned, Some(new));
+
+        let position = |app: &SpaceApp| app.cameras.active_camera().map(|c| c.camera.world_pos);
+        let before = position(&app);
+        let numbers = app.rand.clone();
+        app.update_camera(&mut world, Some(new), 0.02);
+        assert_ne!(position(&app), before, "the camera follows the ship");
+        let mut two = numbers;
+        two.rand();
+        two.rand();
+        assert_eq!(app.rand, two, "the hit of that frame shakes it");
+        assert!(app.hit_effects.ship_hits.is_empty(), "its bits are read");
+
+        world.release_held(new);
+        assert_eq!(world.client_handle(old), old, "and then it is gone");
+        assert!(world.get(world.client_handle(old)).is_none());
     }
 }

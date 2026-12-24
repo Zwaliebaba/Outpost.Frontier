@@ -81,6 +81,17 @@ pub fn request_records(items: &[EquipRecord]) -> Vec<EquipRecord> {
         .collect()
 }
 
+/// The records in the order of `order`'s ids, as the window's list has them
+/// (`Ship.Loadout`); one it does not have stays behind them.
+pub fn in_order(records: &mut [EquipRecord], order: &[u16]) {
+    records.sort_by_key(|r| {
+        order
+            .iter()
+            .position(|&id| id == r.id)
+            .unwrap_or(order.len())
+    });
+}
+
 /// `FindPlayerNonMissionEquipbaseline(arch)`: the list's first item of the
 /// archetype that no mission gave.
 #[must_use]
@@ -270,6 +281,15 @@ mod tests {
 
     fn none(_: u32) -> bool {
         false
+    }
+
+    /// PT305: the list goes to the server in the order the window shows it,
+    /// with what the window does not have behind it.
+    #[test]
+    fn the_list_takes_the_windows_order() {
+        let mut list = [1, 2, 3, 4].map(|id| record(id, 7, b"", 1, 1.0));
+        in_order(&mut list, &[3, 1, 4]);
+        assert_eq!(list.map(|r| r.id), [3, 1, 4, 2]);
     }
 
     /// PT148: a character's record has its cargo on `BAY`, an equipment

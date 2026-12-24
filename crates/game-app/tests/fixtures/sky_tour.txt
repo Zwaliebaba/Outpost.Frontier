@@ -14,7 +14,7 @@ he01          he01               53180,-8640,9377       0,80,0   sky.txt       j
 he02          he02               12503,-8640,70906      0,10,0   sky.txt       judged   he02_Sun
 he03          he03               37671,-6240,10094      0,75,0   sky.txt       judged   he03_Sun
 he04          he04               27713,-5120,-16000     0,120,0  sky.txt       judged   he04_Sun
-he05          he05               0,-1920,16000          0,0,0    sky.txt       reported he05_Sun: inside a nebula
+he05          he05               0,-1920,16000          0,0,0    sky.txt       judged   he05_Sun: inside a nebula
 ve01          ve01               62354,-11520,-36000    0,120,0  sky.txt       judged   ve01_Sun
 ve02          ve02               -29886,-3600,2615      0,275,0  sky.txt       judged   ve02_Sun
 ve03          ve03               -30429,-16560,65254    0,335,0  sky.txt       judged   ve03_Sun
@@ -26,7 +26,7 @@ or02          or02               69547,-8640,18635      0,75,0   sky.txt       j
 or03          or03               19166,2120,42945       0,0,0    sky.txt       judged   or03_Sun1
 or04          or04               -12941,-6000,48296     0,345,0  sky.txt       judged   or04_Sun
 or05          or05               -34773,-5760,9317      0,285,0  sky.txt       judged   or05_Sun
-or06          or06               9930,-1260,-3131       0,110,0  sky.txt       reported or06_01: inside a nebula
+or06          or06               9930,-1260,-3131       0,110,0  sky.txt       judged   or06_01: inside a nebula
 or07          or07               0,-1920,16000          0,0,0    sky.txt       judged   or07_Sun
 dm01          dm01               65000,-7800,0          0,90,0   sky.txt       judged   dm01_Sun
 dm02          dm02               -23182,-2880,-6212     0,255,0  sky.txt       judged   dm02_Sun
@@ -41,9 +41,9 @@ fc05          fc05               -38276,-720,22957      0,290,0  sky_early.txt r
 fc06          fc06               -41058,-4320,39521     0,310,0  sky.txt       judged   fc06_02
 fr01          fr01               5209,-3600,-29544      0,170,0  sky.txt       judged   fr01_Sun
 fr02          fr02               17716,-3600,11935      0,20,0   sky.txt       judged   fr02_02_Base
-fr03          fr03               -16796,-2160,-12229    0,220,0  sky.txt       reported fr03_01: inside a nebula
+fr03          fr03               -16796,-2160,-12229    0,220,0  sky.txt       judged   fr03_01: inside a nebula
 fr04          fr04               -1,-5760,48000         0,0,0    sky.txt       judged   fr04_Sun
-fr05          fr05               25456,-4320,-25456     0,135,0  sky.txt       reported fr05_Sun1: inside a nebula
+fr05          fr05               25456,-4320,-25456     0,135,0  sky.txt       judged   fr05_Sun1: inside a nebula
 fr06          fr06               174,-1920,16636        0,0,0    sky.txt       judged   fr06_Sun
 fr07          fr07               33359,-1920,3651       0,50,0   sky.txt       judged   fr07_sun2
 fr08          fr08               12313,-4320,-33829     0,160,0  sky.txt       reported fr08_Sun: damage 0.03
@@ -56,7 +56,7 @@ oe04          oe04               3138,-4320,-35863      0,175,0  sky.txt       j
 pe01          pe01               0,-5760,48000          0,0,0    sky.txt       judged   pe01_Sun
 pe02          pe02               0,-12800,64000         0,0,0    sky.txt       judged   pe02_Sun
 ep01          ep01               70523,24240,-14152     0,0,0    sky.txt       judged   ep01_sun
-ep02          ep02               -151,-557,3394         0,0,0    sky.txt       reported ep02_lair_platform03: inside a nebula
+ep02          ep02               -151,-557,3394         0,0,0    sky.txt       judged   ep02_lair_platform03: inside a nebula
 ep03          ep03               -47935,14560,-10771    0,255,0  sky.txt       judged   ep03_Sun
 ep03b         ep03b              0,-10800,90000         0,0,0    sky.txt       judged   ep03b_Sun
 ep02c         ep02c              2949,-432,946          0,55,0   sky_early.txt reported ep02c_lair_core: damage 300, inside a nebula
@@ -70,38 +70,40 @@ fc02-rocks    fc02               38408,-4680,6772       0,80,0   sun_fade.txt  j
 # half the fog's distance inside its surface, looking straight out; the fog is about half as thick as
 # inside, so the view ahead goes from the fog into the open and the rear view into the nebula. The
 # places were computed as those above and entered in the port the same day: the fog's amount there was
-# 0.36 to 0.54. All of them are reported until their first run is read.
+# 0.36 to 0.54. Judged since run 51634767477, where 28 of the 34 passed and drew the same random
+# numbers in the same frames to the end; in the other six the player is in a fight, and they stay
+# reported. The five places inside a nebula with nothing else to disturb them are judged since then too.
 he01-edge     he01               61025,0,-45979      0,250,0  sky.txt       reported the edge of Zone_he01_Pittsburgh_Pirate_Base_Nebula: ships near, rocks, lightning
-he02-edge     he02               -70625,0,37507      0,80,0   sky.txt       reported the edge of Zone_he02_Tahoe_ice_crystal_cloud: ships near, lightning
-he04-edge     he04               -44367,0,-84035     0,0,0    sky_early.txt reported the edge of Zone_he04_Pequena_Negra: damage 100, lightning
-he05-edge     he05               0,0,-129250         0,0,0    sky.txt       reported the edge of Zone_he05_nebula
-ve03-edge     ve03               72659,0,-54848      0,0,0    sky.txt       reported the edge of Zone_ve03_Keswick_ice_cloud: ships near
-ve04-edge     ve04               -51612,0,39249      0,60,0   sky.txt       reported the edge of Zone_ve04_West_Leeds_smog_cloud: ships near
-ve06-edge     ve06               27336,0,-34136      0,0,0    sky.txt       reported the edge of Zone_ve06_Islay_ice_cloud: ships near, lightning
+he02-edge     he02               -70625,0,37507      0,80,0   sky.txt       judged   the edge of Zone_he02_Tahoe_ice_crystal_cloud: ships near, lightning
+he04-edge     he04               -44367,0,-84035     0,0,0    sky_early.txt judged   the edge of Zone_he04_Pequena_Negra: damage 100, lightning
+he05-edge     he05               0,0,-129250         0,0,0    sky.txt       judged   the edge of Zone_he05_nebula
+ve03-edge     ve03               72659,0,-54848      0,0,0    sky.txt       judged   the edge of Zone_ve03_Keswick_ice_cloud: ships near
+ve04-edge     ve04               -51612,0,39249      0,60,0   sky.txt       judged   the edge of Zone_ve04_West_Leeds_smog_cloud: ships near
+ve06-edge     ve06               27336,0,-34136      0,0,0    sky.txt       judged   the edge of Zone_ve06_Islay_ice_cloud: ships near, lightning
 or02-edge     or02               -28482,0,-79293     0,0,0    sky.txt       reported the edge of Zone_or02_Saiun_cloud: ships near, lightning
-or03-edge     or03               11015,0,-96546      0,10,0   sky.txt       reported the edge of Zone_or03_Seiran_cloud: ships near, lightning
-or04-edge     or04               75714,0,-58706      0,0,0    sky.txt       reported the edge of Zone_or04_Chuyu_cloud: lightning
-or05-edge     or05               -46683,0,17437      0,70,0   sky.txt       reported the edge of Zone_or05_Shiden_cloud: ships near, lightning
-or06-edge     or06               -1299,0,-100030     0,0,0    sky.txt       reported the edge of Zone_or06_Okamura_cloud: ships near, lightning
-or07-edge     or07               -58350,0,-4057      0,0,0    sky.txt       reported the edge of Zone_or07_Nampo_cloud: lightning
-dm03-edge     dm03               82301,0,31298       0,210,0  sky.txt       reported the edge of Zone_dm03_Ostneckarwolke: ships near, lightning
+or03-edge     or03               11015,0,-96546      0,10,0   sky.txt       judged   the edge of Zone_or03_Seiran_cloud: ships near, lightning
+or04-edge     or04               75714,0,-58706      0,0,0    sky.txt       judged   the edge of Zone_or04_Chuyu_cloud: lightning
+or05-edge     or05               -46683,0,17437      0,70,0   sky.txt       judged   the edge of Zone_or05_Shiden_cloud: ships near, lightning
+or06-edge     or06               -1299,0,-100030     0,0,0    sky.txt       judged   the edge of Zone_or06_Okamura_cloud: ships near, lightning
+or07-edge     or07               -58350,0,-4057      0,0,0    sky.txt       judged   the edge of Zone_or07_Nampo_cloud: lightning
+dm03-edge     dm03               82301,0,31298       0,210,0  sky.txt       judged   the edge of Zone_dm03_Ostneckarwolke: ships near, lightning
 dm04-edge     dm04               -36813,0,-53275     0,0,0    sky.txt       reported the edge of Zone_dm04_Geheimniswolke_nebula: ships near, lightning
-dm05-edge     dm05               -33828,0,16136      0,80,0   sky.txt       reported the edge of Zone_dm05_Kierwolke: ships near
-fc03-edge     fc03               -48554,0,-84636     0,0,0    sky.txt       reported the edge of Zone_fc03_Barrier_ice_cloud: lightning
-fc04-edge     fc04               -34691,0,-30910     0,0,0    sky.txt       reported the edge of Zone_fc04_Roatan_cloud
-fc05-edge     fc05               -33287,0,-8270      0,20,0   sky_early.txt reported the edge of Zone_fc05_Denko_cloud: ships near, damage 50, lightning
-fc06-edge     fc06               44588,0,-8017       0,220,0  sky_early.txt reported the edge of Zone_fc06_Raiden_cloud: damage 50, lightning
+dm05-edge     dm05               -33828,0,16136      0,80,0   sky.txt       judged   the edge of Zone_dm05_Kierwolke: ships near
+fc03-edge     fc03               -48554,0,-84636     0,0,0    sky.txt       judged   the edge of Zone_fc03_Barrier_ice_cloud: lightning
+fc04-edge     fc04               -34691,0,-30910     0,0,0    sky.txt       judged   the edge of Zone_fc04_Roatan_cloud
+fc05-edge     fc05               -33287,0,-8270      0,20,0   sky_early.txt judged   the edge of Zone_fc05_Denko_cloud: ships near, damage 50, lightning
+fc06-edge     fc06               44588,0,-8017       0,220,0  sky_early.txt judged   the edge of Zone_fc06_Raiden_cloud: damage 50, lightning
 fr01-edge     fr01               -42723,0,-17844     0,10,0   sky_buzz.txt  reported the edge of Zone_fr01_Graham_ice_cloud: ships near, lightning
-fr03-edge     fr03               95,0,-79100         0,0,0    sky.txt       reported the edge of Zone_fr03_Walker_nebula: lightning
-fr05-edge     fr05               26,0,-99306         0,0,0    sky.txt       reported the edge of Zone_fr05_Crow_nebula: lightning
+fr03-edge     fr03               95,0,-79100         0,0,0    sky.txt       judged   the edge of Zone_fr03_Walker_nebula: lightning
+fr05-edge     fr05               26,0,-99306         0,0,0    sky.txt       judged   the edge of Zone_fr05_Crow_nebula: lightning
 fr06-edge     fr06               8135,0,20974        0,140,0  sky.txt       reported the edge of Zone_fr06_Kunashir_cloud: ships near, damage 0.5, lightning
-fr07-edge     fr07               -35244,0,12457      0,140,0  sky.txt       reported the edge of Zone_fr07_Hiryu_cloud: ships near, lightning
-oe01-edge     oe01               -21089,0,17393      0,90,0   sky.txt       reported the edge of Zone_oe01_Malvinas_cloud: ships near
+fr07-edge     fr07               -35244,0,12457      0,140,0  sky.txt       judged   the edge of Zone_fr07_Hiryu_cloud: ships near, lightning
+oe01-edge     oe01               -21089,0,17393      0,90,0   sky.txt       judged   the edge of Zone_oe01_Malvinas_cloud: ships near
 oe02-edge     oe02               121,0,-79245        0,0,0    sky_early.txt reported the edge of Zone_oe02_edge_nebula: ships near, damage 5, lightning
-oe04-edge     oe04               3316,0,-29280       0,0,0    sky_early.txt reported the edge of Zone_oe04_Orinoco_nebula: ships near, damage 5, lightning
-pe01-edge     pe01               26207,0,-31568      0,0,0    sky_early.txt reported the edge of Zone_pe01_Siniestre_nube: ships near, damage 8, lightning
-pe02-edge     pe02               -23049,0,-7146      0,0,0    sky.txt       reported the edge of Zone_pe02_Gredos_nube: ships near, lightning
-ep01-edge     ep01               -102,0,-59201       0,0,0    sky.txt       reported the edge of Zone_ep01_edge_nebula
-ep02-edge     ep02               -941,0,-49976       0,0,0    sky.txt       reported the edge of Zone_ep02_lair_nebula: lightning
-ep03-edge     ep03               -941,0,-41726       0,0,0    sky.txt       reported the edge of ep03_dyson_nebula_zone
-ep02c-edge    ep02c              -61,0,-49263        0,0,0    sky_early.txt reported the edge of Zone_ep02c_radiation: damage 300
+oe04-edge     oe04               3316,0,-29280       0,0,0    sky_early.txt judged   the edge of Zone_oe04_Orinoco_nebula: ships near, damage 5, lightning
+pe01-edge     pe01               26207,0,-31568      0,0,0    sky_early.txt judged   the edge of Zone_pe01_Siniestre_nube: ships near, damage 8, lightning
+pe02-edge     pe02               -23049,0,-7146      0,0,0    sky.txt       judged   the edge of Zone_pe02_Gredos_nube: ships near, lightning
+ep01-edge     ep01               -102,0,-59201       0,0,0    sky.txt       judged   the edge of Zone_ep01_edge_nebula
+ep02-edge     ep02               -941,0,-49976       0,0,0    sky.txt       judged   the edge of Zone_ep02_lair_nebula: lightning
+ep03-edge     ep03               -941,0,-41726       0,0,0    sky.txt       judged   the edge of ep03_dyson_nebula_zone
+ep02c-edge    ep02c              -61,0,-49263        0,0,0    sky_early.txt judged   the edge of Zone_ep02c_radiation: damage 300

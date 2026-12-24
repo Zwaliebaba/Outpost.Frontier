@@ -11,6 +11,7 @@ use neuron_core::physics::{BeamQuery, calc_collision_damage_scaled};
 
 use crate::equip::launcher::{FireResult, LaunchContext, ProjLaunchInfo, ProjectileArch};
 use crate::equip::{EquipKind, Fate, SUBOBJ_ID_POWER, SUBOBJ_ID_ROOT, SubObjId, types};
+use crate::object::csys::launch_spin;
 use crate::object::damage::{self, CAUSE_GUN, DamageEntry, DamageList, DamageTarget, GroupState};
 use crate::object::{KindData, ObjHandle, ObjectKind, class};
 use neuron_core::scene::InstanceId;
@@ -212,7 +213,29 @@ impl World {
     /// ([`super::ServerRequest::Fired`]). In single player the bullets are
     /// left to the client, which makes its own from the fire notice
     /// (`SrvGun::fire` launches them only outside single player, D651).
-    pub(crate) fn fire_for_ai(&mut self, h: ObjHandle, guns: &[SubObjId], aim: Option<Vector>) {
+    ///
+    /// A mine or counter-measure dropper fires, pays and draws its
+    /// munition's spin here too (`SrvMineDropper::fire`; `slot_34` fires it
+    /// forward without an aim point); the server creates the munition and
+    /// tells the players after the tick ([`super::ServerRequest::Dropped`]).
+    pub(crate) fn fire_for_ai(&mut self, h: ObjHandle, items: &[SubObjId], aim: Option<Vector>) {
+        let is_dropper = |world: &Self, id: SubObjId| {
+            let equipped = world.objects.get(h).and_then(|o| o.equipped.as_deref());
+            let item = equipped.and_then(|eq| eq.equipment.by_id(id));
+            matches!(
+                item.map(|e| &e.kind),
+                Some(EquipKind::MineDropper(_) | EquipKind::CmDropper(_))
+            )
+        };
+        let (droppers, guns): (Vec<SubObjId>, Vec<SubObjId>) =
+            items.iter().partition(|&&id| is_dropper(self, id));
+        for id in droppers {
+            self.drop_for_ai(h, id, aim);
+        }
+        if guns.is_empty() {
+            return;
+        }
+        let guns = guns.as_slice();
         let client_bullets = self.config.single_player;
         let (results, guided) = self.fire_made(h, guns, aim, client_bullets);
         self.push_server_request(super::ServerRequest::Fired {
@@ -220,6 +243,43 @@ impl World {
             aim,
             results,
             guided,
+        });
+    }
+
+    /// One dropper of [`World::fire_for_ai`].
+    fn drop_for_ai(&mut self, h: ObjHandle, id: SubObjId, aim: Option<Vector>) {
+        if self.objects.get(h).is_none_or(|o| o.dead) {
+            return;
+        }
+        let forced = self
+            .launcher_projectile(h, id)
+            .is_some_and(|p| p.force_gun_ori);
+        let target = match aim.filter(|_| !forced) {
+            Some(t) => t,
+            None => {
+                let (Some(cx), Some(l)) = (self.launch_context(h, id), self.launcher_of(h, id))
+                else {
+                    return;
+                };
+                cx.forward_target(&l.barrels)
+            }
+        };
+        if self.launcher_fire(h, id, target) != Some(FireResult::Ok) {
+            return;
+        }
+        self.launcher_consume_fire_resources(h, id);
+        let shots = self.launcher_launch_info(h, id, target);
+        let shots = shots
+            .into_iter()
+            .map(|shot| {
+                let spin = launch_spin(shot.velocity, &mut self.rng);
+                (shot, spin)
+            })
+            .collect();
+        self.push_server_request(super::ServerRequest::Dropped {
+            ship: h,
+            equip: id,
+            shots,
         });
     }
 

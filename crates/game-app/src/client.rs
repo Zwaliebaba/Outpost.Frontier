@@ -1293,6 +1293,7 @@ impl<C: Clock> ClientCore<'_, C> {
                             record.equipped = u8::from(item.equipped);
                         }
                     }
+                    crate::receiver::player_equipment::in_order(&mut records, &change.order);
                     link.send(ToServer::Client(
                         game_sim::protocol::ClientMessage::ReqEquipment(ReqEquipment {
                             records: crate::receiver::player_equipment::request_records(&records),
@@ -8020,6 +8021,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             .is_some_and(crate::hud_camera::is_hud_camera)
         {
             self.hud_target = watched.filter(|&w| is_ship(w));
+        }
+        // One the server destroyed is still there for the watchers (O64).
+        if let (Some(h), Some(session)) = (self.hud_target, core.session.as_deref()) {
+            self.hud_target = Some(session.world_ref().client_handle(h));
         }
         let camera_ship = self.hud_target.is_some_and(is_ship);
         let options = interface.game_option(crate::hud::maneuvers::OPT_INTERFACE_GROUP) != 0

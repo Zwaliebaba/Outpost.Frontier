@@ -169,6 +169,26 @@ fn a_ship_runs_the_lane_ring_by_ring_and_the_last_ring_names_it() {
     assert_eq!(lanes.ship(s), super::ShipLane::default());
 }
 
+/// A ship's lane state goes with its game object, as the reference's is a
+/// part of it (PT311).
+#[test]
+fn a_ship_that_is_gone_takes_its_lane_state_with_it() {
+    let mut world = world();
+    let mut objects = ClientObjects::default();
+    let (kept, _) = ship(&mut world, &mut objects, 11, 100.0);
+    let (gone, _) = ship(&mut world, &mut objects, 12, 200.0);
+    let mut lanes = TradeLanes::default();
+    for key in [kept, gone] {
+        lanes.lane(key).flags_184 = 1;
+    }
+    lanes.forget_gone(&objects);
+    assert_eq!(lanes.ships.len(), 2);
+    objects.unregister(gone);
+    lanes.forget_gone(&objects);
+    assert_eq!(lanes.ships.keys().copied().collect::<Vec<_>>(), [kept]);
+    assert_eq!(lanes.ship(kept).flags_184, 1);
+}
+
 #[test]
 fn rings_that_are_not_neighbours_start_nothing() {
     let mut world = world();

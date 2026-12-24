@@ -154,6 +154,14 @@ impl EffectRefs {
         self.end_users(cx, fx);
     }
 
+    /// The server's reap handed an object over to the client (O64): it is
+    /// the same user under its new handle.
+    pub fn follow_hand_over(&mut self, old: ObjHandle, new: ObjHandle) {
+        if let Some(archetypes) = self.users.remove(&old) {
+            self.users.insert(new, archetypes);
+        }
+    }
+
     /// The objects the world has lost use their archetypes no more
     /// (`~CObject`'s and `~CAttachedEquip`'s `Root::Release`).
     fn end_users(&mut self, cx: &RefsCx<'_>, fx: &mut dyn ParticleHost) {

@@ -324,6 +324,17 @@ impl SpaceCameras {
         &mut self.cameras[mode.index()]
     }
 
+    /// The server's reap handed an object over to the client (O64): the
+    /// cameras that watch it under `old` watch it under `new`, and are not
+    /// attached anew.
+    pub fn follow_hand_over(&mut self, old: ObjHandle, new: ObjHandle) {
+        for camera in &mut self.cameras {
+            if camera.watched == Some(old) {
+                camera.watched = Some(new);
+            }
+        }
+    }
+
     /// `GetActiveSpaceCamera`: the installed camera's mode.
     #[must_use]
     pub fn active(&self) -> Option<SpaceCameraMode> {

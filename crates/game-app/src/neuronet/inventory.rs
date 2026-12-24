@@ -151,6 +151,9 @@ pub struct EquipChange {
     /// Applied to the player's list, which is then sent
     /// (`ReqPlayerEquipmentbaseline`, docked only).
     pub loadout: Vec<ItemChange>,
+    /// The ids of the window's list in its order (`Ship.Loadout`, sorted by
+    /// `SortFrom`), in which the list is sent (PT305).
+    pub order: Vec<u16>,
     /// Each sent (`ReqModifyItem`) and applied to the player's list.
     pub modify: Vec<ItemChange>,
     /// `NnVoiceEnqueue(id, 0)`.
@@ -2685,6 +2688,9 @@ impl NnInventory {
         }
         if !self.input.docked() {
             change.loadout.clear();
+        }
+        if !change.loadout.is_empty() {
+            change.order = self.ship_loadout.iter().map(|r| r.id).collect();
         }
         ui.request(crate::client::ClientRequest::EquipChange(change));
     }
@@ -8285,6 +8291,7 @@ mod tests {
         let (mut ui, mut window) = armed_window(12.0);
         window.input.market = Some(Rc::new(MarketView::default()));
         let mounted = window.input.loadout[0].clone();
+        window.ship_loadout.reverse();
         window.toggle_equip(&mut ui, &mounted, 1);
         let [change] = &equip_changes(&mut ui)[..] else {
             panic!("one change");
@@ -8297,6 +8304,7 @@ mod tests {
                 equipped: false
             }]
         );
+        assert_eq!(change.order, [2, 1], "as the window has them (PT305)");
         assert_eq!(
             change.weapon_group,
             Some(GroupChange::Remove(b"HpWeapon01".to_vec()))

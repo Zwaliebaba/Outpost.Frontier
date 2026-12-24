@@ -1723,6 +1723,15 @@ impl NavBar {
         }
         if let Some(kind) = self.open_button_due.take() {
             self.open_button(ui, kind, room, calls);
+            // The reference's bar opens it at the click, and its update of
+            // this frame takes the slide's first step.
+            if ui.cursor_drawn
+                && !self.fading()
+                && !ui.services.nn_screen_up()
+                && self.layout_delay <= 0.0
+            {
+                self.update_animations(ui);
+            }
         }
         self.run_service_calls(ui, calls);
         match self.fade_due.take() {

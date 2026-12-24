@@ -31,6 +31,7 @@
 //! does a retargeted missile (`XSetTarget`).
 
 use game_sim::equip::SubObjId;
+use game_sim::object::csys::launch_spin;
 use game_sim::object::damage::{self, DamageCause};
 use game_sim::object::world::ProjectileSpawn;
 use game_sim::object::{KindData, ObjHandle, ObjectKind, World, class};
@@ -101,17 +102,6 @@ fn mine_state<'c>(cx: &'c mut Cx<'_>, h: ObjHandle) -> Option<&'c mut MineState>
     Some(o.mine.get_or_insert_with(MineState::default))
 }
 
-/// `random_inside_sphere(|velocity|)`: the angular velocity
-/// `create_mine` and `create_counter_measure` give the new object; the
-/// length is `(x*x + y*y) + z*z` rooted and stored as a float.
-fn launch_spin(world: &mut World, velocity: Vector) -> Vector {
-    let length_sq = e(velocity.x) * e(velocity.x)
-        + e(velocity.y) * e(velocity.y)
-        + e(velocity.z) * e(velocity.z);
-    let speed = r(length_sq.sqrt());
-    game_sim::object::csys::random_inside_sphere(speed, world.rng())
-}
-
 /// `StarSystem::create_mine` (`Server/server_classes.cpp:9427`): the mine
 /// in the system with the launch's position, orientation, velocity and
 /// owner and an angular velocity drawn inside a sphere of the launch
@@ -131,7 +121,19 @@ pub fn create_mine_from(
     launch: &ProjectileSpawn,
     equip: SubObjId,
 ) -> Option<ObjHandle> {
-    let spin = launch_spin(cx.world, launch.velocity);
+    let spin = launch_spin(launch.velocity, cx.world.rng());
+    create_mine_spinning(cx, system, launch, equip, spin)
+}
+
+/// [`create_mine_from`] with the angular velocity `spin`, which an AI's shot has
+/// drawn already (`ServerRequest::Dropped`).
+pub fn create_mine_spinning(
+    cx: &mut Cx<'_>,
+    system: u32,
+    launch: &ProjectileSpawn,
+    equip: SubObjId,
+    spin: Vector,
+) -> Option<ObjHandle> {
     let spawn = ProjectileSpawn {
         angular_velocity: spin,
         target: None,
@@ -353,7 +355,19 @@ pub fn create_counter_measure_from(
     launch: &ProjectileSpawn,
     equip: SubObjId,
 ) -> Option<ObjHandle> {
-    let spin = launch_spin(cx.world, launch.velocity);
+    let spin = launch_spin(launch.velocity, cx.world.rng());
+    create_counter_measure_spinning(cx, system, launch, equip, spin)
+}
+
+/// [`create_counter_measure_from`] with the angular velocity `spin`, which an AI's shot has
+/// drawn already (`ServerRequest::Dropped`).
+pub fn create_counter_measure_spinning(
+    cx: &mut Cx<'_>,
+    system: u32,
+    launch: &ProjectileSpawn,
+    equip: SubObjId,
+    spin: Vector,
+) -> Option<ObjHandle> {
     let spawn = ProjectileSpawn {
         angular_velocity: spin,
         target: None,
