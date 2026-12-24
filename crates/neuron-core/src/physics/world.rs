@@ -1509,6 +1509,18 @@ impl PhysicsWorld {
         self.wakeup(h);
     }
 
+    /// The golem half of `PhySys::Detach` (control mode 1): the controller
+    /// is deleted, and the body goes on as it moves, with its own mass and
+    /// damping.
+    pub fn end_golem(&mut self, h: BodyHandle) {
+        if matches!(
+            self.body(h).and_then(|b| b.golem.as_ref()),
+            Some(GolemKind::Part(_))
+        ) {
+            self.set_golem(h, None);
+        }
+    }
+
     /// `PhySys::GolemSetTargetPosition`.
     pub fn golem_set_target_position(
         &mut self,

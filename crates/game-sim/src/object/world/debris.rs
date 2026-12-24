@@ -308,6 +308,8 @@ impl World {
         if let Some((system, body)) = self.body(piece)
             && let Some(world) = self.physics.world_mut(system)
         {
+            // A free part's golem goes, and nothing else changes.
+            world.end_golem(body);
             let split = world.detach(body, &parms).unwrap_or(body);
             world.set_collision_state(split, true);
             if let Some(o) = self.objects.get_mut(piece) {
@@ -323,7 +325,7 @@ impl World {
 
     /// A free part of `owner` as a plain object: its part map, its body
     /// (now reporting the new object) and its instance.
-    fn promote_free_part(&mut self, owner: ObjHandle, k: usize) -> Option<ObjHandle> {
+    pub(super) fn promote_free_part(&mut self, owner: ObjHandle, k: usize) -> Option<ObjHandle> {
         let o = self.objects.get_mut(owner)?;
         if k >= o.physical.free_parts.len() {
             return None;
@@ -346,6 +348,7 @@ impl World {
                 system,
                 body: Some(part.body),
                 part_map: part.part_map,
+                mass_center: part.mass_center,
                 ..Physical::default()
             },
             simple: Simple::default(),
