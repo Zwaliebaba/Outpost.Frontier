@@ -136,7 +136,8 @@ raised-desk-later port-nb2 nb2 commodity-room-later D1731
 # A shot's splash on a rock of he01's Badlands field (PT97). What differs is the HUD's small text, the
 # contacts and the weapon list, which is drawn thinner (D1731's cause; 0.619 and 0.676 % in run
 # 51369150819); the tiles that differ most hold nothing but that text.
-# The turret view: 0.919 % in run 51603970948, the text and the gloss of the bar at the top.
+# The turret view: 0.840 % in run 51630390175 (0.919 % before the gloss of the bar at the top ran in
+# step after a load).
 rock-hit      port-ast1  ast1  rock-hit           D1731
 rock-hit-later port-ast1 ast1  rock-hit-later     D1731
 turret-in-field port-ast1 ast1 turret-in-field    D1731
@@ -252,7 +253,7 @@ ds-jobs-last                port-ds1 ds1 jobs-last                D1731
 # A 1600x900 surface (wide_screen.txt, PT221): the menu's column, the HUD's corner windows and the
 # bar's buttons at its edges, a panel of the bar open in the middle and on its way there and back.
 # The first three are judged since run 51603970948 (0.198 to 0.252 %). The contacts and the panel on
-# its way pass too close to the limit there (0.484 to 0.490 %, the bar's gloss among it) and stay
+# its way pass too close to the limit there (0.484 to 0.490 %, the small text) and stay
 # reported, as the open panel does (1.403 %, its text).
 wide-menu           port-ws1  ws1  wide-menu            judged
 wide-load-page      port-ws1  ws1  wide-load-page       judged
