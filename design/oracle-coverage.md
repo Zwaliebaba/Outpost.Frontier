@@ -168,11 +168,13 @@ and no test fails (PT245). Searched by script on 2026-12-24 (stream D):
 
 The comparison runs of the client play single player, and those of the server
 its own scenarios, so a branch on `SinglePlayer()` or `IsMPServer()` is often
-taken by no run. On 2026-12-24 those of Content and of the server were read
-body against body: Content's by stream D, the server's by stream C, with
-`IServerImpl.cpp`, `server_gameobject.cpp` and `server_savegame.cpp` read by
-both.
+taken by no run. On 2026-12-24 they were all read body against body: the
+client's and `Common`'s (163 places, on 2c77aaafe) and the server's by stream
+C, Content's by stream D; `IServerImpl.cpp`, `server_gameobject.cpp` and
+`server_savegame.cpp` were read by both.
 
+- In the client and `Common` the reading found PT242, PT252, PT253 and PT254;
+  the rest is equal.
 - In Content 62 of 62 are equal, in the server all but one: the original
   moves the doors and gun joints once per frame, and the port did it once per
   system with players (PT255). The condition was there, at the wrong level.
