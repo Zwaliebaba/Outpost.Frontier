@@ -17,7 +17,7 @@ use crate::physics::ivp::core::FLAG_FIXED_MASK;
 use crate::physics::ivp::math::IvpMatrix;
 use crate::physics::ivp::psi;
 use crate::physics::ivp::ray::OsRay;
-use crate::physics::shape::{self, Geometry};
+use crate::physics::shape::{self, Geometry, GeometryKind};
 use crate::sur::CompactLedge;
 
 /// A phantom's description (`PhySys::PhantomParms` and the shape
@@ -540,8 +540,24 @@ impl PhysicsWorld {
                 let t = hit.time_of_impact;
                 let mut at = iso_a;
                 at.translation.vector += va * t;
-                let point = at * hit.witness1;
-                let normal = at.rotation * hit.normal1.into_inner();
+                let mut point = at * hit.witness1;
+                let mut normal = at.rotation * hit.normal1.into_inner();
+                // Of a ball that is already inside, IVP names the place on
+                // the ball's own surface along the normal (bp1 f1452).
+                // `parry3d`'s normal of two overlapping balls is shorter
+                // than one.
+                if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
+                    normal = normal.try_normalize(0.0).unwrap_or(normal);
+                    match (body_a.geometry.kind, body_b.geometry.kind) {
+                        (GeometryKind::Ball(radius), GeometryKind::Polygon) => {
+                            point = (at.translation.vector + normal * radius).into();
+                        }
+                        (GeometryKind::Polygon, GeometryKind::Ball(radius)) => {
+                            point = (iso_b.translation.vector + vb * t - normal * radius).into();
+                        }
+                        _ => {}
+                    }
+                }
                 best = Some(Impact {
                     a,
                     b,
@@ -749,19 +765,8 @@ impl PhysicsWorld {
             self.rebuild_controller_buckets(impact.a);
             self.rebuild_controller_buckets(impact.b);
         }
-        // The event's speed (D89): IVP's long-term speed is B's velocity
-        // minus A's at the contact, and the impact negates it when B's core
-        // is fixed (`ivp_impact.cpp`: `CoreB->Flags & 0xc`), so a contact
-        // with a fixed body reads A's minus B's and one between two moving
-        // bodies B's minus A's.
-        let b_fixed = self.is_fixed(impact.b);
-        let relative_velocity = [0, 1, 2].map(|i| {
-            if b_fixed {
-                r(va[i] - vb[i])
-            } else {
-                r(vb[i] - va[i])
-            }
-        });
+        // The event's speed is B's velocity minus A's at the contact (D89).
+        let relative_velocity = [0, 1, 2].map(|i| r(vb[i] - va[i]));
         self.apply_impulse(impact.b, impulse, rb, t);
         self.apply_impulse(impact.a, impulse.map(|c| -c), ra, t);
         self.record_collision(impact, relative_velocity, clock);
@@ -816,15 +821,21 @@ impl PhysicsWorld {
             let (Some(ka), Some(kb)) = (self.user_key(impact.a), self.user_key(impact.b)) else {
                 return;
             };
-            self.collisions.push(CollisionEvent {
+            let mut event = CollisionEvent {
                 object_a: ka,
                 object_b: kb,
                 part_id_a: impact.part_a,
                 part_id_b: impact.part_b,
                 point: Vector::from_words(impact.point),
-                surface_normal: Vector::from_words(impact.normal.map(|c| -c)),
+                surface_normal: Vector::from_words(impact.normal),
                 relative_velocity: Vector::from_words(relative_velocity),
-            });
+            };
+            // A fixed body is the second of a contact in IVP, whose mindist
+            // names the body first that moved up to the other (D89).
+            if self.is_fixed(impact.a) && !self.is_fixed(impact.b) {
+                event = event.turned();
+            }
+            self.collisions.push(event);
         }
         for h in [impact.a, impact.b] {
             if single(self, h) {

@@ -265,8 +265,8 @@ fn head_on_balls_bounce_with_the_contact_elasticity() {
     assert_eq!(events.len(), 1, "{events:?}");
     let event = events[0];
     assert_eq!((event.object_a, event.object_b), (1, 2));
-    assert!(event.surface_normal.x < -0.99, "the normal points to A");
-    // Two moving cores: B's velocity minus A's (D89, `ivp_impact.cpp`).
+    assert!(event.surface_normal.x > 0.99, "the normal points to B");
+    // B's velocity minus A's (D89).
     assert!((event.relative_velocity.x + 40.0).abs() < 1e-3);
     let (va, vb) = (world.velocity(a, true), world.velocity(b, true));
     // Restitution 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`).
@@ -687,26 +687,74 @@ fn phantoms_report_the_overlap_of_the_step_before() {
     );
 }
 
+/// A ball made deep inside a body is hit where its own surface is, not
+/// where the other's is (the reference's record of bp1 f1452).
 #[test]
-fn a_contact_with_a_fixed_body_reads_a_minus_b() {
-    // D89: the impact negates IVP's speed (B's minus A's) when B's core is
-    // fixed (`ivp_impact.cpp`, `CoreB->Flags & 0xc`); the port's fixed
-    // bodies are deactivated (D121).
+fn a_ball_inside_a_body_is_hit_on_its_own_surface() {
     let mut world = PhysicsWorld::new(1, &constants());
     let mut random = IvpRandom::default();
-    let a = ball(&mut world, 1, 1.0, Vector::new(-3.0, 0.0, 0.0));
-    let b = ball(&mut world, 2, 1.0, Vector::new(3.0, 0.0, 0.0));
-    world.deactivate(b);
-    world.add_to_velocity(a, Vector::new(20.0, 0.0, 0.0));
+    let geometry = Geometry {
+        ledges: std::sync::Arc::new(vec![crate::physics::shape::Ledge {
+            part_id: 0,
+            shape: parry3d::shape::SharedShape::cuboid(2.0, 9.0, 9.0),
+        }]),
+        ..Geometry::cuboid(Vector::new(-2.0, -9.0, -9.0), Vector::new(2.0, 9.0, 9.0))
+    };
+    let wall = world.create_body(BodyDesc {
+        user_key: 1,
+        geometry,
+        parms: parms(10.0, b"1"),
+        position: Vector::ZERO,
+        orientation: Matrix::IDENTITY,
+        pin_mass_center: false,
+    });
+    world.deactivate(wall);
+    // Off the box's axis, where `parry3d`'s cast finds nothing.
+    let small = ball(&mut world, 2, 4.0, Vector::new(5.0, 0.7, -0.4));
+    world.add_to_velocity(small, Vector::new(-20.0, 0.0, 0.0));
+    // It wakes in the first step and moves in the second, 1 m of the way.
     let mut events = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..2 {
         step(&mut world, &mut NoControllers, &mut random, 0.05);
         events.extend_from_slice(world.collisions());
     }
     assert_eq!(events.len(), 1, "{events:?}");
     let event = events[0];
-    assert_eq!((event.object_a, event.object_b), (1, 2));
-    assert!((event.relative_velocity.x - 20.0).abs() < 1e-3, "{event:?}");
+    assert_eq!((event.object_a, event.object_b), (2, 1));
+    assert!((event.point.x - 1.0).abs() < 1e-3, "{event:?}");
+    assert!((event.surface_normal.x + 1.0).abs() < 1e-3, "{event:?}");
+}
+
+/// D89: every contact in the reference's records has B's velocity minus
+/// A's, the normal from A to B and a fixed body second, whichever was made
+/// first.
+#[test]
+fn a_fixed_body_is_the_second_of_a_contact() {
+    for fixed_first in [false, true] {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        let mut make = |fixed: bool| {
+            if fixed {
+                let h = ball(&mut world, 2, 1.0, Vector::new(3.0, 0.0, 0.0));
+                world.deactivate(h);
+            } else {
+                let h = ball(&mut world, 1, 1.0, Vector::new(-3.0, 0.0, 0.0));
+                world.add_to_velocity(h, Vector::new(20.0, 0.0, 0.0));
+            }
+        };
+        make(fixed_first);
+        make(!fixed_first);
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            step(&mut world, &mut NoControllers, &mut random, 0.05);
+            events.extend_from_slice(world.collisions());
+        }
+        assert_eq!(events.len(), 1, "{events:?}");
+        let event = events[0];
+        assert_eq!((event.object_a, event.object_b), (1, 2));
+        assert!((event.relative_velocity.x + 20.0).abs() < 1e-3, "{event:?}");
+        assert!(event.surface_normal.x > 0.99, "{event:?}");
+    }
 }
 
 #[test]
