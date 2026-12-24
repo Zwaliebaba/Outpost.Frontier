@@ -258,12 +258,15 @@ impl OracleJson {
     }
 
     /// `Finish`: every open object closed; the line without its newline.
+    /// Its spare capacity is let go: a long run holds these lines to its
+    /// end, and they would take twice the bytes they are counted as (P6.6).
     #[must_use]
     pub fn finish(mut self) -> String {
         while !self.need_comma.is_empty() {
             self.text.push('}');
             self.need_comma.pop();
         }
+        self.text.shrink_to_fit();
         self.text
     }
 }
