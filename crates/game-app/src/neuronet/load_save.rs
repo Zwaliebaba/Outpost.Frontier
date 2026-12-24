@@ -1383,6 +1383,39 @@ mod tests {
         (ui, id)
     }
 
+    /// PT208: the scroll bar's arrow held down takes the list of saves
+    /// along, both of its columns.
+    #[test]
+    fn a_held_scroll_arrow_takes_the_saves_along() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let row = |i: u32| RosterRow {
+            name: wide(&format!("Save {i}")),
+            ..RosterRow::default()
+        };
+        let input = LoadSaveInput {
+            mode: MODE_LOAD,
+            roster: Roster {
+                status: 1,
+                rows: (0..60).map(row).collect(),
+            },
+            save_failures: 0,
+        };
+        let id = open(&mut ui, input).expect("NN_LoadSave");
+        ui.frame_time = 1.0 / 30.0;
+        let w = ui.widget::<NnLoadSave>(id).unwrap();
+        let (bar, lists) = (w.scroll.unwrap(), [w.name_list, w.time_list]);
+        let firsts = |ui: &mut Ui| {
+            ui.draw_all(&mut neuron_client::ui::tree::QuadHost::default());
+            lists.map(|l| with_list(ui, l, |l, _| l.first_visible))
+        };
+        assert_eq!(firsts(&mut ui), [Some(0), Some(0)]);
+        let hold = ui.widget_mut::<UiScroll>(bar).unwrap();
+        (hold.drag_part, hold.repeat_timer) = (1, -0.1);
+        for first in 1..=3 {
+            assert_eq!(firsts(&mut ui), [Some(first), Some(first)]);
+        }
+    }
+
     fn pick_row(ui: &mut Ui, id: NodeId, index: i32, double_click: bool) {
         let from = ui
             .widget::<NnLoadSave>(id)

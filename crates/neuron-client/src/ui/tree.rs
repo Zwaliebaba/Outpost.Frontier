@@ -660,6 +660,18 @@ impl Node {
     }
 }
 
+/// What a child tells its parent while a method of the parent runs (D347,
+/// D561), kept for the parent's return.
+enum Waiting {
+    /// Slot 23.
+    Message(ChildMessage),
+    /// Property 0x3E: the bar and its value.
+    Scroll(NodeId, i32),
+    /// Properties 0x2A to 0x2D: the held button the cursor left or came back
+    /// to.
+    Hover { msg: i32, from: NodeId, value: i32 },
+}
+
 struct Slot {
     generation: u32,
     node: Option<Node>,
@@ -772,10 +784,10 @@ pub struct Ui {
     /// `SetProperty(0xc)` (a button's selected bit) on a button whose own
     /// method runs (D347): the button applies it as its parent returns.
     button_selects_back: Vec<(NodeId, bool)>,
-    /// Slot 23 messages that came while their receiver's own method ran (a
-    /// scroll bar drawn in its window's draw), delivered when that method
-    /// returns (divergence D561).
-    pending_child_messages: Vec<(NodeId, ChildMessage)>,
+    /// Slot 23 messages, scroll values and hover changes that came while
+    /// their receiver's own method ran (a scroll bar drawn in its window's
+    /// draw), delivered when that method returns (divergence D561).
+    pending_child_messages: Vec<(NodeId, Waiting)>,
     /// The button montage the engine loaded (its tiles take the place of
     /// the services' tile search once loaded).
     pub montage: super::montage::ButtonMontage,
@@ -1059,8 +1071,8 @@ impl Ui {
         }
     }
 
-    /// The slot 23 messages that waited for `id`, in the order they came;
-    /// those for deleted nodes are dropped.
+    /// What waited for `id`, in the order it came; that for deleted nodes
+    /// is dropped.
     fn deliver_pending_child_messages(&mut self, id: NodeId) {
         let pending = std::mem::take(&mut self.pending_child_messages);
         let (mine, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(to, _)| *to == id);
@@ -1068,8 +1080,18 @@ impl Ui {
             .into_iter()
             .filter(|(to, _)| self.contains(*to))
             .collect();
-        for (_, message) in mine {
-            self.send_child_message(id, &message);
+        for (_, waiting) in mine {
+            match waiting {
+                Waiting::Message(message) => {
+                    self.send_child_message(id, &message);
+                }
+                Waiting::Scroll(bar, value) => {
+                    self.property(id, Property::ScrollChanged(bar, value));
+                }
+                Waiting::Hover { msg, from, value } => {
+                    self.property(id, Property::FromChild { msg, from, value });
+                }
+            }
         }
     }
 
@@ -1622,6 +1644,24 @@ impl Ui {
             self.button_selects_back.push((id, a != 0));
             return 0;
         }
+        if self.node(id).is_some_and(|n| n.widget.is_none()) {
+            // A bar the window draws in its own draw, its arrow held, or a
+            // held button in the window's own update: the window hears of it
+            // as its method returns (D561).
+            let waiting = match property {
+                Property::ScrollChanged(bar, value) => Some(Waiting::Scroll(bar, value)),
+                Property::FromChild {
+                    msg: msg @ 0x2A..=0x2D,
+                    from,
+                    value,
+                } => Some(Waiting::Hover { msg, from, value }),
+                _ => None,
+            };
+            if let Some(waiting) = waiting {
+                self.pending_child_messages.push((id, waiting));
+            }
+            return 0;
+        }
         self.with_widget(id, 0, |w, ui| w.property(ui, id, property))
     }
 
@@ -1929,7 +1969,8 @@ impl Ui {
         if self.node(id).is_some_and(|n| n.widget.is_none()) {
             // The receiver's own method is running (D347): the message waits
             // for it to return (D561); the sender sees no answer.
-            self.pending_child_messages.push((id, message.clone()));
+            self.pending_child_messages
+                .push((id, Waiting::Message(message.clone())));
             return false;
         }
         self.with_widget(id, false, |w, ui| w.child_message(ui, id, message))

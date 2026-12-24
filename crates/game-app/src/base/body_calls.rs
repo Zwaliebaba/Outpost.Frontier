@@ -252,6 +252,30 @@ impl BodyCalls {
         }
     }
 
+    /// `FCharacterObject::SetFloat1C(height)`: the height kept by the
+    /// character and given to its body, whose y it alone decides
+    /// (`SetPosePos` reads none of the y it is handed).
+    pub fn set_height(&self, character: &SharedCharacter, height: f32) {
+        let body = {
+            let mut c = character.borrow_mut();
+            c.height = height;
+            c.lod.body
+        };
+        if let Some(body) = body {
+            self.set_pose(body, None, None, Some(height), None);
+        }
+    }
+
+    /// `PlacePlayerAtSetpoint`'s writes: the body at the setpoint's place
+    /// and orientation, then its height.
+    pub fn place_at(&self, character: &SharedCharacter, frame: &super::room_data::Frame) {
+        let body = character.borrow().lod.body;
+        if let Some(body) = body {
+            self.set_pose(body, Some(frame.pos), Some(frame.orient), None, None);
+        }
+        self.set_height(character, frame.pos[1]);
+    }
+
     /// A sequence's restore of the player's saved pose (`StopPlayback`),
     /// recorded after its last write.
     pub fn restore(&self, body: DeformableId, pos: [f32; 3], orient: [f32; 9], height: f32) {

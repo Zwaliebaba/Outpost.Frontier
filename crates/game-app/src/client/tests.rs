@@ -2106,17 +2106,17 @@ fn the_entrys_camera_effects_apply_before_the_first_frame() {
 #[test]
 fn deactivating_the_space_camera_drops_the_letterbox() {
     use crate::space_camera::SpaceCameraMode;
-    let world = World::new(Arc::new(GameData::new()), WorldConfig::default());
+    let mut world = World::new(Arc::new(GameData::new()), WorldConfig::default());
     let mut app = space_state::SpaceApp::new(Surface::new(640, 480), 1);
     app.cameras.install(Some(SpaceCameraMode::Docking), false);
-    app.apply_camera_installs(&world);
+    app.apply_camera_installs(&mut world, None);
     let mut cinema = crate::cinema::Cinema::default();
     cinema.fade.set_immediate(1.0);
     let mut cursor = false;
     apply_camera_effects(&mut app, &mut cinema, &mut cursor, None);
     assert_eq!(cinema.letterbox.amount, 1.0, "the docking camera's bars");
     app.cameras.install(None, false);
-    app.apply_camera_installs(&world);
+    app.apply_camera_installs(&mut world, None);
     apply_camera_effects(&mut app, &mut cinema, &mut cursor, None);
     assert_eq!(
         (cinema.letterbox.amount, cinema.letterbox.target),

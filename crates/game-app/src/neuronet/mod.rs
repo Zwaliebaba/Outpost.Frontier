@@ -100,7 +100,8 @@ pub fn register(factory: &mut Factory) {
 #[derive(Clone, Debug, Default)]
 pub struct PanelInputs {
     pub navmap: navmap::NavMapInput,
-    pub navmap_statics: navmap::NavMapStatics,
+    /// Kept over the map's windows, as the reference's file statics are.
+    pub navmap_statics: navmap::SharedNavMapStatics,
     pub inventory: inventory::InventoryInput,
     pub story_star: story_star::StoryStarInput,
     pub player_info: player_info::PlayerInfoInput,
@@ -126,7 +127,7 @@ impl main_button::PanelMaker for SharedPanelMaker {
                 ui,
                 button,
                 inputs.navmap,
-                inputs.navmap_statics,
+                &inputs.navmap_statics,
                 &inputs.rand,
             ),
             0x66 => inventory::open_own(ui, button, &inputs.inventory),
@@ -153,8 +154,8 @@ impl main_button::PanelMaker for SharedPanelMaker {
 ///
 /// The client frees the KnowledgeMap and the InfocardMap, runs
 /// `StoryStarReset` and makes `NnMissionMessageDestroy` after this, since
-/// the maps, the story star and the window's pause are the client's. The
-/// trade window's `SetProperty(0xef02, 0, 0)` is P6.1's (D1149).
+/// the maps, the story star and the window's pause are the client's. An
+/// open trade window is closed after the bar (its 0xEF02, D1149).
 pub fn system_shutdown(
     ui: &mut Ui,
     main_button: &mut Option<NodeId>,

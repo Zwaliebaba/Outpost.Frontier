@@ -393,7 +393,8 @@ impl Widget for NnScanner {
             Property::FromChild {
                 msg: 0x26, from, ..
             } if Some(from) == self.inv.close_button => {
-                close(ui, id);
+                // The window's own destructor runs: it is back in its node.
+                ui.lend(id, self, |ui| close(ui, id));
                 return 1;
             }
             Property::Other(0x49, _, _) => {

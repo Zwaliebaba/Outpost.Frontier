@@ -183,7 +183,7 @@ impl MapState {
     /// of the system it leads to. `on_path(system)` answers whether the
     /// system is on the best path and on the player's waypoints (or is the
     /// player's).
-    fn build_jump_links(
+    pub fn build_jump_links(
         &mut self,
         universe: &NavMapUniverse,
         visits: &[u8],

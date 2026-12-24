@@ -113,6 +113,8 @@ pub fn enter_gameflow_base(
     host.base_changed(base, location);
     // `LoadFlashlightTextures()` (`gameflow.cpp:700`).
     host.load_flashlight_textures();
+    // `PreloadClientSoundArchesByCategory(2)` (`gameflow.cpp:702`, PT203).
+    host.sound().preload_category(2);
     // `SetPlayerBaseIdbaseline(base)`'s tail: the player's system is the
     // base's, whose own visit byte without 0x80 or 0x01 is marked with
     // bit 0 (the server told).
@@ -176,6 +178,8 @@ pub fn leave_gameflow_base(
     let _ = stopped_sequences(controller, server, host);
     host.unregister_script_events();
     host.stop_all_sounds();
+    // `UnloadClientSoundArchesByCategory(2)` (`gameflow.cpp:787`).
+    host.sound().unload_category(2);
     // `ReleaseFlashlightTextures()` (`gameflow.cpp:788`).
     host.release_flashlight_textures();
     host.base_changed(0, 0);
@@ -1046,6 +1050,11 @@ mod tests {
             &mut host,
         ));
         assert_eq!(host.sound.audio_mode, 3);
+        // The bases' category of `persistent` sounds is loaded for the
+        // stay (PT203).
+        assert_eq!(host.sound.categories, 2);
+        leave_gameflow_base(&mut controller, &mut server, &mut host);
+        assert_eq!(host.sound.categories, 0);
     }
 
     #[test]

@@ -21,6 +21,7 @@ use neuron_client::ui::controls::list_box::{FontMetrics, ListMetrics};
 use neuron_client::ui::controls::text_win::TextWin;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::math::Vector;
 
 /// The online-play notice (`interfaceextras` 0x601eb) and its style.
@@ -539,6 +540,13 @@ pub fn build_column(ui: &mut Ui, column: NodeId, single_precision: bool) {
     }
 
     let version = version_label(ui, column, box_height);
+    // On a wide surface the column goes to the left edge, its version text
+    // to the right one (`CornerShare`, `hud_widescreen.cpp`).
+    for (node, share) in [(Some(column), -1.0), (version, 1.0)] {
+        if let Some(n) = node.and_then(|id| ui.node_mut(id)) {
+            n.anchor = Anchor::Edge(share);
+        }
+    }
 
     if let Some(c) = ui.widget_mut::<TypeSelect>(column) {
         c.statics = statics;

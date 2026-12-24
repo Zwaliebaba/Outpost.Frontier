@@ -94,7 +94,6 @@ impl MapState {
     /// font by the surface's width, the idle colour (fading with a
     /// transition into this view), every label uncrowded in the zoomed
     /// view, then the named, shown objects in three passes by type.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_labels(
         &mut self,
         ui: &mut Ui,
@@ -102,8 +101,6 @@ impl MapState {
         filter_mode: i32,
         view_mode: i32,
         transition: bool,
-        transition_view: i32,
-        transition_ease: f32,
     ) {
         if matches!(filter_mode, 4 | 6 | 7) {
             return;
@@ -120,14 +117,15 @@ impl MapState {
             .as_ref()
             .and_then(|f| f.find_font(font_name(width)));
         let mut colour = palette::IDLE.to_le_bytes();
-        if transition && (transition_view == 0 || view_mode == transition_view) {
-            let fade = (1.0 - f64::from(transition_ease)) * 255.0;
+        let towards = self.transition_view;
+        if transition && (towards == 0 || view_mode == towards) {
+            let fade = (1.0 - f64::from(self.transition_ease)) * 255.0;
             colour[3] = neuron_core::num::trunc_to_i32(fade) as u8;
         }
         if let Some(sys) = ui.fonts.as_mut() {
             sys.atlas.draw_color = u32::from_le_bytes(colour);
         }
-        let zoomed = (view_mode != 1 && view_mode != 0) || (transition && transition_view == 2);
+        let zoomed = (view_mode != 1 && view_mode != 0) || (transition && towards == 2);
         if zoomed {
             for item in &mut self.items {
                 item.label_crowded = false;

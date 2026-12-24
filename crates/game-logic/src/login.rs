@@ -7,9 +7,9 @@
 //!
 //! Files are written in text mode (`"wt"`), so with CR LF, and read as
 //! [`read_save`] reads them. A multiplayer server keeps its accounts in
-//! [`neuron_server::registry::AccountRegistry`] (`Logic::accounts`). Of
-//! the multiplayer prologue of the character list the autosave is ported
-//! ([`crate::saves`]); leaving the system and the base is not yet.
+//! [`neuron_server::registry::AccountRegistry`] (`Logic::accounts`). The
+//! multiplayer prologue of the character list, the autosave and the way
+//! out of the world, is [`build_character_set`]'s.
 
 use std::path::{Path, PathBuf};
 

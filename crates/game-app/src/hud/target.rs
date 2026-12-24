@@ -39,6 +39,7 @@ use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::immediate::{Immediate, capability};
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::tree::{ACTIVE, DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
+use neuron_client::ui::widescreen::Anchor;
 use neuron_core::ini::IniReader;
 use neuron_core::math::{Matrix, Vector};
 
@@ -727,7 +728,8 @@ impl HudTarget {
                 }
                 true
             }
-            // USER_TARGET, USER_DISPLAY_LAST_OBJECTIVE: the panel toggled.
+            // USER_TARGET, USER_MINIMIZE_HUD (`HUD_Core` sends it): the
+            // panel toggled.
             0x5f | 0x6d => {
                 self.slot12(ui);
                 true
@@ -1837,8 +1839,8 @@ impl Widget for HudTarget {
     /// close button's and the toggle's clicks run `Slot12`; with a view
     /// object the sub-target arrows step its sub-targets and the comm
     /// button hails it, both served by the client as the click returns.
-    /// The group invite's and the trade's buttons show for another
-    /// player's ship only, which is multiplayer's (D2002). Nothing reaches
+    /// The group invite's and the trade's buttons, which show for another
+    /// player's ship, post their keys' commands (0xc9, 0xca). Nothing reaches
     /// `WinControl`'s handler.
     fn property(&mut self, ui: &mut Ui, _id: NodeId, property: Property<'_>) -> isize {
         if let Property::FromChild {
@@ -1856,8 +1858,16 @@ impl Widget for HudTarget {
                 let next = Some(from) == self.c.next_button;
                 if next || Some(from) == self.c.previous_button {
                     self.step_sub_target(ui, next);
+                } else if Some(from) == self.c.request_group_button {
+                    if view.ship && view.caption.owner_player != 0 {
+                        ui.post_command(0xc9);
+                    }
+                    return 1;
                 } else if Some(from) == self.c.comm_button {
                     self.pending_hail = Some(view.id);
+                } else if Some(from) == self.c.trade_button {
+                    ui.post_command(0xca);
+                    return 1;
                 } else {
                     return 0;
                 }
@@ -1905,6 +1915,8 @@ pub fn create(_reader: &mut IniReader, ui: &mut Ui) -> Option<Box<dyn HudItem>> 
     if let Some(n) = ui.node_mut(id) {
         n.set_name(Some(NAME));
         n.class_name = Some("HUD_Target");
+        // A wide surface's left edge (`CornerShare`, `hud_widescreen.cpp`).
+        n.anchor = Anchor::Edge(-1.0);
     }
     if let Some(t) = ui.widget_mut::<HudTarget>(id) {
         t.hit_center = Vector::new(-0.387, -0.29, -1.0);

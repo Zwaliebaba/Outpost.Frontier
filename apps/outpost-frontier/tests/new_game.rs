@@ -254,8 +254,7 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
     // The finished script's return (`player`, attached to the ship): the
     // chase camera on the ship's `camera_offset`, through the ship's frame.
     app.cameras.switch_mode(b"player");
-    app.apply_camera_installs(session.world());
-    app.attach_camera(session.world(), ship);
+    app.apply_camera_installs(session.world(), ship);
     assert_eq!(app.cameras.active_camera().and_then(|c| c.watched), ship);
     assert_eq!(app.cameras.active(), Some(SpaceCameraMode::ThirdPerson));
     assert!(!app.script.loaded(), "the script camera let its script go");

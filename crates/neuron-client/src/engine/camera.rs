@@ -197,13 +197,13 @@ impl ViewCamera {
         cam
     }
 
-    /// `RebuildPlaneX`.
     /// `HorPlusScale`: the widescreen factor of the viewport.
     fn hor_plus(&self) -> f64 {
         let width = i64::from(self.viewport[2]) - i64::from(self.viewport[0]) + 1;
         hor_plus_scale(&self.surface, width)
     }
 
+    /// `RebuildPlaneX`.
     fn rebuild_plane_x(&mut self) {
         self.half_fov_x_deg = atan_deg(f64::from(self.tan_half_fov_x) / self.hor_plus());
         self.plane_x = [1.0, 0.0, self.tan_half_fov_x];

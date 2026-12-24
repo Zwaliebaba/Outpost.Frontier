@@ -2,6 +2,8 @@
 //! work package P5.6): the white screen flash of the camera-particles
 //! factory (`G_CliEffectFactoryCameraParticles`), which a fuse's
 //! `start_cam_particles` and the trade lanes start. It draws no particles.
+//! The factory also gives the effect's sound a source without a place
+//! ([`world_one_shot`]).
 //!
 //! - **Start** ([`CameraFlash::start`]): the listener camera's distance to
 //!   the effect decides. Beyond 3000 m the effect is not made; within
@@ -20,6 +22,9 @@
 use neuron_core::math::Vector;
 
 use crate::cinema::FadeToBlack;
+use crate::effect_arch::EffectArchDb;
+use crate::effect_spawn::{SpawnOptions, wants_particle};
+use crate::fx_host::FxHost;
 
 /// `0.4f` (0x005d9a74): each fade's duration; the timer starts at twice it.
 pub const FADE_TIME: f32 = 0.4;
@@ -104,6 +109,39 @@ impl CameraFlash {
             }
         }
         true
+    }
+}
+
+/// `CliCreateEffectWorldOneShotOn` with the camera-particles factory and
+/// no companion out: with the `[EFFECTS]` option and a known archetype, the
+/// flash at `at` for a named visual effect (the `PARTICLES` option), and
+/// the `snd_effect` on a plain source (`CreateClientSoundSource`), which
+/// the playing list alone keeps. The factory's light is not made: no
+/// effect of the data that comes here has an `lgt_radius`.
+pub fn world_one_shot(
+    effect: u32,
+    at: Vector,
+    db: &EffectArchDb,
+    options: SpawnOptions,
+    flashes: &mut CameraFlashes,
+    camera: Option<(u32, Vector)>,
+    fx: &mut dyn FxHost,
+) {
+    if effect == 0 || !options.effects {
+        return;
+    }
+    let Some(arch) = db.find(effect) else {
+        return;
+    };
+    if wants_particle(db, arch, options) {
+        flashes.start(at, camera);
+    }
+    if let Some(id) = arch.snd_effect
+        && let Some(source) = fx.create_source_2d()
+    {
+        fx.set_looping(source, arch.flags & 1 != 0);
+        fx.start(source, id, 0);
+        fx.release(source);
     }
 }
 
