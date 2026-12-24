@@ -2567,12 +2567,7 @@ impl RequestParts<'_> {
                       name: &[u8]| {
             if let Some(session) = session.as_deref_mut() {
                 app.hud_views = hud_views(Some(ui), app.closed_views);
-                app.switch_mode(session.world(), name, ship);
-                let installed = !app.cameras.installs.is_empty();
-                app.apply_camera_installs(session.world());
-                if installed {
-                    app.attach_camera(session.world(), ship);
-                }
+                app.switch_applied(session.world(), name, ship);
                 close_hud_views(app, ui);
             } else {
                 let _ = app.cameras.switch_mode(name);
@@ -7117,7 +7112,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
                         | crate::space_camera::SpaceCameraMode::FirstPerson
                 )
             ) {
-                app.attach_camera(session.world(), self.hud_target);
+                app.attach_in_entry(session.world(), self.hud_target);
             }
             space_state::apply_launch_placement(link, session.world());
         }
@@ -7186,7 +7181,7 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         if let Some(app) = self.app.as_mut() {
             app.cameras.install(None, false);
             if let Some(session) = cx.core.session.as_deref_mut() {
-                app.apply_camera_installs(session.world());
+                app.apply_camera_installs(session.world(), None);
             }
             apply_camera_effects(
                 app,
