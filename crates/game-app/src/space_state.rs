@@ -2339,9 +2339,15 @@ pub fn update_scene<T>(
     app.effects.list_swept.clone_from(&app.scene.effect_swept);
     app.effects.light_db = Some(app.weapon_data.lights.clone());
     update_suns(app, link, world, fields, player, first_person, camera, dt);
-    // The end of `DrawScene`: the colour the next frame clears with. The
-    // jump arm runs no `DrawScene`: its `JumpShipEffectColor`, when there is
-    // one, is the clear colour, else the colour stays.
+}
+
+/// The end of the frame's draw, after everything the scene places and
+/// draws from the shared `rand` (the cloud puffs, the tractor beams):
+/// `DrawScene`'s last step, the colour the next frame clears with, then
+/// [`end_draw_pass`]. The jump arm (`in_tunnel`, the player's jump and its
+/// colour) runs no `DrawScene`: its `JumpShipEffectColor`, when there is
+/// one, is the clear colour, else the colour stays.
+pub fn end_scene(app: &mut SpaceApp, in_tunnel: Option<Option<[u8; 3]>>) {
     app.clear_color = app.clear_next;
     app.clear_next = match in_tunnel {
         Some(Some(color)) => color,
@@ -6057,6 +6063,40 @@ mod tests {
 
     /// PT33: a hard cut raises the camera's flag for the frame's updates,
     /// and the draw pass's end lowers it.
+    /// The background lightning steps at the end of the draw, not in the
+    /// scene's update: what the frame places from `rand` before it (the
+    /// cloud puffs, the beams) draws first, and the flash is seen by the
+    /// next frame.
+    #[test]
+    fn the_scenes_end_steps_the_background_lightning() {
+        let mut app = SpaceApp::new(neuron_client::ui::widescreen::Surface::new(640, 480), 1);
+        app.space_color = [10, 40, 80];
+        app.clear_next = [1, 2, 3];
+        let mut zone = game_sim::data::zone::Zone::new(0);
+        zone.shape = game_sim::data::zone::ZoneShape::Sphere;
+        zone.size = neuron_core::math::Vector::new(100.0, 100.0, 100.0);
+        let mut n = SpaceNebula::new(zone, 100.0, 0.0);
+        n.fog_amount = 1.0;
+        n.background_lightning.duration = 0.5;
+        n.background_lightning.timer = 0.1;
+        n.dt = 0.1;
+        app.nebulae = Some(vec![n]);
+        app.fields.controller = Some(0);
+
+        // In a jump the lightning waits, and the tunnel's colour clears.
+        end_scene(&mut app, Some(Some([7, 8, 9])));
+        assert_eq!((app.clear_color, app.clear_next), ([1, 2, 3], [7, 8, 9]));
+        let nebula = |app: &SpaceApp| {
+            let n = &app.nebulae.as_ref().unwrap()[0];
+            (n.flashing, n.background_lightning.timer)
+        };
+        assert_eq!(nebula(&app), (false, 0.1));
+
+        end_scene(&mut app, None);
+        assert_eq!(app.clear_color, [7, 8, 9], "the colour before");
+        assert_eq!(nebula(&app), (true, 0.2));
+    }
+
     #[test]
     fn the_draw_pass_lowers_the_cameras_cut() {
         use game_sim::object::world::WorldConfig;
