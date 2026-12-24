@@ -637,7 +637,7 @@ clients: 53 places and three more with a sun behind an asteroid or debris field
 (PT216), in game-app's `tests/fixtures/sky_tour.txt`. It runs only on a dispatch with
 the input `sky`, alone: the usual port runs and comparisons are skipped, and of the
 C++ runs only group 1 is needed, whose `sun1` leaves the user folder the tour starts
-from (the owner's options). The job `sky-tour` writes each place into that folder's
+from (the owner's options). The job `tour` writes each place into that folder's
 save, runs the line's script (`tests/fixtures/sky_tour/`) in the C++ client and then in
 the port, and compares a picture ahead and one behind (`tests/sky_tour.rs`) by record
 0004's metric. Both the whole picture's number and the one without the HUD's windows
@@ -646,6 +646,16 @@ text alone (D1731) can pass the metric. The scripts are not in
 `CppSource/OutpostFrontier/oracle/`, and the C++ client's tour has a cache of its own, so
 a change of the tour does not run the four groups again. The estimate is about 17
 seconds a run, 35 minutes for both clients; no tour has run yet.
+
+**The base tour** (2026-12-24) does the same for rooms: a dispatch with the input
+`bases`, alone, runs the job `tour` over game-app's `tests/fixtures/base_tour.txt`, 14
+bases that have 61 of the data's 139 room scripts between them. The job docks run
+`nb1`'s save at each base, without the story and at the owner's options; the script
+(`tests/fixtures/base_tour/`) goes through the rooms by the navigation bar, seeds
+`rand` before each and takes it 6 and 17 seconds after the click. `tests/base_tour.rs`
+compares the pictures without the windows and prints the first sound call and the
+first room record that differ. Estimated at 50 seconds a run in either client; no tour
+has run yet.
 
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
