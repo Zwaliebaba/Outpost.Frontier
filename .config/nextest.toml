@@ -11,6 +11,6 @@ slow-timeout = { period = "60s" }
 # How long a save takes on the runner's disk, which its log is to show (PT310);
 # nothing else runs beside it.
 [[profile.ci.overrides]]
-filter = 'test(save_writer::tests::a_save_takes)'
+filter = 'test(save_files::tests::a_save_takes)'
 success-output = "final"
 threads-required = "num-cpus"

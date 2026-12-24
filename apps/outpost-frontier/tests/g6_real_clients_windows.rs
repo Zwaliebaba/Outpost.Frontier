@@ -109,6 +109,11 @@ const ANN: &[Picture] = &[
         "Planet Whiteharbor: ships and goods for sale",
         &["CURRENT INFORMATION"],
     ),
+    (
+        "briefing",
+        "MISSION BRIEFING, CONTINUE, the job's text beside the map",
+        BRIEFING,
+    ),
     ("space-map", "the job's place, both ships' marks", MAP),
     ("space-status", "the status, more factions", STATUS),
     (
@@ -175,6 +180,11 @@ const BOB: &[Picture] = &[
         "both players with group 1 and Cinderwell; the history",
         &[],
     ),
+    (
+        "briefing",
+        "MISSION BRIEFING, CONTINUE, the job's text beside the map",
+        BRIEFING,
+    ),
     ("space-map", "the job's place, both ships' marks", MAP),
     (
         "space-chat",
@@ -184,6 +194,7 @@ const BOB: &[Picture] = &[
 ];
 
 const MAP: &[&str] = &["CINDERWELL", "PHYSICAL MAP", "Abort Mission"];
+const BRIEFING: &[&str] = &["MISSION BRIEFING", "CONTINUE", "CINDERWELL"];
 const STATUS: &[&str] = &["PLAYER STATUS", "REPUTATION", "Helion Police, Inc."];
 const LOG: &[&str] = &["NEURAL NET LOG"];
 
@@ -229,6 +240,18 @@ dump {label}
 "
     )
 }
+
+/// The launch with a job: its briefing comes before space and waits for
+/// CONTINUE.
+const LAUNCH_WITH_A_JOB: &str = "clickat ButtonControl1
+wait 150
+clickat RoomControl2
+waitscreen client 8 1800
+wait 90
+dump briefing
+clickat NavMapContinueButton
+waitscreen client 2 1800
+";
 
 /// The open window closed; the room's bar comes back slowly.
 const CLOSE: &str = "command USER_CANCEL
@@ -280,7 +303,7 @@ wait 90
 meet group 1200
 {hello}meet job 5400
 wait 60
-{job}{LAUNCH}{STOP}select player
+{job}{LAUNCH_WITH_A_JOB}{STOP}select player
 wait 40
 command USER_MANEUVER_GOTO
 wait 600
@@ -314,7 +337,7 @@ clickat MissionVendorAcceptButton
 wait 150
 meet job 1200
 wait 60
-{job}{LAUNCH}{STOP}wait 700
+{job}{LAUNCH_WITH_A_JOB}{STOP}wait 700
 {space}meet end 7200
 {LEAVE}",
         own = panels("own", &[ALL[1], ALL[3], ALL[6]]),

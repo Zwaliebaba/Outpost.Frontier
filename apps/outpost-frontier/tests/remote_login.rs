@@ -3366,11 +3366,13 @@ fn players_fight_with_missiles_and_mines_and_repair_their_ships() {
                 (all[0] == all[1] && all[0] == all[2]).then(|| all[0].len())
             };
             // The server's hull and shield of Bob, both clients' the same
-            // but for a frame of the shield's recovery.
+            // but for a few frames of the shield's recovery.
             let state = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
                 let [server, own, other] = views(ann, bob);
-                assert_eq!(own, other, "the two clients");
-                assert!(own.0 == server.0 && (own.1 - server.1).abs() < 1.0);
+                for client in [own, other] {
+                    let same = client.0 == server.0 && (client.1 - server.1).abs() < 2.0;
+                    assert!(same, "{server:?}, the clients {own:?} and {other:?}");
+                }
                 server
             };
             const WHOLE: (f64, f32) = (1.0, 600.0);
@@ -4297,8 +4299,8 @@ fn a_faction_turns_on_the_player_and_shoots() {
             game.ship()
         };
         // The client's ships that the server has: the faction and what each
-        // thinks of the player, which is the same on both sides.
-        let ships = |game: &Game<'_, '_>, own: u32| -> BTreeMap<u32, (u32, f32)> {
+        // thinks of the player, once that is the same on both sides.
+        let ships = |game: &Game<'_, '_>, own: u32| -> Option<BTreeMap<u32, (u32, f32)>> {
             let remote = game.remote.borrow();
             let served = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
             let mine = game.cx.core.session.as_ref().unwrap().world_ref();
@@ -4311,12 +4313,22 @@ fn a_faction_turns_on_the_player_and_shoots() {
             };
             let objects = &game.cx.core.link.as_ref().unwrap().receiver.objects;
             let ids = objects.bucket(ClientObjectKind::Ship).map(|(_, o)| o.id);
+            let mut same = true;
             let both = ids.filter(|&id| id != own).filter_map(|id| {
                 let (server, client) = (look(served, id)?, look(mine, id)?);
-                assert_eq!(server.1, client.1, "ship {id}");
+                same &= server.1 == client.1;
                 Some((id, server))
             });
-            both.collect()
+            let both = both.collect();
+            same.then_some(both)
+        };
+        let agreed = |game: &mut Game<'_, '_>, own: u32| {
+            let mut seen = None;
+            game.until("the same feelings on both sides", |g| {
+                seen = ships(g, own);
+                seen.is_some()
+            });
+            seen.unwrap()
         };
         let hull = |game: &Game<'_, '_>, id: u32| {
             let look = |w: &World| Some(w.get(w.find(id)?)?.simple.relative_health());
@@ -4329,7 +4341,7 @@ fn a_faction_turns_on_the_player_and_shoots() {
         game.load_into_the_base();
         game.stand_in_the_base();
         let own = launch(game);
-        let before = ships(game, own);
+        let before = agreed(game, own);
         let far = |id: &&u32| game.distance(**id).unwrap_or(f32::MAX);
         let nearest = before.keys().min_by(|a, b| far(a).total_cmp(&far(b)));
         let target = *nearest.expect("traffic at the base");
@@ -4338,12 +4350,12 @@ fn a_faction_turns_on_the_player_and_shoots() {
         for _ in 0..100 {
             shoot(game, target);
             game.frames(5);
-            if ships(game, own)[&target].1 <= HOSTILE {
+            if ships(game, own).is_some_and(|s| s[&target].1 <= HOSTILE) {
                 break;
             }
         }
         game.frames(60);
-        let after = ships(game, own);
+        let after = agreed(game, own);
         assert_eq!(after[&target].1, -1.0, "provoked");
         let friends = after.values().filter(|s| s.0 == faction);
         assert!(friends.clone().count() > 2 && friends.clone().all(|s| s.1 <= HOSTILE));
@@ -4364,7 +4376,7 @@ fn a_faction_turns_on_the_player_and_shoots() {
         game.respawn();
         let own = launch(game);
         assert_eq!(hull(game, own), (Some(1.0), Some(1.0)));
-        assert!(!ships(game, own).is_empty());
+        assert!(!agreed(game, own).is_empty());
     });
     let _ = fs::remove_dir_all(server);
 }

@@ -148,7 +148,11 @@ pub fn load_selected_character(
         .accounts
         .account_dir(&account)
         .join(String::from_utf8_lossy(&record.file_name).as_ref());
-    let text = std::fs::read(&path)
+    let text = cx
+        .logic
+        .saves
+        .files
+        .read(&path)
         .ok()
         .and_then(|bytes| {
             neuron_server::save::read_save(&bytes)

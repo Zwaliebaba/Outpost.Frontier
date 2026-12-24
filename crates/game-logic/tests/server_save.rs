@@ -157,6 +157,7 @@ fn launch(cx: &mut Cx<'_>) -> u32 {
 /// The file's text as the server reads it, and the record its reader
 /// makes of it.
 fn read_back(cx: &mut Cx<'_>, path: &Path) -> (Vec<u8>, SavedCharacter) {
+    cx.logic.saves.files.finish();
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     // Plain text written in text mode: every `\n` follows a `\r`.
     assert!(bytes.starts_with(b"\r\n[Player]\r\n"), "{}", path.display());
@@ -284,6 +285,7 @@ fn a_multiplayer_landing_autosaves_the_character() {
         }
     }
     pp::adjust_cash(&mut cx, 1, 1234).unwrap();
+    cx.logic.saves.files.finish();
     assert_eq!(
         std::fs::read(&path).unwrap(),
         before,
@@ -376,6 +378,7 @@ fn a_gate_jump_ends_with_an_autosave() {
     // The gate completes the dock (no save), then the client's jump-out
     // report moves the ship and the player to he02 and saves.
     dock::complete_dock(&mut cx, he01, ship, gate);
+    cx.logic.saves.files.finish();
     assert_eq!(std::fs::read(&path).unwrap(), before);
     transfer::system_switch_out_complete(&mut cx, ship_id, 1);
     let at = cx.world.get(ship).unwrap().engine.position;
@@ -403,11 +406,13 @@ fn a_gate_jump_ends_with_an_autosave() {
     assert!(!path.exists());
     cx.logic.players.get_mut(1).unwrap().selected_character = selected;
     assert!(saves::auto_save(&mut cx, 1));
+    cx.logic.saves.files.finish();
     assert!(path.exists());
     // `pub::Save` is single player's only.
     std::fs::remove_file(&path).unwrap();
     misc::save(&mut cx, 1, 1);
     misc::save(&mut cx, 1, 0x1234);
+    cx.logic.saves.files.finish();
     assert!(
         std::fs::read_dir(&dir).unwrap().all(|e| !e
             .unwrap()
@@ -416,6 +421,13 @@ fn a_gate_jump_ends_with_an_autosave() {
             .ends_with(".fl")),
         "no save in the account's folder"
     );
+
+    // A deleted character's save on its way does not bring the file back.
+    let id = cx.logic.players.get(1).unwrap().selected_character.clone();
+    assert!(saves::auto_save(&mut cx, 1));
+    assert!(login::destroy_character(&mut cx, &files, 1, &id));
+    cx.logic.saves.files.finish();
+    assert!(!path.exists());
 }
 
 #[test]
@@ -514,15 +526,18 @@ fn single_player_pub_save_writes_the_autosave_and_mission_saves() {
     assert!(receive::deliver(&mut cx, 1, &skip));
     assert!(cx.logic.players.get(1).unwrap().skip_next_autosave);
     misc::save(&mut cx, 1, 1);
+    cx.logic.saves.files.finish();
     assert!(!autosave.exists());
     assert!(!cx.logic.players.get(1).unwrap().skip_next_autosave);
     misc::save(&mut cx, 1, 1);
+    cx.logic.saves.files.finish();
     assert!(autosave.exists());
     // A base that forbids autosaves writes nothing (and clears the latch).
     std::fs::remove_file(&autosave).unwrap();
     cx.logic.players.get_mut(1).unwrap().current_base = create_id(b"he05_01_Base");
     assert!(cx.world.data().universe.bases[&create_id(b"he05_01_Base")].autosave_forbidden);
     assert!(!saves::auto_save(&mut cx, 1));
+    cx.logic.saves.files.finish();
     assert!(!autosave.exists());
     cx.logic.players.get_mut(1).unwrap().current_base = base;
 
@@ -538,6 +553,7 @@ fn single_player_pub_save_writes_the_autosave_and_mission_saves() {
     };
     let before = listed(&dir);
     misc::save(&mut cx, 1, 0x4321);
+    cx.logic.saves.files.finish();
     let after = listed(&dir);
     let new: Vec<&String> = after.iter().filter(|n| !before.contains(n)).collect();
     assert_eq!(new.len(), 2, "{after:?}");
@@ -560,6 +576,7 @@ fn single_player_pub_save_writes_the_autosave_and_mission_saves() {
     let before = listed(&dir);
     let packet = ToServer::Client(ClientMessage::MissionSaveB(MissionSaveB { value: 0x77 }));
     assert!(receive::deliver(&mut cx, 1, &packet));
+    cx.logic.saves.files.finish();
     let after = listed(&dir);
     let new: Vec<&String> = after.iter().filter(|n| !before.contains(n)).collect();
     assert_eq!(new.len(), 1, "{after:?}");
@@ -581,7 +598,20 @@ fn single_player_pub_save_writes_the_autosave_and_mission_saves() {
     // Not from a ship.
     cx.logic.players.get_mut(1).unwrap().ship_object_id = 5;
     saves::server_save_game(&mut cx, b"InShip", Some(&description), 1);
+    cx.logic.saves.files.finish();
     assert!(!dir.join("InShip.fl").exists());
+
+    // A save that cannot be written (here a folder has its name) is
+    // reported, and the character list says so once.
+    cx.logic.players.get_mut(1).unwrap().ship_object_id = 0;
+    std::fs::create_dir_all(dir.join("Held.fl").join("inside")).unwrap();
+    saves::server_save_game(&mut cx, b"Held", Some(&description), 1);
+    let set = login::build_character_set(&mut cx, 1).unwrap();
+    assert_eq!(set.save_failure_count, 1);
+    let told = |r: &game_sim::data::LoadReport| r.text.contains("Error writing");
+    assert_eq!(cx.logic.reports.0.iter().filter(|r| told(r)).count(), 1);
+    let set = login::build_character_set(&mut cx, 1).unwrap();
+    assert_eq!(set.save_failure_count, 0);
 }
 
 #[test]
@@ -603,6 +633,7 @@ fn a_server_without_an_accounts_folder_writes_nothing() {
     let before = std::fs::read_dir(&dir).unwrap().count();
     misc::save(&mut cx, 1, 1);
     misc::save(&mut cx, 1, 9);
+    cx.logic.saves.files.finish();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
     assert_eq!(cx.logic.players.get(1).unwrap().save_failure_count, 0);
 }

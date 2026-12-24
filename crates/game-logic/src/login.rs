@@ -19,7 +19,7 @@ use neuron_core::id::create_id;
 use neuron_core::ini::IniReader;
 use neuron_core::msvcrt::{text_mode_read, text_mode_write};
 use neuron_core::util::wide_hex::wide_to_hex;
-use neuron_server::account::{AccountsRoot, decode_name_file, hashed_name, list_save_files};
+use neuron_server::account::{AccountsRoot, decode_name_file, hashed_name};
 use neuron_server::save::read_save;
 
 use crate::character_file::{CollisionGroupDesc, SaveData, SavedCharacter, load_save_record};
@@ -288,7 +288,7 @@ pub fn login_account(
     let mut result = 6;
     if dir.exists() {
         let mut found_restart = false;
-        for name in list_save_files(dir) {
+        for name in cx.logic.saves.files.list(dir) {
             if load_saved_character(cx, session, dir, name.as_bytes()) {
                 result = 3;
                 if !found_restart && eq_ignore_case(name.as_bytes(), b"Restart.fl") {
@@ -339,7 +339,8 @@ pub fn login_account(
 fn load_into(cx: &mut Cx<'_>, session: u32, key: &[u8], path: &Path) -> bool {
     let data: std::sync::Arc<GameData> = cx.world.data_arc();
     let id = CharacterId::new(key);
-    let text = read_text(path).unwrap_or_default();
+    let bytes = cx.logic.saves.files.read(path).unwrap_or_default();
+    let text = read_save(&bytes).text().unwrap_or_default().to_vec();
     let shown = path.display().to_string();
     let mut record = cx
         .logic
@@ -515,6 +516,11 @@ pub fn build_character_set(cx: &mut Cx<'_>, session: u32) -> Option<CharacterSet
         let client = cx.logic.players.get(session).map_or(0, |s| s.client_id);
         leave_world(cx, client);
     }
+    if cx.world.config().single_player {
+        // The list says whether a save failed, the last one too.
+        cx.logic.saves.files.finish();
+        crate::saves::collect_failures(cx);
+    }
     let slot = cx.logic.players.get_mut(session)?;
     let mut set = CharacterSet::default();
     for (id, saved) in &slot.saved_characters {
@@ -598,6 +604,8 @@ pub fn destroy_character(
         .account_dir(&slot.account_name)
         .join(String::from_utf8_lossy(&record.file_name).as_ref());
     let key = record.file_name.to_ascii_lowercase();
+    // A save on its way would bring the file back.
+    cx.logic.saves.files.finish();
     let account = slot.account_name.clone();
     slot.saved_characters.remove(id);
     cx.logic
