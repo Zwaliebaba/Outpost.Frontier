@@ -3847,30 +3847,6 @@ where
     // `ProcessPendingSystemSwitch`'s landing; its system switch waits for
     // the frame's draw ([`switch_system`]).
     process_pending_land(link, Some(&*world));
-    // A finished camera (slot 0x60, no object watched): without a player
-    // ship the ship-lost message once (`NnExitPostShipLostMessage`, which
-    // opens the forced mission log); otherwise back to `player`, attached
-    // to the ship.
-    if app.camera_finished() {
-        match ship {
-            None => {
-                if !app.player_lost_handled {
-                    link.receiver
-                        .player
-                        .story_events
-                        .push(crate::receiver::StoryEvent::Message(
-                            game_sim::protocol::fmtstr::FmtStr::new(SHIP_LOST_TEXT),
-                            SHIP_LOST_KIND,
-                        ));
-                    app.player_lost_handled = true;
-                }
-            }
-            Some(h) => {
-                app.switch_attached(world, b"player", Some(h));
-                app.script_latch = false;
-            }
-        }
-    }
     app.apply_camera_installs(world, ship);
     send_cinematic_view(
         app,
@@ -4699,6 +4675,48 @@ where
     app.system = system;
     app.entry_exteriors = entry_exteriors(fields);
     sweep_weapons(app, link, session, weapons, 0.0);
+    true
+}
+
+/// The finished camera's test at the end of `UpdateSpaceState`
+/// (`space_state.cpp:1168-1191`), after `DrawScene` and
+/// `ProcessPendingSystemSwitch`: without a player ship the ship-lost message
+/// once (`NnExitPostShipLostMessage`, which opens the forced mission log);
+/// otherwise back to `player`, attached to the ship. The frame a camera
+/// finishes in is still drawn with it, and the `cut` of the camera that
+/// follows it lasts until the end of the next frame's draw
+/// ([`end_draw_pass`]), so the next frame's `StarSysUpdate` sees it (PT234).
+/// Whether a camera had finished.
+pub fn finish_camera<T>(app: &mut SpaceApp, link: &mut ClientLink<T>, world: &mut World) -> bool
+where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    if !app.camera_finished() {
+        return false;
+    }
+    let player = &mut link.receiver.player;
+    let ship = link
+        .receiver
+        .objects
+        .find(player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    let Some(h) = ship else {
+        if !app.player_lost_handled {
+            player
+                .story_events
+                .push(crate::receiver::StoryEvent::Message(
+                    game_sim::protocol::fmtstr::FmtStr::new(SHIP_LOST_TEXT),
+                    SHIP_LOST_KIND,
+                ));
+            app.player_lost_handled = true;
+        }
+        return true;
+    };
+    app.switch_attached(world, b"player", Some(h));
+    app.script_latch = false;
+    let id = world.get(h).map(|o| o.simple.id);
+    send_cinematic_view(app, link, id);
+    app.refresh_effect_camera();
     true
 }
 
@@ -6308,6 +6326,148 @@ mod tests {
         let mut fresh = SpaceApp::new(surface, 7);
         fresh.switch_applied(&mut world, b"player", Some(h));
         assert_eq!(after, pose(&fresh));
+        // Its first update leaves it there.
+        app.update_camera(&mut world, Some(h), 0.02);
+        assert_eq!(pose(&app), after);
+
+        // From a scene that looks the other way the same change cuts.
+        end_draw_pass(&mut app);
+        app.set_static_camera_transform(&mut world, Some(h), (Vector::ZERO, Matrix::IDENTITY));
+        app.switch_applied(&mut world, b"player", Some(h));
+        assert_eq!(pose(&app), after);
+        assert!(app.cameras.active_camera().is_some_and(|c| c.cut));
+    }
+
+    /// The frame a scene's camera finishes in is still drawn with it; after
+    /// the draw the view goes back to `player`, attached to the ship where
+    /// it is now, and the new camera's cut lasts through the next frame's
+    /// updates to the end of its draw (`UpdateSpaceState`'s last block,
+    /// PT234). Without the player's ship the message comes once.
+    #[test]
+    fn a_finished_scene_hands_over_after_its_last_frames_draw() {
+        use crate::objects::{ClientObject, ClientObjectKind};
+        use crate::space_camera_script::ScriptRequest;
+        use game_sim::data::archetype::eq_obj::Ship;
+        use game_sim::data::config::GameData;
+        use game_sim::object::world::{ShipSpawn, WorldConfig};
+        use neuron_core::math::{Matrix, Vector};
+        struct Local(World);
+        impl Session for Local {
+            fn world(&mut self) -> &mut World {
+                &mut self.0
+            }
+            fn world_ref(&self) -> &World {
+                &self.0
+            }
+            fn update(&mut self) {}
+            fn elapse_time(&mut self, _dt: f32) {}
+            fn single_player(&self) -> bool {
+                true
+            }
+        }
+        let mut data = GameData::default();
+        let ship = Ship::new(&mut data.strings);
+        data.archetypes.ships.insert(0x1234, ship);
+        let config = WorldConfig {
+            single_player: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(std::sync::Arc::new(data), config);
+        world.load_system(7);
+        let spawn = ShipSpawn::new(0x1234, 0, Vector::ZERO, Matrix::IDENTITY);
+        let h = world.spawn_ship(7, &spawn).expect("the ship");
+        let mut session = Local(world);
+        let surface = neuron_client::ui::widescreen::Surface::new(640, 480);
+        let mut app = SpaceApp::new(surface, 7);
+        app.switch_applied(&mut session.0, b"player", Some(h));
+        let player = app.cameras.active();
+        end_draw_pass(&mut app);
+        // A scene without a script to load: finished in its first frame.
+        app.setup_script_camera(
+            &mut session.0,
+            Some(h),
+            &ScriptRequest {
+                object: None,
+                name: b"none.thn".to_vec(),
+                transform: None,
+            },
+        );
+        assert!(app.camera_finished());
+        end_draw_pass(&mut app);
+        // The ship flew on and turned while the scene ran.
+        let engine = &mut session.0.get_mut(h).expect("the ship").engine;
+        engine.position = Vector::new(500.0, 0.0, 0.0);
+        engine.orientation = Matrix {
+            m: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+        };
+
+        let (client, _server) = neuron_core::net::transport::loopback::<ToServer, ToClient>();
+        let mut link = ClientLink::new(client, crate::receiver::ClientReceiver::new(true));
+        link.receiver.player.character_id = 11;
+        let frame = |app: &mut SpaceApp, link: &mut ClientLink<_>, session: &mut Local| {
+            update(
+                app,
+                link,
+                Some(session),
+                &crate::player_behavior::FlightFrame::default(),
+                true,
+                1.0 / 30.0,
+                WeaponsFrame {
+                    options: crate::effect_spawn::SpawnOptions {
+                        effects: false,
+                        particles: false,
+                    },
+                    fx: &mut crate::fx_host::no_fx(),
+                },
+                &mut Default::default(),
+            )
+        };
+        // No ship among the client's objects: the message, once, and the
+        // scene's camera stays.
+        frame(&mut app, &mut link, &mut session);
+        assert!(link.receiver.player.story_events.is_empty(), "not yet");
+        for _ in 0..2 {
+            assert!(finish_camera(&mut app, &mut link, &mut session.0));
+            assert_eq!(link.receiver.player.story_events.len(), 1);
+        }
+        assert_eq!(app.cameras.active(), Some(SpaceCameraMode::Script));
+
+        link.receiver.objects.register(
+            ClientObject {
+                id: 11,
+                kind: ClientObjectKind::Ship,
+                archetype: 0x1234,
+                handle: Some(h),
+                remote_physics: false,
+            },
+            &session.0,
+        );
+        frame(&mut app, &mut link, &mut session);
+        assert_eq!(
+            app.cameras.active(),
+            Some(SpaceCameraMode::Script),
+            "the frame is drawn with the scene's camera"
+        );
+        assert!(app.script_latch);
+        end_draw_pass(&mut app);
+        assert!(finish_camera(&mut app, &mut link, &mut session.0));
+        assert_eq!(app.cameras.active(), player);
+        assert!(!app.script_latch);
+        let mut fresh = SpaceApp::new(surface, 7);
+        fresh.switch_attached(&mut session.0, b"player", Some(h));
+        let pose = |app: &SpaceApp| {
+            let c = app.cameras.active_camera().expect("a camera").camera;
+            (c.world, c.world_pos)
+        };
+        assert_eq!(pose(&app), pose(&fresh), "right behind the ship");
+        assert!(!finish_camera(&mut app, &mut link, &mut session.0));
+
+        let cut = |app: &SpaceApp| app.cameras.active_camera().is_some_and(|c| c.cut);
+        assert!(cut(&app));
+        frame(&mut app, &mut link, &mut session);
+        assert!(cut(&app), "the next frame's updates see it");
+        end_draw_pass(&mut app);
+        assert!(!cut(&app));
     }
 
     /// PT34: a script camera set up on a new object reads that object's
