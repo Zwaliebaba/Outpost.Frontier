@@ -21,7 +21,7 @@
 //!   and the Doppler factor scales the shift.
 
 use super::listener::Listener;
-use super::mixer::Emitter;
+use super::mixer::{Emitter, EmitterCone};
 
 /// X3DAudio's speed of sound in metres per second
 /// (`X3DAUDIO_SPEED_OF_SOUND`).
@@ -52,20 +52,24 @@ fn normalised(v: [f64; 3]) -> Option<[f64; 3]> {
     (len.is_finite() && len > 1.0e-12).then(|| v.map(|c| c / len))
 }
 
-/// The listener's front and top for X3DAudio: the stored front
-/// normalised, the stored up with its component along the front removed
-/// and normalised. A front or up of no length, or an up along the front,
-/// gives the default frame (front +Z, top +Y).
+/// The listener's front and top for X3DAudio, by [`orthonormal`].
 #[must_use]
 pub fn listener_frame(listener: &Listener) -> Frame {
+    orthonormal(listener.front, listener.up)
+}
+
+/// `front` normalised, `up` with its component along the front removed
+/// and normalised. A front or up of no length, or an up along the front,
+/// gives the default frame (front +Z, top +Y).
+fn orthonormal(front: [f32; 3], up: [f32; 3]) -> Frame {
     let default = Frame {
         front: [0.0, 0.0, 1.0],
         top: [0.0, 1.0, 0.0],
     };
-    let Some(front) = normalised(listener.front.map(f64::from)) else {
+    let Some(front) = normalised(front.map(f64::from)) else {
         return default;
     };
-    let up = listener.up.map(f64::from);
+    let up = up.map(f64::from);
     let along = dot(up, front);
     let Some(top) = normalised([
         up[0] - front[0] * along,
@@ -168,6 +172,48 @@ pub struct EmitterInputs {
     pub velocity: [f32; 3],
     /// `DopplerScaler`.
     pub doppler_scaler: f32,
+    /// `OrientFront` and `OrientTop`: the cone's direction and any top.
+    pub frame: Frame,
+    /// `pCone`; None for a source that sounds alike in every direction.
+    pub cone: Option<ConeInputs>,
+}
+
+/// The cone X3DAudio receives (`X3DAUDIO_CONE`): the gain is 1 inside the
+/// inner angle and `outer_volume` outside the outer one, linear in the
+/// angle between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConeInputs {
+    /// `InnerAngle` and `OuterAngle`, whole angles in radians.
+    pub inner_angle: f32,
+    pub outer_angle: f32,
+    /// `OuterVolume`.
+    pub outer_volume: f32,
+}
+
+/// The cone of an emitter. DirectSound refuses an inner angle above the
+/// outer (`DSERR_INVALIDPARAM`) and keeps its default of 360 degrees, which
+/// is no cone.
+fn cone_inputs(cone: &EmitterCone) -> Option<ConeInputs> {
+    if cone.inside > cone.outside || cone.outside > 360 || cone.inside == 360 {
+        return None;
+    }
+    let radians = |degrees: u32| (f64::from(degrees).to_radians()) as f32;
+    Some(ConeInputs {
+        inner_angle: radians(cone.inside),
+        outer_angle: radians(cone.outside),
+        outer_volume: 10.0_f64.powf(f64::from(cone.outside_volume) / 2000.0) as f32,
+    })
+}
+
+/// The frame of a cone's direction: the top is the axis furthest from it.
+fn cone_frame(cone: &EmitterCone) -> Frame {
+    let [x, y, _] = cone.direction;
+    let up = if y.abs() > x.abs() {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    orthonormal(cone.direction, up)
 }
 
 /// The listener X3DAudio receives.
@@ -213,6 +259,14 @@ pub fn emitter_inputs(listener: &Listener, emitter: &Emitter) -> EmitterInputs {
         } else {
             0.0
         },
+        frame: emitter.cone.as_ref().map_or(
+            Frame {
+                front: [0.0, 0.0, 1.0],
+                top: [0.0, 1.0, 0.0],
+            },
+            cone_frame,
+        ),
+        cone: emitter.cone.as_ref().and_then(cone_inputs),
     }
 }
 
@@ -353,6 +407,50 @@ mod tests {
         assert_eq!(front_pair(SPEAKER_MONO, 1), None);
     }
 
+    /// A thruster's cone, pointing up, right and nowhere.
+    #[test]
+    fn a_cone_has_radians_a_gain_and_a_frame() {
+        let mut e = Emitter {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            min_distance: 10.0,
+            max_distance: 100.0,
+            mute_at_max_distance: false,
+            cone: None,
+        };
+        let l = Listener::default();
+        let front = |e: &Emitter| emitter_inputs(&l, e).frame.front;
+        assert_eq!(emitter_inputs(&l, &e).cone, None);
+        assert_eq!(front(&e), [0.0, 0.0, 1.0]);
+        let mut cone = EmitterCone {
+            inside: 60,
+            outside: 220,
+            direction: [0.0, 2.0, 0.0],
+            outside_volume: -1000,
+        };
+        e.cone = Some(cone);
+        let i = emitter_inputs(&l, &e);
+        let c = i.cone.unwrap();
+        assert!((c.inner_angle - core::f32::consts::FRAC_PI_3).abs() < 1e-6);
+        assert!((c.outer_angle - 3.839_724_4).abs() < 1e-6);
+        assert!((c.outer_volume - 0.316_227_77).abs() < 1e-6);
+        assert_eq!(
+            (i.frame.front, i.frame.top),
+            ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
+        );
+        cone.direction = [3.0, 0.0, 0.0];
+        e.cone = Some(cone);
+        let f = emitter_inputs(&l, &e).frame;
+        assert_eq!((f.front, f.top), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        cone.direction = [0.0; 3];
+        e.cone = Some(cone);
+        assert_eq!(front(&e), [0.0, 0.0, 1.0]);
+        // An inner angle beyond the outer is refused.
+        cone.inside = 230;
+        e.cone = Some(cone);
+        assert_eq!(emitter_inputs(&l, &e).cone, None);
+    }
+
     #[test]
     fn doppler_inputs() {
         let l = Listener {
@@ -368,6 +466,7 @@ mod tests {
             min_distance: 10.0,
             max_distance: 100.0,
             mute_at_max_distance: false,
+            cone: None,
         };
         let i = emitter_inputs(&l, &e);
         assert_eq!((i.velocity, i.doppler_scaler), ([1.0, 0.0, 0.0], 0.1));

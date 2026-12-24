@@ -313,6 +313,9 @@ pub trait LocationHost {
     /// props' engine instances by layer (none for a room without a
     /// runtime, 0 included).
     fn publish_room_scene(&mut self, _room: u32) {}
+    /// `ReleaseHoveredHotspot`: no character is hovered any more, the
+    /// hovered one told by the next hotspot events.
+    fn release_hovered_hotspot(&mut self) {}
     /// `FRoomRuntime::Update` on the room runtimes, after the controller's
     /// tick, over the rooms' server state and data; the room objects that
     /// update themselves take the frame's `dt` seconds.

@@ -510,6 +510,9 @@ impl MenuNav {
                     self.current = if selected { 0x14 } else { 5 };
                 }
             }
+            // Poll index 5: the single-player start failed, client state 1
+            // quits.
+            13 => transition = 1,
             0x13 => self.poll_back_from_the_game(ui, host),
             // Poll index 1: the server page's result, cleared once taken;
             // before it `ConnectToServer`, whose answer the page waits for

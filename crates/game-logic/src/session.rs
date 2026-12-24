@@ -236,15 +236,17 @@ pub fn character_info_req(cx: &mut Cx<'_>, session: u32, full: bool) {
     send_character_info(cx, session, &set);
 }
 
-/// `IServerImpl::CreateNewCharacter`: the list again, the full (empty)
-/// form when the character could not be made.
+/// `IServerImpl::CreateNewCharacter`: the character made through the
+/// registry's checks (`PlayerDB::create_new_character`,
+/// [`login::create_character`]) and the list again, the full (empty) form
+/// when the character could not be made.
 pub fn create_new_character(
     cx: &mut Cx<'_>,
     files: &ServerFiles,
     info: &CreateCharacterInfo,
     session: u32,
 ) {
-    let made = login::create_new_character(cx, files, session, info);
+    let made = login::create_character(cx, files, session, info);
     character_info_req(cx, session, !made);
 }
 

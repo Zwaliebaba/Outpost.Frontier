@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::audio::mixer::{Archetype, PcmFormat, archetype_flags};
+use crate::audio::mixer::{Archetype, EmitterCone, PcmFormat, archetype_flags};
 use crate::audio::reverb::{ENVIRONMENT_COUNT, EaxPreview, reverb_parameters};
 
 fn device() -> Option<AudioDevice> {
@@ -116,6 +116,13 @@ fn archetype_voices_play_move_and_end() {
         min_distance: 10.0,
         max_distance: 500.0,
         mute_at_max_distance: true,
+        // A thruster's, opening away from the listener.
+        cone: Some(EmitterCone {
+            inside: 60,
+            outside: 220,
+            direction: [1.0, 0.0, 0.0],
+            outside_volume: -1000,
+        }),
     };
     device.set_emitter(2, &listener, &emitter);
     assert!(device.play(2, true));

@@ -359,19 +359,37 @@ impl ClientSound {
         true
     }
 
-    /// Slot 32 of a streamed source: the decibels clamped to [-96, 0] as
-    /// both its own and the fade's target, the fade time 0, the volume to
-    /// the stream.
-    pub fn set_streamed_attenuation(&mut self, env: &mut SoundEnv<'_>, key: SourceKey, db: f32) {
-        // A NaN passes, as through the reference's two tests.
-        let value = db.clamp(SILENCE_DB, 0.0);
-        let source = self.slot(key.0);
-        source.attenuation_db = value;
+    /// Slot 32 (`SetAttenuation`): the decibels clamped to [-96, 0]. A
+    /// streamed source takes them as its fade's target too, with the fade
+    /// time 0, so that a running fade ends, and gives its stream the volume.
+    /// Nothing for a source that is gone.
+    pub fn set_attenuation(&mut self, env: &mut SoundEnv<'_>, key: SourceKey, db: f32) {
+        let Some(source) = self.source_mut(key) else {
+            return;
+        };
+        source.set_attenuation(db);
+        let value = source.attenuation_db;
         if let Some(s) = source.streamed.as_mut() {
             s.fade_target = value;
             s.fade_time = 0.0;
+            self.apply_stream_volume(env, key.0);
         }
-        self.apply_stream_volume(env, key.0);
+    }
+
+    /// Slot 33 (`SetPan`): the pan clamped to [-10000, 10000], given to the
+    /// stream of a streamed source as a whole number. Nothing for a source
+    /// that is gone.
+    pub fn set_pan(&mut self, env: &mut SoundEnv<'_>, key: SourceKey, pan: f32) {
+        let Some(source) = self.source_mut(key) else {
+            return;
+        };
+        source.set_pan(pan);
+        let pan = trunc_to_i32_via_i64(f64::from(source.pan)).clamp(-10000, 10000);
+        if let Some(stream) = source.streamed.and_then(|s| s.stream)
+            && let Some(streamer) = env.device.streamer()
+        {
+            streamer.set_pan(stream, pan);
+        }
     }
 
     /// `WriteBackgroundSource` (`SetClientBackgroundMusic` and

@@ -100,6 +100,7 @@ pub mod system_preloads;
 pub mod table_layouts;
 #[cfg(test)]
 mod test_fonts;
+pub mod thruster_sound;
 pub mod timing;
 pub mod tractor_beam;
 pub mod tradelane;

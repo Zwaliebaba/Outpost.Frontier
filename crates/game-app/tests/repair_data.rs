@@ -65,6 +65,15 @@ impl UiServices for DataFiles {
     }
 }
 
+/// The client docked at a base, for the window's draws.
+struct InBase;
+
+impl UiServices for InBase {
+    fn docked(&mut self) -> bool {
+        true
+    }
+}
+
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
@@ -274,9 +283,15 @@ fn repair_window_with(
         ..repair::RepairInput::default()
     };
     repair::set_input(ui, id, input);
+    // The window draws while the HUD doesn't block the mouse (PT199).
+    let cursor_drawn = ui.cursor_drawn;
     for _ in 0..frames {
         ui.update_all(1.0 / 30.0);
+        let services = std::mem::replace(&mut ui.services, Box::new(InBase));
+        ui.cursor_drawn = true;
         ui.draw_all(&mut QuadHost::default());
+        ui.cursor_drawn = cursor_drawn;
+        ui.services = services;
     }
     Some((engine, id))
 }
@@ -292,6 +307,11 @@ fn the_window_lists_nothing_for_an_undamaged_ship() {
     assert!(window.items.is_empty());
     assert_eq!(window.input.credits, 500);
     assert_eq!(ui.children(id).len(), 82);
+    // Its draw ran: every child is on its layer, the hovered row's above.
+    for child in ui.children(id) {
+        let layer = ui.node(child).expect("a child").draw_layer;
+        assert!(matches!(layer, 0x64 | 0x65), "{layer}");
+    }
 }
 
 /// The dump number of the C++ run's tree dump labelled `label`.

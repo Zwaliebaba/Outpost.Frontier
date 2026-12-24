@@ -359,6 +359,15 @@ impl crate::audio::client::Attachments for SceneAttachments<'_> {
             [l.x, l.y, l.z]
         })
     }
+    fn direction_to_world(&self, instance: i32, local: [f32; 3]) -> [f32; 3] {
+        self.transform(instance).map_or(local, |t| {
+            neuron_core::math::transform_matrix(
+                &t.rotation,
+                neuron_core::math::Vector::from_words(local),
+            )
+            .to_words()
+        })
+    }
     fn velocity(&self, _: i32) -> [f32; 3] {
         [0.0; 3]
     }
@@ -464,8 +473,7 @@ impl<B: Backend + 'static> Engine<B> {
     /// Plays a sound once, flat and centred (`PlayClientSoundArch` without
     /// a play key): a source joins the client's playing list, and the
     /// frame's sound tick ranks it and plays it through the mixer. False
-    /// when its archetype has no wav to play (or is a streamed one, which
-    /// is not ported yet).
+    /// when its archetype has no wav to play.
     pub fn play_sound(&mut self, sound: SoundId) -> bool {
         self.play_sound_with(sound, None, false).0
     }

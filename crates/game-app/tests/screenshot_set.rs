@@ -12,6 +12,9 @@
 //!   folder, each compared scene's image (the C++ shot, the port's and the
 //!   difference side by side, as PNG) and `report.md` with the numbers.
 //!
+//!   The inventory's hold bar is judged by itself, whatever its scene's
+//!   verdict.
+//!
 //! `OUTPOST_CLIENT_ORACLE_ROOT` names the oracle job's output folder;
 //! without it the test prints a notice and returns. A port run that the
 //! job did not run on this branch (`OUTPOST_PORT_RUNS`) is not compared.
@@ -219,6 +222,41 @@ fn worst_tiles(name: &str, cpp: &RgbImage, port: &RgbImage) -> Vec<String> {
         .collect()
 }
 
+/// The scenes with the inventory's hold bar and where it is on their 1024
+/// by 768 pictures (x and y, inclusive), judged by itself (PT148): the
+/// scenes are reported only, for their texts (D1731).
+const HOLD_BAR_SCENES: [&str; 3] = ["inventory-1", "inventory-2", "inventory-3"];
+const HOLD_BAR: [(u32, u32); 2] = [(200, 305), (480, 495)];
+
+/// The bar's pixels in the colour of a used cell (`cargofull.3db`), of a
+/// free one (`cargoempty.3db`) and of a selected one (`cargoselected.3db`).
+fn hold_bar(image: &RgbImage) -> [u32; 3] {
+    const COLOURS: [[u8; 3]; 3] = [[127, 189, 210], [139, 140, 144], [240, 226, 84]];
+    let [x, y] = HOLD_BAR;
+    let mut pixels = [0; 3];
+    for py in y.0..=y.1.min(image.height.saturating_sub(1)) {
+        for px in x.0..=x.1.min(image.width.saturating_sub(1)) {
+            let at = image.pixel(px, py);
+            for (n, colour) in pixels.iter_mut().zip(COLOURS) {
+                *n += u32::from(at.iter().zip(colour).all(|(a, c)| a.abs_diff(c) <= 16));
+            }
+        }
+    }
+    pixels
+}
+
+/// Why the port's hold bar is not the C++ client's: a cell's colour covers
+/// more or less of it by more than a column of the bar's 16 rows, or the
+/// C++ picture shows no bar partly full there.
+fn hold_bar_fault(cpp: [u32; 3], port: [u32; 3]) -> Option<String> {
+    let [used, free, selected] = cpp;
+    if used + selected < 100 || free < 100 {
+        return Some(format!("the C++ client's bar was not found: {cpp:?}"));
+    }
+    let far = cpp.iter().zip(port).any(|(c, p)| c.abs_diff(p) > 16);
+    far.then(|| format!("used, free and selected pixels {port:?}, the C++ client's {cpp:?}"))
+}
+
 /// The C++ shot, the port's and the difference side by side, as BGRA.
 fn side_by_side(images: [&RgbImage; 3]) -> (u32, u32, Vec<u8>) {
     let (w, h) = (images[0].width, images[0].height);
@@ -354,6 +392,18 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                         let _ = writeln!(report, "- {line}");
                     }
                     report.push('\n');
+                }
+                if HOLD_BAR_SCENES.contains(&s.name.as_str()) {
+                    let (ours, theirs) = (hold_bar(&p), hold_bar(&c));
+                    let line = format!(
+                        "{} hold bar: used, free and selected pixels {ours:?}, C++ {theirs:?}",
+                        s.name
+                    );
+                    println!("{line}");
+                    let _ = writeln!(report, "\n- {line}\n");
+                    if let Some(why) = hold_bar_fault(theirs, ours) {
+                        failed.push(format!("{}: the hold's bar: {why}", s.name));
+                    }
                 }
                 if !r.passed && share < TILES_BELOW_SHARE {
                     let lines = worst_tiles(&s.name, &c, &p);
@@ -572,6 +622,45 @@ fn the_reported_scenes_space_records() {
             }
         }
     }
+}
+
+/// PT148: a bar the port leaves empty, or half as full, fails whatever the
+/// scene's verdict; an equal one, and one a pixel's width off, does not.
+#[test]
+fn an_empty_hold_bar_is_not_the_cpp_clients() {
+    let picture = |used: u32, colour: [u8; 3]| {
+        let mut image = RgbImage {
+            width: 1024,
+            height: 768,
+            rgb: vec![20; 1024 * 768 * 3],
+        };
+        for y in 480..=495u32 {
+            for x in 200..=305u32 {
+                let i = ((y * 1024 + x) * 3) as usize;
+                let cell = if x < 200 + used {
+                    colour
+                } else {
+                    [139, 140, 144]
+                };
+                image.rgb[i..i + 3].copy_from_slice(&cell);
+            }
+        }
+        hold_bar(&image)
+    };
+    let (blue, yellow) = ([127, 189, 210], [240, 226, 84]);
+    let cpp = picture(26, blue);
+    assert_eq!(cpp, [26 * 16, 80 * 16, 0]);
+    assert_eq!(hold_bar_fault(cpp, picture(26, blue)), None);
+    assert_eq!(hold_bar_fault(cpp, picture(27, blue)), None);
+    for other in [picture(0, blue), picture(13, blue), picture(26, yellow)] {
+        assert!(hold_bar_fault(cpp, other).is_some(), "{other:?}");
+    }
+    let nothing = hold_bar(&RgbImage {
+        width: 1024,
+        height: 768,
+        rgb: vec![20; 1024 * 768 * 3],
+    });
+    assert!(hold_bar_fault(nothing, nothing).is_some(), "no bar at all");
 }
 
 /// The region measure on two synthetic images: a strip of the port's 10

@@ -168,7 +168,7 @@ impl UnderCursor {
             let attitude = known.then(|| attitude_class(world, h, player_or_null));
             let mut out_of_range = false;
             if range < DEFAULT_RADAR_RANGE {
-                let (radius, center) = world.object_radius_r(h);
+                let (radius, center) = world.physical_radius_r(h);
                 let x = e(r(e(center.x) - e(me.x)));
                 let y = e(r(e(center.y) - e(me.y)));
                 let z = e(r(e(center.z) - e(me.z)));

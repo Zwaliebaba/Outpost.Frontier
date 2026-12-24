@@ -1614,7 +1614,8 @@ impl Ui {
             && self.node(id).is_some_and(|n| n.widget.is_none())
         {
             // The busy button's selected bit (a filter row's
-            // `UpdateFilterButtons` from the button's own click): kept for
+            // `UpdateFilterButtons` from the button's own click, a news
+            // headline's highlight from its wire button's): kept for
             // the button ([`Self::take_button_select`]); the reference's
             // case answers 0.
             self.button_selects_back.retain(|&(b, _)| b != id);
