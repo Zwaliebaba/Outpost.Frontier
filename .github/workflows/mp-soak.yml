@@ -2,7 +2,7 @@ name: Multiplayer soak
 
 # P6.6 (decision O65 (4)), Gate G6.3's client half: two OutpostFrontier.exe on one
 # OutpostServer.exe for an hour (apps/outpost-frontier/tests/mp_soak.rs).
-# On trial (PT160): twelve minutes, with what the text's pages in use show.
+# On trial (PT160): thirty dockings, with the windows left at a docking deleted.
 on:
   workflow_dispatch:
     inputs:
@@ -57,7 +57,7 @@ jobs:
         env:
           OUTPOST_MP_SOAK: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
           OUTPOST_MP_SOAK_OUT: ${{ runner.temp }}\mp-soak
-          OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '12' }}
+          OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '30' }}
         run: cargo test --locked --release -p outpost-frontier --test mp_soak -- --nocapture
       - name: Upload the records
         # The programs' records and logs; the copied INI files are left out.
