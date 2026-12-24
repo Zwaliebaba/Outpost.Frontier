@@ -571,9 +571,9 @@ pub struct ModelLighting {
     pub unlit: bool,
 }
 
-/// `FogApplyColorAndRange(rgb, start, end)` on a device without W-fog
-/// (ability 0xd 0): linear vertex fog (`FOGTABLEMODE` 0, `FOGVERTEXMODE` 3)
-/// of the packed colour from `start` to `end`.
+/// `FogApplyColorAndRange(rgb, start, end)`'s fog: linear, of the packed
+/// colour from `start` to `end`, by each pixel's depth as on a device with
+/// W-fog (ability 0xd).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelFog {
     /// `FOGCOLOR`: `0xff` then the colour's bytes.
