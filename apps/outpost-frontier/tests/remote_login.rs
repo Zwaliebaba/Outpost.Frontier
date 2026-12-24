@@ -935,6 +935,14 @@ impl Game<'_, '_> {
         logic.logic.players.active_ids().count()
     }
 
+    /// Waits until the real server's saves are on the disk, which a thread
+    /// of its own writes.
+    fn saves_written(&self) {
+        let mut remote = self.remote.borrow_mut();
+        let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+        logic.logic.saves.files.finish();
+    }
+
     /// The first character of the page loaded into its base.
     fn load_the_first(&mut self) {
         self.load_row(1);
@@ -1438,6 +1446,7 @@ fn the_real_server_takes_the_clients_login() {
                 // Yes puts the new character in its place, through a
                 // delete, as the server refuses a name in use.
                 let saves = || saves_of(&server, "Juni");
+                game.saves_written();
                 let old = saves();
                 let [(file, bytes)] = old.as_slice() else {
                     panic!("one Juni: {old:?}");
@@ -1450,11 +1459,13 @@ fn the_real_server_takes_the_clients_login() {
                 game.answer(prompt::PromptBox::No);
                 let page = game.find::<PageCharacterCreate>();
                 assert!(page.is_some(), "still on the page");
+                game.saves_written();
                 assert_eq!(saves()[0].1, played, "No keeps the old one");
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::Yes);
                 let page = game.character_page();
                 game.lists(page, &["juni", "Trent"]);
+                game.saves_written();
                 let new = saves();
                 assert_eq!(new.len(), 1);
                 assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
@@ -1757,11 +1768,7 @@ fn another_character_does_not_keep_the_firsts_map() {
         game.character_page();
         game.leave_character_page();
         game.until("logout", |g| g.players() == 0);
-        {
-            let mut remote = game.remote.borrow_mut();
-            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
-            logic.logic.saves.files.finish();
-        }
+        game.saves_written();
         let mut files = 0;
         let accounts = server.join("Accts").join("MultiPlayer");
         for account in fs::read_dir(&accounts).unwrap().flatten() {
