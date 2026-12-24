@@ -3953,3 +3953,47 @@ fn a_gates_moving_arm_belongs_to_the_gate() {
     assert_eq!(shots, [0]);
     assert!(crashes > 0);
 }
+
+/// `CSimple::update_zones` on a multiplayer server: a player's ship under
+/// remote correction is in the zone its client last reported it in, not in
+/// the one the server's body is in, and in none before the first report
+/// (PT254). Any other ship is where its body is.
+#[test]
+fn a_players_ship_is_in_the_zone_its_client_reported() {
+    let Some(mut world) = support::world::world(WorldConfig::default()) else {
+        println!("outdir/ is missing: no zones");
+        return;
+    };
+    let system = create_id(b"ve04");
+    world.load_system(system);
+    let zone = create_id(b"Zone_ve04_LD14_radioactive");
+    let inside = Vector::new(-38713.0, 0.0, -67918.0);
+    let outside = Vector::new(inside.x, 60000.0, inside.z);
+    let ship = fighter(&mut world, system, inside);
+    let zone_of = |world: &mut game_sim::object::World| {
+        world.update_object(ship, 0.0, 0);
+        let s = &world.get(ship).unwrap().simple;
+        (s.zone, s.zone_immersion)
+    };
+    let (own, immersion) = zone_of(&mut world);
+    assert_eq!(own, Some(zone));
+    assert!(immersion > 0.0);
+
+    let turn = neuron_core::math::Quaternion::IDENTITY;
+    world.rc_begin(ship, inside, Vector::ZERO, turn, Vector::ZERO);
+    assert_eq!(zone_of(&mut world).0, Some(zone), "no player's");
+    world.get_mut(ship).unwrap().simple.owner_player = 1;
+    // Nothing reported yet: no zone, the immersion as it was.
+    assert_eq!(zone_of(&mut world), (None, immersion));
+    assert_eq!(world.get(ship).unwrap().simple.scanner_interference(), 0.0);
+    world.rc_set(ship, outside, turn, 0.5);
+    assert_eq!(zone_of(&mut world), (None, 0.0), "the client is outside");
+    world.rc_set(ship, inside, turn, 1.0);
+    let o = world.get_mut(ship).unwrap();
+    o.engine.position = outside;
+    assert_eq!(zone_of(&mut world), (Some(zone), immersion));
+    // Without the remote correction the body's place counts.
+    world.rc_end(ship);
+    world.get_mut(ship).unwrap().engine.position = outside;
+    assert_eq!(zone_of(&mut world), (None, 0.0));
+}

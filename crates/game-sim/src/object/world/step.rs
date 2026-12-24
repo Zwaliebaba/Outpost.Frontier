@@ -911,7 +911,10 @@ impl World {
 
     /// `CSimple::update_zones`: the smallest zone with a physical effect at
     /// the object's position, its drag modifier and interference, and the
-    /// immersion.
+    /// immersion. A multiplayer server takes a player's object under remote
+    /// correction at the latest position its client reported, not where the
+    /// server's body has got to; without a report yet the object is in no
+    /// zone, its immersion as it was (PT254).
     pub(crate) fn update_zones(&mut self, h: ObjHandle) {
         let Some(obj) = self.objects.get(h) else {
             return;
@@ -925,7 +928,22 @@ impl World {
             }
             return;
         };
-        let pos = obj.engine.position;
+        let mut pos = obj.engine.position;
+        let mp_server = !self.config.single_player && self.config.server_physics;
+        if mp_server
+            && obj.simple.owner_player != 0
+            && let Some(remote) = self.rc_simulation(h)
+        {
+            if remote.sample_count() == 0 {
+                if let Some(o) = self.objects.get_mut(h) {
+                    o.simple.zone = None;
+                    o.simple.zone_drag = None;
+                    o.simple.zone_interference = 0.0;
+                }
+                return;
+            }
+            pos = remote.latest_update();
+        }
         let found = self
             .physical_zone_at(system, pos)
             .map(|(z, i)| (z.nickname, z.drag_modifier, z.interference, i));
