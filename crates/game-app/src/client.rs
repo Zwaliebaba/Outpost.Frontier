@@ -7568,7 +7568,10 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // The options the options screen moved since the last update
         // (`SetPerfOptionValue`'s applies), the fields' detail among them.
         if std::mem::take(&mut core.space_perf_due) {
+            let bits = |(low, scale): (bool, f32)| (low, scale.to_bits());
+            let before = bits(app.scene.lod_globals);
             apply_space_perf(app, &core.preferences.perf);
+            app.scene.lod_globals_changed |= bits(app.scene.lod_globals) != before;
             let perf = &core.preferences.perf;
             space_state::apply_field_details(
                 app,

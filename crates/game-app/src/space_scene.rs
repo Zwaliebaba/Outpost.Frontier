@@ -165,6 +165,11 @@ pub trait SceneModels {
     ) {
         let _ = (handle, level, near, far, flags);
     }
+    /// `SolarSpheresApplyDetail` on a planet's sphere
+    /// ([`neuron_client::engine::Engine::set_model_sphere_detail`]).
+    fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+        let _ = (model, max_level, lod_scale);
+    }
     /// The lights the model is drawn with (`StarSysApplyObjectLighting`'s
     /// result for its object).
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>);
@@ -322,6 +327,10 @@ impl<B: neuron_client::render::ff::device::Backend + 'static> SceneModels
             self, handle, level, near, far, flags,
         );
     }
+    fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+        let id = neuron_client::engine::ModelId::from_index(model);
+        neuron_client::engine::Engine::set_model_sphere_detail(self, id, max_level, lod_scale);
+    }
     fn set_model_lighting(&mut self, model: usize, lighting: Option<ModelLighting>) {
         neuron_client::engine::Engine::set_model_lighting(
             self,
@@ -464,6 +473,8 @@ struct ObjectModel {
     /// The companion's `LodPick`: beyond it the object is not drawn (-1
     /// for none).
     lod_pick: f32,
+    /// Its model is a part taken from another object's.
+    piece: bool,
     /// Drawn this frame.
     visible: bool,
     /// Its effect list swept this frame (`GameobjSubmitDraw` with a LOD
@@ -492,6 +503,8 @@ struct ObjectModel {
 /// the ship's `HpPilot` with `HpConnect`'s position taken off.
 #[derive(Clone, Debug, PartialEq)]
 struct PilotDraw {
+    /// Its `[Simple]` archetype.
+    archetype: u32,
     /// The engine's model.
     model: usize,
     /// `+0x118`.
@@ -531,25 +544,39 @@ fn make_pilot(
             pilot.translation.z - connect.z,
         ),
     );
-    if let Some(lod) = lods.archetypes.get(&simple)
-        && !lod.nodes.is_empty()
-    {
-        let context = lod.context(lod_globals);
-        let mut pick = -1.0;
-        for (part, handle, count) in models.model_lod_parts(model) {
-            if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
-                for (level, near, far) in applied.ranges {
-                    models.set_archetype_lod_range(handle, level, near, far, 1);
-                }
-            }
-        }
-    }
+    recompute_lod_pick(models, model, lods.archetypes.get(&simple), lod_globals, 1);
     models.set_model_visible(model, false);
     Some(PilotDraw {
+        archetype: simple,
         model,
         local,
         visible: false,
     })
+}
+
+/// `RecomputeLodPick`: the companion's ranges onto the parts of a model of
+/// its archetype, with the root selection's `flags`; the largest is the
+/// companion's `LodPick`, -1 without ranges.
+fn recompute_lod_pick(
+    models: &mut dyn SceneModels,
+    model: usize,
+    lod: Option<&crate::arch_lod::CliObjLod>,
+    lod_globals: (bool, f32),
+    flags: u32,
+) -> f32 {
+    let mut pick = -1.0;
+    let Some(lod) = lod.filter(|lod| !lod.nodes.is_empty()) else {
+        return pick;
+    };
+    let context = lod.context(lod_globals);
+    for (part, handle, count) in models.model_lod_parts(model) {
+        if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
+            for (level, near, far) in applied.ranges {
+                models.set_archetype_lod_range(handle, level, near, far, flags);
+            }
+        }
+    }
+    pick
 }
 
 /// One mounted item's model: the reference's child instance of its
@@ -694,6 +721,17 @@ const MARKER_SIZE_MAX: f32 = 99.0;
 /// The marker's colour: `G_NnPaletteArgb_679b80` in memory order.
 const MARKER_COLOR: [u8; 4] = neuron_client::ui::pulse::palette::ORANGE.to_le_bytes();
 
+/// `SolarSpheresApplyDetail`: a sphere's largest tessellation level and
+/// the distance scale of its levels for the `level_of_detail` scale.
+fn sphere_detail(scale: f32) -> (i32, f32) {
+    let scale = f64::from(scale);
+    let t = (scale + scale - 1.0).clamp(0.0, 1.0);
+    let level = neuron_core::num::trunc_to_i32(3.5 - (t + t));
+    #[allow(clippy::cast_precision_loss)]
+    let level = level as f32;
+    (neuron_core::num::trunc_to_i32(3.0 * t + 7.0), level)
+}
+
 /// The HUD's waypoint as the scene's draw finds it (`GetHudWaypoint`), and
 /// what decides about its marker.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -804,6 +842,9 @@ pub struct SpaceScene {
     pub lods: crate::arch_lod::ArchLodDb,
     /// `SetArchLodGlobals`: the low setting and the distance scale.
     pub lod_globals: (bool, f32),
+    /// The `level_of_detail` option moved while in space: the next update
+    /// takes [`SpaceScene::lod_globals`] onto the models already there.
+    pub lod_globals_changed: bool,
     /// The star sphere layers last handed to the engine.
     starspheres: Vec<usize>,
     /// Each object's model.
@@ -874,6 +915,7 @@ impl Default for SpaceScene {
             graphs: GraphLibrary::default(),
             lods: crate::arch_lod::ArchLodDb::default(),
             lod_globals: (false, 1.0),
+            lod_globals_changed: false,
             starspheres: Vec::new(),
             objects: BTreeMap::new(),
             arch_lod_picks: BTreeMap::new(),
@@ -1195,6 +1237,54 @@ impl SpaceScene {
         }
     }
 
+    /// `ApplyLevelOfDetail`'s applies with the globals changed: every
+    /// companion's ranges again (`CliObjRecomputeLodPick`; an archetype
+    /// without a model here takes them with its next one), then
+    /// `SolarSpheresApplyDetail` on the planets, stars and moons. A sphere
+    /// made later keeps its own detail, as in the reference.
+    fn apply_level_of_detail(&mut self, models: &mut dyn SceneModels, frame: &SceneFrame<'_>) {
+        let globals = self.lod_globals;
+        let (max_level, lod_scale) = sphere_detail(globals.1);
+        for (key, entry) in &mut self.objects {
+            let object = frame.objects.get(*key);
+            if let (Some(model), Some(object)) = (entry.model, object) {
+                let lod = self.lods.archetypes.get(&object.archetype);
+                let pick = recompute_lod_pick(models, model, lod, globals, 1);
+                if !entry.piece {
+                    entry.lod_pick = pick;
+                    self.arch_lod_picks.insert(object.archetype, pick);
+                }
+                let planet = object.kind == ClientObjectKind::Solar
+                    && frame
+                        .view
+                        .pose(object)
+                        .and_then(|pose| pose.type_bits)
+                        .is_some_and(|bits| bits & 7 != 0);
+                if planet {
+                    models.set_model_sphere_detail(model, max_level, lod_scale);
+                }
+            }
+            if let Some(p) = &entry.pilot {
+                let lod = self.lods.archetypes.get(&p.archetype);
+                recompute_lod_pick(models, p.model, lod, globals, 1);
+            }
+            for item in &entry.equipment {
+                if let Some(m) = item.model {
+                    let lod = self.lods.archetypes.get(&item.archetype);
+                    recompute_lod_pick(models, m, lod, globals, 0);
+                }
+            }
+        }
+        // A piece reads its archetype's pick.
+        for (key, entry) in self.objects.iter_mut().filter(|(_, e)| e.piece) {
+            let pick = frame
+                .objects
+                .get(*key)
+                .and_then(|o| self.arch_lod_picks.get(&o.archetype));
+            entry.lod_pick = pick.copied().unwrap_or(entry.lod_pick);
+        }
+    }
+
     /// The object pass: ships (`[OBJECTS]` and `SHIPS`), the solars within
     /// the spatial query's range of the camera and every large solar
     /// (`[OBJECTS]` and `SOLAR`; with `PLANETS` off no large solar with
@@ -1216,6 +1306,9 @@ impl SpaceScene {
         self.piece_notes.clear();
         self.debris_out_of_view.clear();
         self.effect_swept.clear();
+        if std::mem::take(&mut self.lod_globals_changed) {
+            self.apply_level_of_detail(models, frame);
+        }
         // `SpaceObjDrawPass`'s camera for its walk (`CameraSetNearFar`): the
         // far plane `G_SpaceDrawFar`, or inside a field's core the
         // controller's `FogFarClamp` when that is smaller, which the LOD
@@ -1305,6 +1398,7 @@ impl SpaceScene {
                         model,
                         extent,
                         lod_pick,
+                        piece: true,
                         visible: true,
                         swept: false,
                         cloaked: None,
@@ -1340,20 +1434,10 @@ impl SpaceScene {
                 let extent = model.map_or(0.0, |m| models.model_extent(m).0);
                 // `RecomputeLodPick`: the archetype's ranges onto the model's
                 // parts, the largest the object's cull distance.
-                let mut lod_pick = -1.0;
-                if let (Some(m), Some(lod)) = (model, self.lods.archetypes.get(&object.archetype))
-                    && !lod.nodes.is_empty()
-                {
-                    let context = lod.context(self.lod_globals);
-                    for (part, handle, count) in models.model_lod_parts(m) {
-                        if let Some(applied) = lod.apply_part(&part, count, context, &mut lod_pick)
-                        {
-                            for (level, near, far) in applied.ranges {
-                                models.set_archetype_lod_range(handle, level, near, far, 1);
-                            }
-                        }
-                    }
-                }
+                let lod_pick = model.map_or(-1.0, |m| {
+                    let lod = self.lods.archetypes.get(&object.archetype);
+                    recompute_lod_pick(models, m, lod, self.lod_globals, 1)
+                });
                 if model.is_some() {
                     self.arch_lod_picks.insert(object.archetype, lod_pick);
                 }
@@ -1366,6 +1450,7 @@ impl SpaceScene {
                     model,
                     extent,
                     lod_pick,
+                    piece: false,
                     visible: true,
                     swept: false,
                     cloaked: None,
@@ -2121,18 +2206,8 @@ fn sync_equipment(
             // `RecomputeLodPick` on the item's companion: its archetype's
             // ranges onto the model's parts, not a solar or a ship (the root
             // selection's flag 0).
-            if let (Some(m), Some(lod)) = (model, lods.archetypes.get(&w.archetype))
-                && !lod.nodes.is_empty()
-            {
-                let context = lod.context(lod_globals);
-                let mut pick = -1.0;
-                for (part, handle, count) in models.model_lod_parts(m) {
-                    if let Some(applied) = lod.apply_part(&part, count, context, &mut pick) {
-                        for (level, near, far) in applied.ranges {
-                            models.set_archetype_lod_range(handle, level, near, far, 0);
-                        }
-                    }
-                }
+            if let Some(m) = model {
+                recompute_lod_pick(models, m, lods.archetypes.get(&w.archetype), lod_globals, 0);
             }
             items.push(EquipmentDraw {
                 id: w.id,
@@ -2351,9 +2426,13 @@ mod tests {
         draws: BTreeMap<usize, (u32, Option<LodBind>)>,
         planes: Option<neuron_client::engine::ScenePlanes>,
         markers: BTreeMap<usize, neuron_client::engine::ModelMarker>,
+        spheres: Vec<(usize, i32, f32)>,
     }
 
     impl SceneModels for Models {
+        fn set_model_sphere_detail(&mut self, model: usize, max_level: i32, lod_scale: f32) {
+            self.spheres.push((model, max_level, lod_scale));
+        }
         fn set_model_marker(
             &mut self,
             model: usize,
@@ -2581,6 +2660,57 @@ mod tests {
         assert_eq!(near_pass(&f, &outside, far, false), ModelPass::Near);
         f.jump_tunnel = true;
         assert_eq!(near_pass(&f, &inside, 100.0, false), ModelPass::Near);
+    }
+
+    /// PT276: the `level_of_detail` option moved in space reaches the
+    /// models already there: the archetypes' switch distances again and the
+    /// planets' spheres, which a planet made later does not take.
+    #[test]
+    fn a_moved_level_of_detail_reaches_what_is_in_view() {
+        let mut objects = ClientObjects::default();
+        let view = View(vec![
+            (1, pose(100.0, 10.0, 0), b"ship.cmp"),
+            (2, pose(3000.0, 10.0, 1), b"planet.sph"),
+            (3, pose(300.0, 10.0, 0x100), b"station.cmp"),
+            (4, pose(4000.0, 10.0, 1), b"moon.sph"),
+        ]);
+        objects.register(object(1, ClientObjectKind::Ship), &view);
+        objects.register(object(2, ClientObjectKind::Solar), &view);
+        objects.register(object(3, ClientObjectKind::Solar), &view);
+        let mut scene = SpaceScene::default();
+        let mut node = crate::arch_lod::LodNode::default();
+        node.ranges[..4].copy_from_slice(&[0.0, 1000.0, 2000.0, -1.0]);
+        scene.lods.archetypes.insert(
+            1,
+            crate::arch_lod::CliObjLod {
+                nodes: vec![node],
+                ..crate::arch_lod::CliObjLod::default()
+            },
+        );
+        let mut models = Models::default();
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        let made = std::mem::take(&mut models.lod_ranges);
+        assert!(!made.is_empty());
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.lod_ranges.is_empty() && models.spheres.is_empty());
+
+        scene.lod_globals = crate::arch_lod::LodContext::level_of_detail(0.3);
+        scene.lod_globals_changed = true;
+        objects.register(object(4, ClientObjectKind::Solar), &view);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        // The low setting switches the finest level off (`MinSpecLOD` 1).
+        assert_eq!(models.lod_ranges.len(), made.len());
+        assert_eq!(made[0].3, 700.208);
+        assert_eq!(models.lod_ranges[0], (made[0].0, 0, 0.0, 0.0));
+        let planet = models.made.iter().position(|f| f == b"planet.sph").unwrap();
+        assert_eq!(models.spheres, [(planet, 8, 2.0)]);
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.spheres.len(), 1, "once");
+        // The slider's range, from its lowest setting's scale of 0.5 up.
+        assert_eq!(sphere_detail(0.5), (7, 3.0));
+        assert_eq!(sphere_detail(0.75), (8, 2.0));
+        assert_eq!(sphere_detail(1.0), (10, 1.0));
+        assert_eq!(sphere_detail(2.0), (10, 1.0));
     }
 
     /// PT277: a waypoint solar is drawn as the HUD's marker, at any

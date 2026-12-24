@@ -2088,6 +2088,27 @@ impl<B: Backend + 'static> Engine<B> {
         side.manager.set_archetype_root_selection(handle, flags);
     }
 
+    /// `SolarSpheresApplyDetail`'s calls on a planet's sphere: the largest
+    /// tessellation level and the distance scale of its levels. Nothing for
+    /// a model whose root is no sphere, or whose archetype has no level
+    /// picked (`IEngine::QueryInstance` fails).
+    pub fn set_model_sphere_detail(&mut self, model: ModelId, max_level: i32, lod_scale: f32) {
+        let Some(root) = self.model_root(model) else {
+            return;
+        };
+        let instance = root.index() as usize;
+        let mut side = self.render.borrow_mut();
+        let RenderSide { stack, manager, .. } = &mut *side;
+        let picked = manager.instance_current_lod(stack, instance);
+        if picked.is_err() || picked == manager.instance_lod_count(stack, instance) {
+            return;
+        }
+        if let Some(sphere) = manager.find_sphere_instance(instance) {
+            sphere.set_max_level(max_level);
+            sphere.set_lod_scale(lod_scale);
+        }
+    }
+
     /// `CliAsteroidMergeCubeMesh`: every rock's model is made (with its
     /// material files) and kept hidden; face group 0 of its first part
     /// gives the material (the first rock with one) and the primitive type

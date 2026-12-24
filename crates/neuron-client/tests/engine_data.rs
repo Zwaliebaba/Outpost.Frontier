@@ -3227,3 +3227,84 @@ fn a_waypoint_marker_draws_filled_then_outlined_over_the_depth() {
     );
     assert_eq!(again[0].key.depth, Some((Compare::LessEqual, true)));
 }
+
+/// [`Far`] with so narrow a view that the planet fills it: the sphere's
+/// finest level.
+struct Close;
+
+impl Camera for Close {
+    fn position(&mut self) -> [f32; 3] {
+        Far.position()
+    }
+    fn orientation(&mut self) -> [f32; 9] {
+        Far.orientation()
+    }
+    fn viewport(&mut self) -> [i32; 4] {
+        Far.viewport()
+    }
+    fn half_fov_x_deg(&mut self) -> f32 {
+        Far.half_fov_x_deg()
+    }
+    fn fov_y_deg(&mut self) -> f32 {
+        Far.fov_y_deg()
+    }
+    fn z_near(&mut self) -> f32 {
+        Far.z_near()
+    }
+    fn z_far(&mut self) -> f32 {
+        Far.z_far()
+    }
+    fn aspect(&mut self) -> f32 {
+        Far.aspect()
+    }
+    fn x_scale_over_near(&mut self) -> f64 {
+        10_000.0
+    }
+    fn y_scale_over_near(&mut self) -> f64 {
+        10_000.0
+    }
+    fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+        0
+    }
+    fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+    fn classify_sphere(&mut self, centre: [f32; 3], radius: f32) -> i32 {
+        Far.classify_sphere(centre, radius)
+    }
+    fn view_transform(&mut self) -> [f32; 12] {
+        Far.view_transform()
+    }
+}
+
+/// `SolarSpheresApplyDetail` (PT276): a planet's sphere takes the detail
+/// slider's tessellation level and distance scale; a hull has no sphere.
+#[test]
+fn a_planets_sphere_takes_the_detail_slider() {
+    let Some((mut engine, ship)) = envmap_engine() else {
+        println!("outdir is missing: nothing to run");
+        return;
+    };
+    let planet = engine
+        .create_model_with_materials(
+            b"solar\\planets\\planet_crater\\planet_crater_800.sph",
+            &[b"solar\\planets\\planet_crater\\planet_crater.mat".to_vec()],
+        )
+        .expect("the planet");
+    engine.set_model_visible(ship, false);
+    let triangles = |engine: &mut Engine<RecordingBackend>| {
+        let before = engine.device().backend.draws.len();
+        engine.frame(FrameInput::idle(1.0 / 30.0), &mut Close);
+        engine.device().backend.draws[before..]
+            .iter()
+            .map(|d| d.primitive_count)
+            .sum::<u32>()
+    };
+    let new = triangles(&mut engine);
+    engine.set_model_sphere_detail(ship, 7, 3.0);
+    assert_eq!(triangles(&mut engine), new);
+    engine.set_model_sphere_detail(planet, 7, 3.0);
+    let coarse = triangles(&mut engine);
+    engine.set_model_sphere_detail(planet, 10, 1.0);
+    let fine = triangles(&mut engine);
+    println!("the planet: {new} triangles, {coarse} coarse, {fine} fine");
+    assert!(coarse < new && new < fine, "{coarse} {new} {fine}");
+}
