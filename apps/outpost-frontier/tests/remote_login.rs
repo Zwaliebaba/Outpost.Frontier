@@ -2415,6 +2415,15 @@ fn a_jump_leaves_the_old_system_behind() {
             both(ann, bob, "jump back", 900, |ann, _| {
                 system(ann) == Some(he01)
             });
+            // Her arrival first: the server puts her ship at the hole's exit
+            // with the switch and Bob may see it there for a moment, until
+            // her client's updates from the tunnel move it to where she left
+            // he03 (`StarSystem::add_ship`, `ClientObjDb_UpdateRemotePhysics`).
+            both(ann, bob, "arrival in he01", 400, |ann, _| {
+                let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+                let p = world.get(world.find(a).unwrap()).unwrap().engine.position;
+                (p.x - at.x).hypot(p.z - at.z) < 4000.0
+            });
             both(ann, bob, "sight of Ann", 400, |_, bob| {
                 ships(bob, he01) == (vec![a.min(b), a.max(b)], 2)
             });
