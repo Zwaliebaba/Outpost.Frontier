@@ -535,6 +535,9 @@ pub struct World {
     hand_over: std::collections::BTreeSet<ObjHandle>,
     /// The reaps' hand-overs not yet taken ([`World::take_handed_over`]).
     handed_over: Vec<(ObjHandle, ObjHandle)>,
+    /// The handle each object held for the client is under, by the one the
+    /// server knew it by ([`World::client_handle`]).
+    held_from: BTreeMap<ObjHandle, ObjHandle>,
     /// The objects held for the client, by id, under their new handles.
     held: BTreeMap<u32, ObjHandle>,
     /// The destroyed objects whose death the client has begun
@@ -711,6 +714,7 @@ impl World {
             always_update: Vec::new(),
             hand_over: std::collections::BTreeSet::new(),
             handed_over: Vec::new(),
+            held_from: BTreeMap::new(),
             held: BTreeMap::new(),
             client_taken: std::collections::BTreeSet::new(),
             landing: Vec::new(),
@@ -1440,6 +1444,15 @@ impl World {
         std::mem::take(&mut self.handed_over)
     }
 
+    /// The handle the client's own pointer to an object leads to: `h`, or
+    /// the one the object is held under for the client once the server's
+    /// reap handed it over (O64). The reference's client points at the
+    /// `CObject` itself, which that destroy leaves where it is.
+    #[must_use]
+    pub fn client_handle(&self, h: ObjHandle) -> ObjHandle {
+        self.held_from.get(&h).copied().unwrap_or(h)
+    }
+
     /// The new handle of the object held for the client with id `id`
     /// (O64); none for an object not held.
     #[must_use]
@@ -1478,6 +1491,7 @@ impl World {
         };
         self.held.remove(&id);
         self.landing.retain(|&x| x != h);
+        self.held_from.retain(|_, new| *new != h);
         let system = self.objects.get(h).map(|o| o.physical.system);
         self.remove_now(h);
         if let Some(system) = system {
@@ -1608,6 +1622,7 @@ impl World {
         }
         self.held.insert(id, new);
         self.handed_over.push((h, new));
+        self.held_from.insert(h, new);
     }
 
     /// Removes an object at once, as the reap does.
