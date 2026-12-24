@@ -9,6 +9,10 @@
 //! - [`plain_ms`], look-ups and sums that use none of the game's code.
 //!
 //! Do not change either: the multiples before and after would not compare.
+//!
+//! [`Beat`] is a small part of the second piece, timed once a second while
+//! the pilots fly. A shared machine can be slow for a minute; then the beat
+//! is slow with the server's frames, and otherwise the server alone.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -115,10 +119,23 @@ fn middle_ms(mut piece: impl FnMut() -> Duration) -> f64 {
 /// a core's own cache: with one of 6 MB the time doubled now and then on the
 /// same machine, as its cache is shared with others.
 pub fn plain_ms() -> f64 {
-    const COUNT: u32 = 10_000;
     /// The rounds of one timing.
     const ROUNDS: u32 = 400;
-    let next = |n: u32| n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    let map = positions();
+    let look_up = || look_up(&map, COUNT * ROUNDS);
+    middle_ms(look_up) * 100_000.0 / f64::from(COUNT * ROUNDS)
+}
+
+/// The positions in the map.
+const COUNT: u32 = 10_000;
+
+type Positions = BTreeMap<u32, [[f64; 3]; 2]>;
+
+fn next(n: u32) -> u32 {
+    n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+}
+
+fn positions() -> Positions {
     let mut n = 1;
     let mut map = BTreeMap::new();
     while map.len() < COUNT as usize {
@@ -126,19 +143,34 @@ pub fn plain_ms() -> f64 {
         let at = [f64::from(n >> 16), f64::from(n & 0xffff), f64::from(n >> 8)];
         map.insert(n >> 4, [at, at]);
     }
-    let look_up = || {
-        let start = Instant::now();
-        let mut sum = 0.0;
-        let mut n = 1;
-        for i in 0..COUNT * ROUNDS {
-            // The keys in the order they were made, again and again.
-            n = if i % COUNT == 0 { next(1) } else { next(n) };
-            if let Some([a, _]) = map.get(&(n >> 4)) {
-                sum += (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-            }
+    map
+}
+
+fn look_up(map: &Positions, times: u32) -> Duration {
+    let start = Instant::now();
+    let mut sum = 0.0;
+    let mut n = 1;
+    for i in 0..times {
+        // The keys in the order they were made, again and again.
+        n = if i % COUNT == 0 { next(1) } else { next(n) };
+        if let Some([a, _]) = map.get(&(n >> 4)) {
+            sum += (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
         }
-        assert!(std::hint::black_box(sum) > 0.0);
-        start.elapsed()
-    };
-    middle_ms(look_up) * 100_000.0 / f64::from(COUNT * ROUNDS)
+    }
+    assert!(std::hint::black_box(sum) > 0.0);
+    start.elapsed()
+}
+
+/// One and a half milliseconds or so of [`plain_ms`]'s work.
+pub struct Beat(Positions);
+
+impl Beat {
+    pub fn new() -> Self {
+        Self(positions())
+    }
+
+    /// A hundred thousand look-ups in milliseconds, from a fifth of them.
+    pub fn ms(&self) -> f64 {
+        look_up(&self.0, 2 * COUNT).as_secs_f64() * 1000.0 * 5.0
+    }
 }

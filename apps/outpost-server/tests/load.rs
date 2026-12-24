@@ -16,7 +16,8 @@
 //!
 //! It prints the run's figures and writes them to `summary.txt`, among them
 //! the times of two fixed pieces of work before and after, for comparing
-//! machines. It also writes `server.json` once the server runs (its
+//! machines, and of a small one once a second, which shows a minute in which
+//! the machine itself was slow. It also writes `server.json` once the server runs (its
 //! address, fingerprint and both process ids), the server's own `server_load.jsonl`
 //! (`neuron_server::load`), `pilots.jsonl` (a line a second) and
 //! `server.log`. A file `stop` in the folder ends the run early.
@@ -760,6 +761,25 @@ fn machine(when: &str, [flight, plain]: [f64; 2], mean: f64) -> String {
     )
 }
 
+/// The machine while the pilots flew: the seconds' [`yardstick::Beat`]s, the
+/// one in the middle and the slowest minute's mean, with its start.
+fn beats(seconds: &[(f32, f64)]) -> String {
+    let mean = |part: &[(f32, f64)]| part.iter().map(|b| b.1).sum::<f64>() / part.len() as f64;
+    let mut sorted: Vec<f64> = seconds.iter().map(|b| b.1).collect();
+    sorted.sort_by(f64::total_cmp);
+    let slowest = seconds
+        .chunks(60)
+        .map(|minute| (minute[0].0, mean(minute)))
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let (Some(middle), Some((at, slowest))) = (sorted.get(sorted.len() / 2), slowest) else {
+        return String::new();
+    };
+    format!(
+        "the machine meanwhile, once a second: the fixed look-ups {middle:.2} ms in the middle, \
+         {slowest:.2} ms in the mean of the slowest minute, from {at:.0} s on\n"
+    )
+}
+
 /// The run in a few lines: the frames from `from`, the record's first line
 /// with all pilots in space, to `to`, and the queues of the whole run.
 fn summary(record: &str, from: usize, to: usize, slow: &[(u32, u32)]) -> String {
@@ -849,6 +869,20 @@ fn the_summary_reads_the_record() {
 }
 
 #[test]
+fn the_beats_show_the_slow_minute() {
+    let seconds: Vec<(f32, f64)> = (0..300)
+        .map(|t| (t as f32, if (120..180).contains(&t) { 9.0 } else { 6.0 }))
+        .collect();
+    assert_eq!(
+        beats(&seconds),
+        "the machine meanwhile, once a second: the fixed look-ups 6.00 ms in the middle, 9.00 ms \
+         in the mean of the slowest minute, from 120 s on\n"
+    );
+    assert_eq!(beats(&[]), "");
+    assert!(yardstick::Beat::new().ms() > 0.0);
+}
+
+#[test]
 fn the_server_carries_its_pilots() {
     let Some(root) = data_root("the load run") else {
         return;
@@ -935,11 +969,16 @@ fn the_server_carries_its_pilots() {
     let (mut full, mut seen, mut ended) = (None, 0, None);
     let recorded = || std::fs::read_to_string(dir.join("server_load.jsonl")).expect("the record");
     let (mut steady, mut ramp) = (0, 0.0);
+    let (beat, mut machine_beats) = (yardstick::Beat::new(), Vec::new());
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let there = joined.load(Ordering::Relaxed) as usize;
         let updates = shared.tally.updates.load(Ordering::Relaxed);
-        let line = pilots_line(&shared, there, updates, &mut seen);
+        let mut line = pilots_line(&shared, there, updates, &mut seen);
+        let ms = beat.ms();
+        line.pop();
+        let _ = write!(line, ",\"beat\":{ms:.2}}}");
+        machine_beats.push((shared.time(), ms));
         writeln!(record, "{line}").expect("pilots.jsonl");
         let failed = shared.tally.failed.load(Ordering::Relaxed);
         if there + failed as usize >= settings.pilots && full.is_none() {
@@ -970,6 +1009,7 @@ fn the_server_carries_its_pilots() {
          {ramp:.0} s\n{}",
         summary(&record, steady, record.lines().count(), &lock(&shared.slow))
     );
+    text += &beats(&machine_beats);
     print!("{text}");
     std::fs::write(dir.join("summary.txt"), &text).expect("summary.txt");
 
