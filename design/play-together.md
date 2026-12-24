@@ -97,6 +97,9 @@ not in its guest network.
 - **Players cannot hurt each other** as the server comes. Whoever wants to
   fight sets `allow_pvp = true` in `OutpostServer.toml` and starts the server
   again.
+- **When your ship is destroyed** you come back to the last base. The goods in
+  your hold are lost, also for whoever destroyed you; the ship, what is
+  mounted on it, ammunition, repair kits, batteries and money stay.
 - **Chat:** a line as you type it goes to the players near you, `/s` before it
   sends it to everybody in the system. `/u`, to everybody on the server, works
   only for administrators, and the game does not say so; at the server's

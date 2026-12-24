@@ -4999,3 +4999,97 @@ fn a_shot_ring_ends_a_ride_through_a_lane() {
     });
     let _ = fs::remove_dir_all(server);
 }
+
+/// What a player keeps whose ship another player destroys: the gun bought
+/// just before the launch and the kits, not the goods, which are lost and
+/// not left in space (`PlayerData_ReloadShipData`, `EqObj::destroy`). The
+/// money stays.
+#[test]
+fn a_destroyed_player_loses_the_goods_and_keeps_the_guns() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-goods-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let launch = |g: &mut Game<'_, '_>| {
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+        let mut left = count + 1;
+        both(ann, bob, "wait", count + 1, |_, _| {
+            left -= 1;
+            left == 0
+        });
+    };
+    let install = real_clients::install_dir(&server, false);
+    let remote = Remote::real_in(install, server.clone(), 1);
+    run("ann", remote, |ann, _| {
+        to_the_server_page(ann);
+        ann.load_into_the_base_as("Ann");
+        ann.stand_in_the_base();
+        ann.frames(30);
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            to_the_server_page(bob);
+            bob.load_into_the_base_as("Bob");
+            bob.stand_in_the_base();
+            bob.frames(30);
+            {
+                let link = bob.cx.core.link.as_ref().unwrap();
+                let id = link.receiver.login.connection_id;
+                let mut remote = ann.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                logic.logic.server_world.forbid_pvp = false;
+                game_logic::api::player::adjust_cash(&mut logic.cx(), id, 100_000).unwrap();
+            }
+            let trader = Dealer::open(bob, 1, 0);
+            assert!(trader.buy_good(bob, "commodity_oxygen") < 0);
+            let dealer = Dealer::open(bob, 3, 0);
+            let weapons = dealer.window(bob, false).filter_weapons;
+            dealer.click(bob, false, weapons);
+            assert!(dealer.buy_good(bob, "missile01_mark01") < 0);
+            let has = |g: &Game<'_, '_>, name: &str| {
+                let arch = create_id(name.as_bytes());
+                let hold = hold(g).into_iter().filter(|i| i.0 == arch);
+                hold.map(|i| i.1).sum::<i32>()
+            };
+            let all = ["missile01_mark01", "ge_s_repair_01", "commodity_oxygen"];
+            assert_eq!(all.map(|name| has(bob, name)), [1, 3, 1]);
+            launch(ann);
+            launch(bob);
+            wait(ann, bob, 300);
+            let place = Vector::new(15000.0, 3000.0, -25000.0);
+            put(ann, place, Vector::ZERO);
+            let ahead = Vector::new(place.x, place.y, place.z - 200.0);
+            put(bob, ahead, Vector::ZERO);
+            wait(ann, bob, 60);
+            let (b, money) = (bob.ship(), purse(bob));
+            let there = |g: &Game<'_, '_>| {
+                let world = g.cx.core.session.as_ref().unwrap().world_ref();
+                world.find(b).is_some()
+            };
+            for _ in 0..200 {
+                if !there(ann) && !there(bob) {
+                    break;
+                }
+                shoot(ann, b);
+                wait(ann, bob, 4);
+            }
+            assert!(!there(ann) && !there(bob), "destroyed");
+            wait(ann, bob, 60);
+            let world = ann.cx.core.session.as_ref().unwrap().world_ref();
+            let objects = world.objects_in(create_id(b"he01")).into_iter();
+            let mut objects = objects.filter_map(|h| world.get(h));
+            assert!(!objects.any(|o| o.kind == ObjectKind::Loot));
+
+            bob.respawn();
+            assert_eq!(all.map(|name| has(bob, name)), [1, 3, 0]);
+            assert_eq!(purse(bob), money);
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
