@@ -3904,6 +3904,15 @@ where
         star_sys_rings(app, fields, &mut link.receiver.objects.rand, dt);
         field_rocks(app, link, world, fields);
         star_sys_asteroids(app, link, world, ship, fields, dt);
+        app.effect_refs.follow_fields(
+            &fields.fields,
+            &mut link.receiver.objects,
+            &crate::effect_refs::RefsCx {
+                world,
+                data: &app.weapon_data,
+            },
+            &mut *weapons.fx,
+        );
         rock_effects(app, link, world, fields, &mut weapons);
     }
     let mut player_ship = crate::player_behavior::PlayerShip {
