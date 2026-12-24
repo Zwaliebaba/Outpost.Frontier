@@ -1397,6 +1397,7 @@ fn scenarios_against_the_oracle() {
     let oracle = std::env::var_os("OUTPOST_ORACLE_DIR").map(PathBuf::from);
     let mut summary = String::new();
     let mut gross = Vec::new();
+    let mut judged = 0;
     for path in scenario_files() {
         let Some(s) = parse(&path) else {
             let _ = writeln!(summary, "{}: does not parse", path.display());
@@ -1487,6 +1488,7 @@ fn scenarios_against_the_oracle() {
                 let _ = writeln!(summary, "{}: no oracle tick.jsonl", s.name);
                 break 'run;
             };
+            judged += usize::from(without_server.is_none());
             let theirs = &their_run.states;
             for (name, ours_states) in ours {
                 let Some(their_states) = theirs.get(name) else {
@@ -1581,6 +1583,7 @@ fn scenarios_against_the_oracle() {
     print!("{summary}");
     if let Some(dir) = &oracle {
         let _ = fs::write(dir.join("rust-scenario-replay.txt"), &summary);
+        assert!(judged > 0, "no scenario's run in {}", dir.display());
     }
     assert!(gross.is_empty(), "gross divergence: {gross:?}\n{summary}");
 }

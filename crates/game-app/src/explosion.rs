@@ -369,13 +369,13 @@ impl ExplodeAction {
                         .unwrap_or_default()
                         .to_vec();
                     let arch = cx.world.get(p).map_or(0, |o| o.archetype);
-                    (name, arch, cx.world.object_radius_r(p).0)
+                    (name, arch, cx.world.physical_radius_r(p).0)
                 })
                 .collect(),
         };
         let group = cx.world.collision_group(self.owner);
         for piece in pieces {
-            if !below(0.0, cx.world.object_radius_r(piece).0) {
+            if !below(0.0, cx.world.physical_radius_r(piece).0) {
                 cx.world.destroy(piece, 0);
                 continue;
             }
@@ -433,7 +433,7 @@ impl ExplodeAction {
         let Some(db) = cx.debris else {
             return;
         };
-        let mut spawn_radius = cx.world.object_radius_r(self.owner).0;
+        let mut spawn_radius = cx.world.physical_radius_r(self.owner).0;
         if self.arch.innards_debris_radius > 0.0 {
             spawn_radius = self.arch.innards_debris_radius;
         }

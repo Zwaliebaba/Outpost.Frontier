@@ -429,6 +429,15 @@ impl TextControl {
         self.text.set_number_text(ui, format);
     }
 
+    /// `FontStringChildCount` of the string with its present text, laid out
+    /// now: for a window that places the control by its lines as it draws,
+    /// where the reference lays a string out at any time (D437). The count
+    /// property 0x21 answers with follows.
+    pub fn measure_lines(&mut self, ui: &mut Ui, host: &mut dyn DrawHost) -> i32 {
+        self.line_count = i32::try_from(self.text.child_count(ui, host)).unwrap_or(i32::MAX);
+        self.line_count
+    }
+
     /// `SetWidth`.
     pub fn set_width(&mut self, ui: &mut Ui, id: NodeId, width: f32) {
         self.width = width;

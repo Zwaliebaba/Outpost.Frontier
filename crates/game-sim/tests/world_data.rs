@@ -9,7 +9,7 @@ use game_sim::equip::{EquipKind, types};
 use game_sim::object::world::{ShipSpawn, WorldConfig, WorldEvent};
 use game_sim::object::{Command, ObjHandle, ObjectKind, World};
 use neuron_core::id::create_id;
-use neuron_core::math::{Matrix, Vector};
+use neuron_core::math::{Matrix, Transform, Vector};
 use neuron_core::physics::StepMode;
 
 fn speed(v: Vector) -> f64 {
@@ -457,7 +457,7 @@ fn an_exploded_ships_damage_caps_shatter_with_its_hull() {
         "then the three caps"
     );
     for &p in &pieces[8..] {
-        assert!(world.object_radius_r(p).0 > 0.0, "a cap has a radius");
+        assert!(world.physical_radius_r(p).0 > 0.0, "a cap has a radius");
     }
 }
 
@@ -548,8 +548,8 @@ fn a_welded_damage_cap_measures_and_splits_at_its_own_size() {
         .filter(|h| !before.contains(h))
         .collect();
     assert_eq!(caps.len(), 3, "its three damage caps");
-    let (ship_radius, _) = world.object_radius_r(ship);
-    let radii: Vec<f32> = caps.iter().map(|&c| world.object_radius_r(c).0).collect();
+    let (ship_radius, _) = world.physical_radius_r(ship);
+    let radii: Vec<f32> = caps.iter().map(|&c| world.physical_radius_r(c).0).collect();
     for &r in &radii {
         assert!(
             r > 0.0 && r < ship_radius * 0.5,
@@ -660,6 +660,49 @@ fn a_blast_damages_shield_then_hull() {
         after < before,
         "the hull takes damage once the shield is down"
     );
+}
+
+/// An object without a physics body (`CObject::get_physical_radius_r`,
+/// `common_cobject.cpp:540`) is as large as its instance tree, and an
+/// explosion, which asks the physics, does not find it.
+#[test]
+fn an_object_without_a_body_has_its_models_sphere() {
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: nothing to measure");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let at = Vector::new(100.0, 200.0, 300.0);
+    let ship = fighter(&mut world, system, at);
+    let (with_body, _) = world.physical_radius_r(ship);
+    let instance = world.get(ship).unwrap().engine.instance;
+    let (radius, centre) = world.instance_extent(instance, 0);
+    let before = world.inspect(ship).unwrap().hit_pts;
+    if let Some(eq) = world.get_mut(ship).and_then(|o| o.equipped.as_deref_mut()) {
+        for e in eq.equipment.iter_mut() {
+            if let EquipKind::Shield(s) = &mut e.kind {
+                s.online = false;
+            }
+        }
+    }
+    world.get_mut(ship).unwrap().physical.body = None;
+    let (seen, place) = world.physical_radius_r(ship);
+    assert_eq!(seen, radius);
+    assert!(seen > with_body / 4.0, "{seen} beside {with_body}");
+    let frame = Transform::new(Matrix::IDENTITY, at);
+    assert_eq!(place, neuron_core::math::transform_xform(&frame, centre));
+    let blast = game_sim::object::damage::Blast {
+        position: at,
+        radius: 60.0,
+        hull_damage: 400.0,
+        energy_damage: 0.0,
+    };
+    world.explode(system, &blast, 0, None);
+    assert_eq!(world.inspect(ship).unwrap().hit_pts, before);
 }
 
 /// The first shield of an equipped object: its hit points.

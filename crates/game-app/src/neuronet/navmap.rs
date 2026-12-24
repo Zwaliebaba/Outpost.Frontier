@@ -14,13 +14,9 @@
 //! between the waypoints and the best path with the "clear all" button),
 //! over what the window's owner gives it ([`NavMapInput`]).
 //!
-//! Left for later (D1170): the map itself (its meshes, items, jump links,
-//! trade lanes, zones, terrain and labels, `LoadMapResources`,
-//! `BuildSystemItems` and `PlaceItems`, the universe view), the draw, the
-//! mouse (the objective rows' scroll and clicks among it), the hover tips,
-//! the zoom and the transitions, the mission filter's zones, the
-//! route-changed refresh and the slide's sound. The briefing's mode (its text, its continue button and event
-//! 0xf) is ported.
+//! The map itself (its items, links, zones, terrain and labels, the views
+//! and their transitions) is [`map`]'s; the mouse, the object tools, the
+//! hover tips and the briefing's mode are here.
 
 use neuron_client::text::rdl::{RdlNode, RenderDisplayList, append_text_maybe_markup};
 use neuron_client::ui::children::{
@@ -28,14 +24,14 @@ use neuron_client::ui::children::{
     create_static_control, create_text_control, create_ui_scroll, create_wire_button_control,
     create_wire_static_control,
 };
-use neuron_client::ui::control::{WinControl, base, cursor_ray_inline};
+use neuron_client::ui::control::{WinControl, base, cursor_ray_inline, ray_hits_box};
 use neuron_client::ui::controls::rich_text_win::RichTextWin;
 use neuron_client::ui::controls::text_control::TextControlWidget;
 use neuron_client::ui::factory::Factory;
 use neuron_client::ui::message::MouseButton;
 use neuron_client::ui::pulse::palette;
 use neuron_client::ui::tree::{DrawHost, NodeId, Payload, Property, Ui, VISIBLE, Widget};
-use neuron_core::math::Vector;
+use neuron_core::math::{Transform, Vector};
 
 use super::arrival_text::{char_upper, format_strings, ids_text};
 use super::news::fmt_sprintf;
@@ -74,6 +70,8 @@ const ZONE_KEY: u32 = 0x8000_0000;
 const GROUP_KEY: u32 = 0x4000_0000;
 /// `kNavMapGroupPollSeconds`.
 const GROUP_POLL_SECONDS: f32 = 30.0;
+/// `kNavMapNoBestPathSeconds`.
+const NO_BEST_PATH_SECONDS: f32 = 8.0;
 /// `ShowInfoCard`'s title style.
 const INFO_TITLE_STYLE: u16 = 0xf64;
 /// The universe view's title, "Universe".
@@ -333,6 +331,9 @@ pub struct NavMapInput {
     /// `G_bNavMapRouteChanged` as the count of its raises
     /// ([`crate::best_path::BestPaths::route_generation`]).
     pub route_generation: u32,
+    /// The server's best-path answers so far, and the last one's no-path
+    /// byte (`G_bNavMapNoBestPath`).
+    pub best_path_answer: (u32, u8),
     /// The objects of the player's system as `BuildSystemItems` reads them
     /// (read once per system by the client), `None` without the system.
     pub system: Option<std::rc::Rc<NavMapSystem>>,
@@ -1179,13 +1180,13 @@ impl Controls {
             0x55b,
         );
         hide(ui, c.friendly_filter, true);
-        // The object tools (each mesh's rotation scaled by 1.7 on its
-        // engine instance: D1170).
+        // The object tools, each mesh's rotation scaled by 1.7
+        // (`ScaleToolButtonMesh`).
         let tool_half = v(0.02, 0.02, 0.0);
         let zoom_position = v(0.25, 0.298, 0.0);
         let waypoint_position = v(-0.68, 0.228, 0.0);
         let tool = |ui: &mut Ui, name: &[u8], file: &str, position: Vector, tooltip: i32| {
-            button(
+            let tool = button(
                 ui,
                 id,
                 name,
@@ -1194,7 +1195,14 @@ impl Controls {
                 position,
                 tool_half,
                 tooltip,
-            )
+            );
+            if let Some(mesh) = tool
+                .and_then(|t| ui.win_control_mut(t))
+                .and_then(|w| w.mesh.as_mut())
+            {
+                map::scale_rotation(&mut **mesh, 1.7);
+            }
+            tool
         };
         c.in_zoom = tool(ui, b"NavMapInZoom", "NAV_zoomin.cmp", zoom_position, 0x4d5);
         c.out_zoom = tool(
@@ -1704,6 +1712,10 @@ pub struct NeuroNetNavMap {
     pub route_seen: u32,
     /// `GroupPollTimer`.
     pub group_poll_timer: f32,
+    /// `+0xc6c`: how long the "no best path" text still shows.
+    pub no_best_path_timer: f32,
+    /// The best-path answers the map has taken.
+    pub answers_seen: u32,
     /// The `ButtonMover` base.
     pub mover: ButtonMover,
     /// The map: its meshes, items, markers and camera (PT22).
@@ -1713,6 +1725,7 @@ pub struct NeuroNetNavMap {
 impl NeuroNetNavMap {
     fn new(input: NavMapInput, statics: NavMapStatics) -> Self {
         Self {
+            answers_seen: input.best_path_answer.0,
             input,
             statics,
             view_mode: 1,
@@ -2003,6 +2016,24 @@ impl NeuroNetNavMap {
         }
     }
 
+    /// `Update`'s "no best path" text (`nn_navmap_update.cpp:1869`): an
+    /// answer without a path shows it for 8 s.
+    fn show_no_best_path(&mut self, ui: &mut Ui) {
+        let (answers, no_path) = self.input.best_path_answer;
+        if std::mem::replace(&mut self.answers_seen, answers) != answers && no_path != 0 {
+            hide(ui, self.c.no_best_path_text, false);
+            self.no_best_path_timer = NO_BEST_PATH_SECONDS;
+        }
+        if self.no_best_path_timer > 0.0 {
+            let left = f64::from(self.no_best_path_timer) - ui.frame_time;
+            self.no_best_path_timer = left as f32;
+            if left <= 0.0 {
+                hide(ui, self.c.no_best_path_text, true);
+                self.no_best_path_timer = 0.0;
+            }
+        }
+    }
+
     /// `RefreshObjectives` (`nn_navmap_panels.cpp:299-433`): up to three
     /// rows of the player's waypoints (`bBestPathObjectives` clear, the
     /// rows in the idle colour) or of the first route's records, shown
@@ -2058,9 +2089,7 @@ impl NeuroNetNavMap {
     /// system view: the rows follow the player's waypoints while there are
     /// some and no best path with a text, else the best path; and on a new
     /// waypoint count the "clear all waypoints" button (hidden without
-    /// waypoints or over the best path) and the rows again. The map's
-    /// waypoint and best-path markers, the mission zones they refresh and
-    /// `BuildJumpLinks` (the universe view's) are D1170's. A changed route
+    /// waypoints or over the best path) and the rows again. A changed route
     /// (`G_bNavMapRouteChanged`) refreshes the rows and the mission info.
     fn follow_objectives(&mut self, ui: &mut Ui) {
         let count = self.input.waypoint_count();
@@ -2274,9 +2303,9 @@ impl NeuroNetNavMap {
     /// `MouseEvent` (`nn_navmap_input.cpp:608`): the left and right
     /// buttons only, the tip hidden; nothing in the legend, info card and
     /// base list modes or outside `ScreenRect`. A press zoomed in arms the
-    /// drag; a release that ended no drag opens the object tools. The
-    /// double click's info card and the debug beam (`Field_0x818`) are
-    /// D1170's.
+    /// drag; a release that ended no drag opens the object tools; a double
+    /// click the info card. The reference never sets the flag of its debug
+    /// beam (`Field_0x818`).
     fn map_mouse_event(&mut self, ui: &mut Ui, id: NodeId, event: MouseButton) -> bool {
         let field0 = event.field0();
         if field0 != -1 && field0 != -2 {
@@ -2334,8 +2363,7 @@ impl NeuroNetNavMap {
     /// remembered, the option bridge at the point, and each tool shown by
     /// what is under the cursor: a waypoint marker (an end of the route,
     /// its target a star), a best-path stop over a star, a star or
-    /// object; then sound 9. A zone under the cursor gives no info yet
-    /// (the zones are D1170's).
+    /// object, or a zone; then sound 9.
     fn show_object_tools(&mut self, ui: &mut Ui, id: NodeId) {
         if self.transition {
             return;
@@ -2823,7 +2851,7 @@ impl NeuroNetNavMap {
     }
 
     /// `SetProperty`'s info tool: the item at the click (markers left
-    /// out), else the zone there (the zones are D1170's).
+    /// out), else the zone there.
     fn info_button(&mut self, ui: &mut Ui, id: NodeId) {
         if let Some(index) = self.map.item_at(self.click_map_pos, true) {
             self.show_item_info_card(ui, id, index);
@@ -3478,7 +3506,7 @@ impl NeuroNetNavMap {
 
     /// `InitialShow`: the map's resources, the system view of the requested
     /// system (`G_NavMapRequestedSystem`, consumed) or else the player's,
-    /// and its name (the universe view is D1170's), the filter row hidden,
+    /// and its name, the filter row hidden,
     /// then the update.
     fn initial_show(&mut self, ui: &mut Ui, id: NodeId) {
         if self.initial_show_done {
@@ -3553,16 +3581,17 @@ impl NeuroNetNavMap {
         .chain([c.info_text])
         .any(|control| shown(ui, control));
         if any != self.side_panels_open {
-            self.slide_side_panels(any);
+            self.slide_side_panels(ui, any);
         }
     }
 
-    /// `SlideSidePanels(open)` (its sound is D1170's): the two side windows
+    /// `SlideSidePanels(open)`: sound 5, and the two side windows
     /// and every panel control between its off-screen place and its own.
-    fn slide_side_panels(&mut self, open: bool) {
+    fn slide_side_panels(&mut self, ui: &mut Ui, open: bool) {
         if open == self.side_panels_open {
             return;
         }
+        ui.services.play_or_rewind_ui_sound_slot(5);
         self.mover.start(SLIDE_SECONDS);
         self.side_panels_open = open;
         let c = self.c.clone();
@@ -3697,13 +3726,23 @@ impl Widget for NeuroNetNavMap {
     fn win_control_mut(&mut self) -> Option<&mut WinControl> {
         Some(&mut self.control)
     }
-    /// `NeuroNetNavMap::HitTest`: `WinControl`'s (the side panels' boxes
-    /// are D1170's).
+    /// `NeuroNetNavMap::HitTest`: `WinControl`'s and, while the side panels
+    /// are open, a box over each of them.
     fn hit_test(&mut self, ui: &mut Ui, id: NodeId, ray: Vector) -> bool {
-        base::hit_test(ui, id, &self.control, ray)
+        if base::hit_test(ui, id, &self.control, ray) {
+            return true;
+        }
+        if !self.side_panels_open {
+            return false;
+        }
+        let mesh = self.control.mesh.as_ref();
+        let transform = mesh.map_or(Transform::IDENTITY, |m| m.transform());
+        [0.54, -0.536].into_iter().any(|x| {
+            let mut panel = transform;
+            panel.translation.x = fadd(panel.translation.x, x);
+            ray_hits_box(v(0.19, 0.28, 0.0), &panel, ray)
+        })
     }
-    /// `NeuroNetNavMap::SetPosition`: `WinControl`'s (the map's own
-    /// position field is the map's, D1170).
     /// `NeuroNetNavMap::SetPosition`: `WinControl::SetPosition`, then
     /// `Field_0x3c8`, the position moved by (0.2, -0.25), whose depth the
     /// labels take.
@@ -4094,6 +4133,7 @@ impl Widget for NeuroNetNavMap {
             rebuild = true;
         }
         self.map.advance_blink(ui.frame_time);
+        self.show_no_best_path(ui);
         // The group's positions, every 30 s (`Update`'s end).
         let poll = ui.frame_time + f64::from(self.group_poll_timer);
         self.group_poll_timer = poll as f32;
@@ -6186,6 +6226,103 @@ mod tests {
         refresh_input(&mut ui, &input);
         update(&mut ui, id);
         assert_eq!(first(&ui).as_deref(), Some("Destroy the convoy"));
+    }
+
+    /// PT156: an answer of the server without a path shows the "no best
+    /// path" text for 8 s; one with a path, and one from before the map
+    /// opened, show nothing.
+    #[test]
+    fn a_missing_best_path_is_told_for_eight_seconds() {
+        let mut ui = strings_ui();
+        let mut input = NavMapInput {
+            best_path_answer: (4, 1),
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, input.clone());
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        ui.frame_time = 1.0;
+        let mut told = |ui: &mut Ui, answer| {
+            input.best_path_answer = answer;
+            refresh_input(ui, &input);
+            update(ui, id);
+            shown(ui, map(ui, id).0.no_best_path_text)
+        };
+        assert!(!told(&mut ui, (4, 1)), "an answer before the map");
+        assert!(!told(&mut ui, (5, 0)), "a path");
+        for second in 1..8 {
+            assert!(told(&mut ui, (6, 1)), "{second}");
+        }
+        assert!(!told(&mut ui, (6, 1)), "after 8 s");
+        assert!(told(&mut ui, (7, 1)), "and again");
+    }
+
+    /// The interface's sound slots as they are asked for.
+    #[derive(Default)]
+    struct Slots(std::rc::Rc<std::cell::RefCell<Vec<u32>>>);
+
+    impl neuron_client::ui::services::UiServices for Slots {
+        fn play_or_rewind_ui_sound_slot(&mut self, slot: u32) {
+            self.0.borrow_mut().push(slot);
+        }
+    }
+
+    /// PT158: the side panels slide with their sound (slot 5), and take the
+    /// clicks on them while they are open.
+    #[test]
+    fn the_side_panels_sound_and_take_their_clicks() {
+        let mut ui = strings_ui();
+        ui.mesh_loader = super::map::tests::ui_with(&[]).0.mesh_loader;
+        let slots = Slots::default();
+        let played = slots.0.clone();
+        ui.services = Box::new(slots);
+        let input = NavMapInput {
+            route: Some(route(&[0xa, 3], TEXT)),
+            ..NavMapInput::default()
+        };
+        let id = window(&mut ui, input);
+        ui.set_position(id, v(0.0, 0.0, -1.0));
+        let hit = |ui: &mut Ui, x: f32| {
+            let mesh = ui.win_control(id).unwrap().mesh.as_ref().unwrap();
+            let at = mesh.transform().translation;
+            let ray = v(at.x + x, at.y + 0.1, at.z);
+            ui.with_widget(id, false, |w, ui| w.hit_test(ui, id, ray))
+        };
+        assert!(hit(&mut ui, 0.2), "the map's own box");
+        assert!(!hit(&mut ui, 0.5) && !hit(&mut ui, -0.5));
+        let _ = ui.send_broadcast(id, 0xef01, 0, 0);
+        for _ in 0..3 {
+            update(&mut ui, id);
+        }
+        assert!(nav(&ui, id).side_panels_open);
+        assert_eq!(*played.borrow(), [5], "once as they open");
+        assert!(hit(&mut ui, 0.5) && hit(&mut ui, -0.5));
+        assert!(!hit(&mut ui, 0.8) && !hit(&mut ui, -0.8));
+    }
+
+    /// PT158: the object tools' meshes are drawn at 1.7 times their size.
+    #[test]
+    fn the_object_tools_are_enlarged() {
+        let (mut ui, _) = super::map::tests::ui_with(&[]);
+        let id = window(&mut ui, NavMapInput::default());
+        let c = nav(&ui, id).c.clone();
+        let size = |b: Option<NodeId>| {
+            let mesh = ui.win_control(b.unwrap()).unwrap().mesh.as_ref().unwrap();
+            mesh.transform().rotation.m[0][0]
+        };
+        let tools = [
+            c.in_zoom,
+            c.out_zoom,
+            c.set_waypoint,
+            c.best_path,
+            c.jump_gate,
+            c.select_object,
+            c.info,
+            c.clear_waypoint,
+        ];
+        for tool in tools {
+            assert_eq!(size(tool), 1.7);
+        }
+        assert_eq!(size(c.universe_button), 1.0);
     }
 
     #[test]

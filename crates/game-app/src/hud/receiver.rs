@@ -685,8 +685,8 @@ impl HudItem for HudReceiverItem {
     fn type_name(&self) -> &'static str {
         "class HUD_Receiver"
     }
-    /// `HUD_Receiver::Init` zeroes both comm inboxes (not ported yet,
-    /// D1115) and answers true.
+    /// `HUD_Receiver::Init` zeroes both comm inboxes, which are
+    /// [`super::comm`]'s and emptied there, and answers true.
     fn init(&mut self, _ui: &mut Ui) -> bool {
         true
     }

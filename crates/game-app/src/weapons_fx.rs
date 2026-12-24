@@ -767,11 +767,11 @@ impl WeaponsFx {
                 .launcher_projectile(h, id)
                 .filter(|p| p.requires_ammo)
             && let Some(state) = cx.player_state.as_deref_mut()
-            && let Some(item) = state
-                .equipment
-                .iter()
-                .find(|e| e.arch_id == munition.nickname)
-                .map(|e| e.id)
+            && let Some(item) = crate::receiver::player_equipment::first_non_mission(
+                &state.equipment,
+                munition.nickname,
+            )
+            .map(|e| e.id)
         {
             let per_fire = cx
                 .world
@@ -1021,7 +1021,7 @@ impl WeaponsFx {
     /// `CliLauncherPlayMuzzleFx`'s particle flash: the launcher's companion
     /// `flash_particle_name` at barrel 0, replacing the previous one. From
     /// the cockpit camera the player's own launcher makes a light instead
-    /// (D1406), which is not here.
+    /// ([`Self::muzzle_light`]).
     fn play_muzzle(&mut self, cx: &mut FireCx<'_>, h: ObjHandle, id: SubObjId) {
         let Some(info) = launcher_info(cx.world, h, id) else {
             return;
@@ -1247,6 +1247,22 @@ impl WeaponsFx {
                 });
             }
             self.bolts.push(bolt);
+        }
+    }
+
+    /// The bolt `shot` struck something (`FClientBeamGameobj::Slot194`'s
+    /// `BeamEffectSetHitFlags`): its beam then ends with it in the frame's
+    /// [`Self::sweep`]. The beam of a bolt that struck nothing fades over
+    /// 0.3 s where it was.
+    pub fn mark_hit(&self, shot: ObjHandle, on_player: bool, effects: &mut SpaceEffects) {
+        let beam = self
+            .bolts
+            .iter()
+            .find(|b| b.handle == shot)
+            .and_then(|b| b.beam.beam_alloc)
+            .and_then(|id| effects.beams.get_mut(id));
+        if let Some(beam) = beam {
+            beam.set_hit_flags(true, on_player);
         }
     }
 

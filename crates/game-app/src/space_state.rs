@@ -403,6 +403,7 @@ where
     if let Some(r) = link.receiver.login.selected.as_mut() {
         r.system_id = system;
     }
+    crate::login::mark_system_visited(link, world, system);
     let ship_id = link.receiver.player.character_id;
     let ship = link
         .receiver
@@ -643,6 +644,7 @@ fn player_spawn_equipment(
             desc.health = e.health;
             desc.id = e.id;
             desc.equipped = e.equipped;
+            desc.mission = crate::receiver::player_equipment::is_mission(e);
             let name = e.hardpoint.strip_suffix(&[0]).unwrap_or(&e.hardpoint);
             if name.is_empty() {
                 desc.make_internal(world.strings());
@@ -2683,6 +2685,8 @@ pub struct SpaceApp {
     pub flashes: crate::camera_particles::CameraFlashes,
     /// The ships' burns in an atmosphere.
     pub atmosphere: crate::atmosphere::AtmosphereBurns,
+    /// The sounds of the ships' thrusters.
+    pub thruster_sounds: crate::thruster_sound::ThrusterSounds,
     /// The trade lanes' companions (D1726).
     pub lane_effects: crate::lane_effects::LaneEffects,
     /// What they read.
@@ -2904,6 +2908,7 @@ impl SpaceApp {
             fuses: crate::client_fuse::ClientFuses::default(),
             flashes: crate::camera_particles::CameraFlashes::default(),
             atmosphere: crate::atmosphere::AtmosphereBurns::default(),
+            thruster_sounds: crate::thruster_sound::ThrusterSounds::default(),
             lane_effects: crate::lane_effects::LaneEffects::default(),
             weapon_data: crate::weapons_fx::WeaponData::default(),
             nebulae: None,
@@ -3449,10 +3454,7 @@ impl SpaceApp {
 /// - A requested leave: 6.
 ///
 /// The active camera's update is the chase camera's own solve when it is
-/// `third_person`, the cockpit camera's when it is `first_person`; the other cameras' motion, and every camera's draw,
-/// are not here yet (P5.4b), nor the docking and lights passes, the sound
-/// mixer, the fade, the reap, the pending system switch's jump and the
-/// player's last position.
+/// `third_person`, the cockpit camera's when it is `first_person`.
 ///
 /// [`PlayerState::space_next_state`]: crate::receiver::PlayerState::space_next_state
 #[allow(clippy::too_many_arguments)]
@@ -3537,6 +3539,17 @@ where
         link.receiver.objects.listener = app.cameras.active_camera().map(|c| c.camera.world_pos);
         // The ships in an atmosphere (`FClientShipGameobj::update`).
         atmosphere_burns(app, link, world, &mut weapons);
+        // Their thrusters' sounds (the same update, after the burn).
+        app.thruster_sounds
+            .update(&mut crate::thruster_sound::ThrusterCx {
+                world: &*world,
+                objects: &link.receiver.objects,
+                fx: &mut *weapons.fx,
+                player_id: link.receiver.player.character_id,
+                connection: player,
+                first_person: app.cameras.active()
+                    == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
+            });
         // The objects' fuses burn (`FClientEquippedObj::update`'s last
         // pass, in `ClientObjDb_UpdateAll`), before the frame's physics and
         // collisions, whose hit effects come after them (D2031).
@@ -5095,6 +5108,16 @@ fn frame_hits<T>(
             rock_hit(app, link, world, weapons, fields, &hits.rocks[i]);
             continue;
         }
+        let player = link
+            .receiver
+            .objects
+            .find(link.receiver.player.character_id, 1)
+            .and_then(|(_, o)| o.handle);
+        if let crate::space_frame::FrameHit::Munition(i) = *call {
+            let hit = &hits.munitions[i];
+            let on_player = player == Some(hit.target);
+            app.weapons.mark_hit(hit.shot, on_player, &mut app.effects);
+        }
         let mut rng = link.receiver.objects.rand.clone();
         let mut cx = crate::hit_effects::HitCx {
             world: &*world,
@@ -5105,11 +5128,7 @@ fn frame_hits<T>(
             fx: &mut *weapons.fx,
             options: weapons.options,
             rng: &mut rng,
-            player: link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle),
+            player,
             surface_hits: app.surface_hits,
             splash_hits: app.splash_hits,
             rock_effects: &mut app.rock_effects,
@@ -5388,6 +5407,7 @@ pub fn sweep_weapons<T, S>(
         session.world_ref(),
         weapons.fx,
     );
+    app.thruster_sounds.follow(session.world_ref(), weapons.fx);
 }
 
 /// The frames of the instances the effects' sounds are attached to, for
