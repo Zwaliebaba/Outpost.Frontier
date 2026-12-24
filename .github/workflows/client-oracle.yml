@@ -632,7 +632,8 @@ jobs:
           # D1428's sun effects: SpaceSave with the player 20 km from he01's sun (at the origin),
           # facing it a little off the middle of the screen, outside its death zone (10 km) and
           # every field and nebula. The runner's own options leave SunEffect at 0, which draws no
-          # corona, no spines and no lens flare; the owner's have it at 1.
+          # corona, no spines and no lens flare; the owner's have it at 1. In group 1, as group 4
+          # already carries the later runs (wr1, jg1, sp3 to sp13 and others).
           SpaceSave '3000,3800,19500'
           $result += RunOracle 'sun1' 'nebula_edge.txt' 'none'
           $script:perfFile = $null
