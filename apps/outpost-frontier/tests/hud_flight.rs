@@ -4930,7 +4930,8 @@ fn the_ship_dealer_locks_by_the_level_the_server_answers() {
 /// The wide comparison run's script (`wide_screen.txt`, 1600x900) through the
 /// whole client from a save in space: each line runs, the clicks find the
 /// contact list's button left of the 4:3 middle and the bar's right of it,
-/// and the panel opens and closes by them.
+/// the panel opens and closes by them, and the navigation map zooms in and
+/// changes to the universe.
 #[test]
 fn the_wide_comparison_script_runs_through_the_whole_client() {
     if !outdir().join("data").is_dir() {
@@ -4941,7 +4942,7 @@ fn the_wide_comparison_script_runs_through_the_whole_client() {
     let start = MissionStart::Space {
         system: "he01",
         pos: [-33267, 0, -26300],
-        rotate: [0, 0, 0],
+        rotate: [0, 90, 0],
     };
     let made = mission_user(&dir, (7, 2), &start, &[]);
     let run = run_client("wide_screen.txt", "ws1", &made);
@@ -4952,6 +4953,9 @@ fn the_wide_comparison_script_runs_through_the_whole_client() {
     };
     let failed: Vec<_> = records("script")
         .filter(|l| !l.contains("\"ok\":true"))
+        // The interface's cursor is put there; the machine's has no window
+        // here.
+        .filter(|l| !l.contains("\"text\":\"cursor 700 330\""))
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(!run.session.iter().any(|l| l.contains("\"timeout\"")));
@@ -4966,7 +4970,7 @@ fn the_wide_comparison_script_runs_through_the_whole_client() {
     };
     let (contacts, button) = (cursor("AllFilterButton"), cursor("NNInventoryButtonRoot"));
     assert!(contacts < 250 && button > 1400, "{contacts}, {button}");
-    let shows = |label: &str| {
+    let shows = |label: &str, name: &str| {
         let label = format!("\"label\":\"{label}\"");
         records("dump")
             .find(|l| l.contains(&label))
@@ -4974,13 +4978,22 @@ fn the_wide_comparison_script_runs_through_the_whole_client() {
             .and_then(|l| l.split([',', '}']).next())
             .map(|n| {
                 let dump = format!("\"dump\":{n},");
+                let name = format!("\"name\":\"{name}\"");
                 run.tree
                     .iter()
-                    .any(|l| l.contains(&dump) && l.contains("\"Inventory_Close\""))
+                    .any(|l| l.contains(&dump) && l.contains(&name) && l.contains("\"vis\":true"))
             })
             .expect("the dump")
     };
-    assert!(!shows("wide-contacts") && shows("wide-panel") && !shows("wide-panel-closed"));
+    let panel = |label| shows(label, "Inventory_Close");
+    assert!(!panel("wide-contacts") && panel("wide-panel") && !panel("wide-panel-closed"));
+    // The map: the tool at the click zooms in, which leaves the grid's
+    // column E outside; then the universe with the houses' names (PT249).
+    assert!(shows("wide-map", "NavMapInZoom") && shows("wide-map", "NavMapGridLetterE"));
+    let zoomed = "wide-map-zoomed";
+    assert!(shows(zoomed, "NavMapGridLetterC") && !shows(zoomed, "NavMapGridLetterE"));
+    let houses = |label| shows(label, "NavMapHelionLabel");
+    assert!(!houses(zoomed) && houses("wide-map-universe"));
 }
 
 /// PT215 in the whole client: Escape in a base finishes the room camera's

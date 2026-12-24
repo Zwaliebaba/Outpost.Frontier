@@ -82,4 +82,4 @@ port-sp7   point_battle.txt       sp7   battle-end  space,battle-end  iclient,fa
 port-sp13  point_hole.txt         sp13  arrival     space,arrival  iclient,fade,mission
 #
 # PT221 (stream D, 2026-12-24): port-ws1 to the end of wide_screen.txt, a 1600x900 surface.
-port-ws1   wide_screen.txt        ws1   wide-panel-closed  wide-load-page,wide-space,wide-contacts,wide-panel-opening,wide-panel,wide-panel-closing,wide-panel-closed  iclient,fade
+port-ws1   wide_screen.txt        ws1   wide-map-universe  wide-load-page,wide-space,wide-contacts,wide-panel-opening,wide-panel,wide-panel-closing,wide-panel-closed,wide-map,wide-map-zooming,wide-map-zoomed,wide-map-switching,wide-map-universe  iclient,fade

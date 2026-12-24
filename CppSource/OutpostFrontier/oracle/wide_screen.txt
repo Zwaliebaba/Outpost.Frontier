@@ -40,4 +40,25 @@ dump wide-panel-closing
 wait 60
 dump wide-panel-closed
 
+# The navigation map (PT249): a click left of and above its middle, the zoom tool that appears
+# there, and the zoom of 1.5 s half way and at its end, with the names on their objects. Then the
+# universe view, 0.2 s into its change of 0.4 s and after it, with the player's marker, which does
+# not turn with the ship: the save's ship does not head north.
+command USER_NAV_MAP
+wait 120
+cursor 700 330
+click NeuroNetNavMap
+wait 10
+dump wide-map
+clickat NavMapInZoom
+wait 22
+dump wide-map-zooming
+wait 60
+dump wide-map-zoomed
+clickat NavMapUniverseButton
+wait 6
+dump wide-map-switching
+wait 60
+dump wide-map-universe
+
 quit
