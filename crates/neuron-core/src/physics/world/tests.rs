@@ -448,6 +448,70 @@ fn a_turning_body_meets_in_the_step_of_its_turn() {
     assert!((off - 1.0).abs() < 0.05, "{off} from the ball's centre");
 }
 
+/// PT333: a piece 50 m off the axis of a fast turn, 7.5 m further on its
+/// arc with every step, meets a ball that stands where a step leaves it. The
+/// cast sees nothing and the piece's bounds are apart at the step's start;
+/// those of its end find the ball. Both with a second piece at the axis and
+/// alone, when the body's own bounds have to follow the arc too.
+#[test]
+fn a_piece_far_off_the_axis_meets_where_its_arc_ends() {
+    let piece = |x: f32| {
+        let corners: Vec<_> = (0..8)
+            .map(|i| [1, 2, 4].map(|bit| if i & bit != 0 { 0.5_f32 } else { -0.5 }))
+            .map(|c| [x + c[0], c[1], c[2]].into())
+            .collect();
+        crate::physics::shape::Ledge::new(
+            0,
+            parry3d::shape::SharedShape::convex_hull(&corners).unwrap(),
+        )
+    };
+    for pieces in [vec![piece(0.0)], vec![piece(0.0), piece(-50.0)]] {
+        let count = pieces.len();
+        let geometry = Geometry {
+            ledges: std::sync::Arc::new(pieces),
+            mass_center: [-50.0, 0.0, 0.0],
+            ..Geometry::ball(0.5)
+        };
+        let spin = |at: Option<Vector>| {
+            let mut world = PhysicsWorld::new(1, &constants());
+            let mut random = IvpRandom::default();
+            let arm = world.create_body(BodyDesc {
+                user_key: 1,
+                geometry: Geometry {
+                    kind: crate::physics::shape::GeometryKind::Polygon,
+                    ..geometry.clone()
+                },
+                parms: parms(10.0, b"arm"),
+                position: Vector::ZERO,
+                orientation: Matrix::IDENTITY,
+                pin_mass_center: false,
+            });
+            if let Some(at) = at {
+                let rock = ball(&mut world, 2, 1.0, at);
+                world.deactivate(rock);
+            }
+            world.add_to_angular_velocity_os(arm, Vector::new(0.0, 3.0, 0.0));
+            (1..=6)
+                .map(|_| {
+                    world.clear_collisions();
+                    step(&mut world, &mut NoControllers, &mut random, 0.05);
+                    let hit = !world.collisions().is_empty();
+                    (world.transform(arm).unwrap().0, hit)
+                })
+                .collect::<Vec<_>>()
+        };
+        let free = spin(None);
+        let gone = |a: Vector, b: Vector| (a.x - b.x).hypot(a.z - b.z);
+        assert!(gone(free[3].0, free[4].0) > 5.0, "{free:?}");
+        let hits: Vec<bool> = spin(Some(free[4].0)).iter().map(|s| s.1).collect();
+        assert_eq!(
+            hits.iter().position(|h| *h),
+            Some(4),
+            "{count} pieces: {hits:?}"
+        );
+    }
+}
+
 /// A piece of debris in a station's arm (bp1 f1452): a body of several
 /// shapes does not count as one that is in the way.
 #[test]

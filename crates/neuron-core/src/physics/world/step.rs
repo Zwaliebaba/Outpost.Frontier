@@ -539,7 +539,11 @@ impl PhysicsWorld {
             .flatten();
         // A as B sees it, at the PSI's start and at its end, and the way they
         // move against each other: two pieces whose bounding spheres stay
-        // apart are neither cast nor tested (a station has thousands).
+        // apart are neither cast nor tested (a station has thousands). The
+        // cast moves the start's poses along a line. The turning test wants
+        // the two together at the PSI's end, so the spheres in the poses of
+        // the end, turned about the cores, decide it, whatever arc led
+        // there; an impact changes neither before all are found.
         let start = iso_b.inv_mul(&iso_a);
         let end = turned.as_ref().map(|(end_a, end_b)| end_b.inv_mul(end_a));
         let way = (va - vb).norm() * clock.delta_time;
@@ -795,12 +799,18 @@ impl PhysicsWorld {
             };
             let t = iso.translation.vector;
             let speed = shape::to_vector(velocity).norm();
+            let mut way = f64::from(speed) * f64::from(clock.delta_time);
+            // A turn about a mass centre off the origin moves the origin too.
+            if self.turns(handle)
+                && let Some(end) = self.pose_in_psi(handle, clock, clock.delta_time)
+            {
+                way = way.max(f64::from((end.translation.vector - t).norm()));
+            }
             candidates.push(Candidate {
                 handle,
                 still,
                 origin: [f64::from(t.x), f64::from(t.y), f64::from(t.z)],
-                reach: f64::from(body.bound_radius)
-                    + f64::from(speed) * f64::from(clock.delta_time),
+                reach: f64::from(body.bound_radius) + way,
             });
         }
         let mut impacts = Vec::new();
