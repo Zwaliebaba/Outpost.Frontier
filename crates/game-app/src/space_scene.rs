@@ -1606,8 +1606,7 @@ impl SpaceScene {
             };
             // `EnqueueObject` queues a node only when the object's LOD pick
             // finds it in the view (`ClassifySphere` at 3 or above), a far
-            // solar's against the 250000 far plane; the port's draw leaves
-            // that cull to the engine.
+            // solar's against the 250000 far plane.
             let queued = drawn
                 && pass_camera.as_ref().is_none_or(|(view, camera)| {
                     let far = frame.camera.is_some_and(|c| {
@@ -1925,17 +1924,20 @@ impl SpaceScene {
                 models.set_model_visible(p.model, false);
                 p.visible = false;
             }
+            // An object out of the view is neither lit nor drawn: its lights
+            // would colour what is drawn after it without lights of its own,
+            // the waypoint's marker (PT295).
             for item in &mut entry.equipment {
                 if let Some(m) = item.model
-                    && drawn != item.visible
+                    && queued != item.visible
                 {
-                    models.set_model_visible(m, drawn);
-                    item.visible = drawn;
+                    models.set_model_visible(m, queued);
+                    item.visible = queued;
                 }
             }
-            if drawn != entry.visible {
-                models.set_model_visible(model, drawn);
-                entry.visible = drawn;
+            if queued != entry.visible {
+                models.set_model_visible(model, queued);
+                entry.visible = queued;
             }
         }
         self.take_vanished_parts(models, frame);
@@ -4245,13 +4247,48 @@ mod tests {
             let mut f = frame(&objects, &view, ALL);
             f.frustum = Some((transform, &camera));
             scene.update(&mut models, &f);
-            assert!(scene.object_drawn(near) && scene.object_drawn(aside));
+            assert!(scene.object_drawn(near) && !scene.object_drawn(aside));
             assert_eq!(
                 scene.object_swept(near),
                 want,
                 "distance_render {distance_render}"
             );
             assert!(!scene.object_swept(aside), "out of the view");
+        }
+    }
+
+    /// PT295: `EnqueueObject` queues only what its LOD pick finds in the
+    /// view, and `GameobjSubmitDraw` lights only what it draws. A far planet
+    /// behind the camera is hidden: its lights would colour the waypoint's
+    /// marker, which is drawn under the light left before it (run `wp1`).
+    #[test]
+    fn a_far_planet_out_of_the_view_is_not_drawn() {
+        use neuron_client::ui::camera::Camera;
+        use neuron_client::ui::widescreen::Surface;
+        let at = |z: f32| ObjectPose {
+            position: Vector { x: 0.0, y: 0.0, z },
+            ..pose(0.0, 1000.0, 1)
+        };
+        let mut view = View(vec![
+            (1, at(-50_000.0), b"planet.sph"),
+            (2, at(50_000.0), b"planet.sph"),
+        ]);
+        let mut objects = ClientObjects::default();
+        let ahead = objects.register(object(1, ClientObjectKind::Solar), &view);
+        let behind = objects.register(object(2, ClientObjectKind::Solar), &view);
+        let mut camera = Camera::new(Surface::new(1024, 768));
+        let transform = camera.view_transform();
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        for turned in [false, true] {
+            let mut f = frame(&objects, &view, ALL);
+            f.frustum = Some((transform, &camera));
+            scene.update(&mut models, &f);
+            let drawn = [ahead, behind].map(|key| scene.object_drawn(key));
+            assert_eq!(drawn, [!turned, turned]);
+            // The two change places.
+            view.0[0].1 = at(50_000.0);
+            view.0[1].1 = at(-50_000.0);
         }
     }
 
