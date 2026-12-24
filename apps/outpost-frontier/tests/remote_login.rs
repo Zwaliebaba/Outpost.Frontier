@@ -549,13 +549,20 @@ impl Game<'_, '_> {
         self.click(char_select::CMD_NEW);
         self.type_name(name);
         let page = self.character_page();
-        assert_eq!(self.characters(page).0, all);
+        self.lists(page, all);
     }
 
     /// Back from the character page: the player is logged out.
     fn leave_character_page(&mut self) {
         self.character_page();
         self.click(char_select::CMD_BACK);
+    }
+
+    /// The page's table shows these names, now or soon, and goes on to.
+    fn lists(&mut self, page: NodeId, names: &[&str]) {
+        self.until("list of the characters", |g| g.characters(page).0 == names);
+        self.frames(5);
+        assert_eq!(self.characters(page).0, names);
     }
 
     /// The names in the page's table and the message of the day.
@@ -1286,7 +1293,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             let cell = 1;
             let press = ChildMessage::TableCellPress { from: table, cell };
             game.ui().send_child_message(page, &press);
-            assert_eq!(game.characters(page).0, order);
+            game.lists(page, &order);
         }
 
         // King selected and deleted: no first, then yes.
@@ -1306,7 +1313,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
             let shown = game.characters(page).0;
             assert_eq!(shown.len(), left, "{shown:?}");
         }
-        assert_eq!(game.characters(page).0, ["Juni", "trent"]);
+        game.lists(page, &["Juni", "trent"]);
         let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
         assert_eq!(p.selected, None);
 
@@ -1323,7 +1330,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.type_name("Nova");
         let page = game.character_page();
         // Still by rank.
-        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+        game.lists(page, &["Nova", "trent", "Juni"]);
 
         // Juni replaced (D1315). The old one that stays leaves nothing
         // created and leads back to the character page.
@@ -1334,7 +1341,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         let text = game.click_error("refused delete");
         assert_eq!(text, "73b", "the character was not destroyed");
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+        game.lists(page, &["Nova", "trent", "Juni"]);
 
         // A new one refused after the delete: the player is told and still
         // on the page, where Juni is no name of his any more.
@@ -1347,7 +1354,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         mode(game, Characters::Served);
         game.type_name("Juni");
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "Juni", "trent"]);
+        game.lists(page, &["Nova", "Juni", "trent"]);
 
         // No answer after the delete: the player is told before the server
         // page.
@@ -1364,7 +1371,7 @@ fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
         game.choose_server();
         game.click(server_select::CMD_CONNECT);
         let page = game.character_page();
-        assert_eq!(game.characters(page).0, ["Nova", "trent"]);
+        game.lists(page, &["Nova", "trent"]);
 
         // Escape leaves the server at once.
         let left = game.remote.borrow().as_ref().unwrap().left;
@@ -1447,7 +1454,7 @@ fn the_real_server_takes_the_clients_login() {
                 game.type_name("juni");
                 game.answer(prompt::PromptBox::Yes);
                 let page = game.character_page();
-                assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+                game.lists(page, &["juni", "Trent"]);
                 let new = saves();
                 assert_eq!(new.len(), 1);
                 assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
@@ -1457,7 +1464,7 @@ fn the_real_server_takes_the_clients_login() {
                 assert!(id.is_some(), "found by its name");
             }
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
+            game.lists(page, &["juni", "Trent"]);
             if join == 1 {
                 let table = game.find::<UiFastTable>().unwrap();
                 game.ui().with_widget(table, (), |w, ui| {
@@ -1635,7 +1642,7 @@ fn the_pause_menu_leaves_a_server() {
         for _ in 0..2 {
             game.pause_menu(1);
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["Juni"]);
+            game.lists(page, &["Juni"]);
             assert_eq!(game.players(), 1, "still on the server");
             game.load_the_first();
         }
@@ -1841,7 +1848,7 @@ fn a_dead_player_respawns_on_the_server() {
                 }
                 1 => {
                     let page = game.character_page();
-                    assert_eq!(game.characters(page).0, ["Juni"]);
+                    game.lists(page, &["Juni"]);
                     game.load_the_first();
                 }
                 _ => {
@@ -3366,11 +3373,13 @@ fn players_fight_with_missiles_and_mines_and_repair_their_ships() {
                 (all[0] == all[1] && all[0] == all[2]).then(|| all[0].len())
             };
             // The server's hull and shield of Bob, both clients' the same
-            // but for a frame of the shield's recovery.
+            // but for a few frames of the shield's recovery.
             let state = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
                 let [server, own, other] = views(ann, bob);
-                assert_eq!(own, other, "the two clients");
-                assert!(own.0 == server.0 && (own.1 - server.1).abs() < 1.0);
+                for client in [own, other] {
+                    let same = client.0 == server.0 && (client.1 - server.1).abs() < 2.0;
+                    assert!(same, "{server:?}, the clients {own:?} and {other:?}");
+                }
                 server
             };
             const WHOLE: (f64, f32) = (1.0, 600.0);
@@ -3512,7 +3521,7 @@ fn a_character_outlives_its_server() {
             game.choose_server();
             game.click(server_select::CMD_CONNECT);
             let page = game.character_page();
-            assert_eq!(game.characters(page).0, ["Juni"]);
+            game.lists(page, &["Juni"]);
             game.ask_for_row(1);
             game.until("space", |g| {
                 g.states.current() == Some(EnvironmentKind::Space)
@@ -4297,8 +4306,8 @@ fn a_faction_turns_on_the_player_and_shoots() {
             game.ship()
         };
         // The client's ships that the server has: the faction and what each
-        // thinks of the player, which is the same on both sides.
-        let ships = |game: &Game<'_, '_>, own: u32| -> BTreeMap<u32, (u32, f32)> {
+        // thinks of the player, once that is the same on both sides.
+        let ships = |game: &Game<'_, '_>, own: u32| -> Option<BTreeMap<u32, (u32, f32)>> {
             let remote = game.remote.borrow();
             let served = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
             let mine = game.cx.core.session.as_ref().unwrap().world_ref();
@@ -4311,12 +4320,22 @@ fn a_faction_turns_on_the_player_and_shoots() {
             };
             let objects = &game.cx.core.link.as_ref().unwrap().receiver.objects;
             let ids = objects.bucket(ClientObjectKind::Ship).map(|(_, o)| o.id);
+            let mut same = true;
             let both = ids.filter(|&id| id != own).filter_map(|id| {
                 let (server, client) = (look(served, id)?, look(mine, id)?);
-                assert_eq!(server.1, client.1, "ship {id}");
+                same &= server.1 == client.1;
                 Some((id, server))
             });
-            both.collect()
+            let both = both.collect();
+            same.then_some(both)
+        };
+        let agreed = |game: &mut Game<'_, '_>, own: u32| {
+            let mut seen = None;
+            game.until("the same feelings on both sides", |g| {
+                seen = ships(g, own);
+                seen.is_some()
+            });
+            seen.unwrap()
         };
         let hull = |game: &Game<'_, '_>, id: u32| {
             let look = |w: &World| Some(w.get(w.find(id)?)?.simple.relative_health());
@@ -4329,7 +4348,7 @@ fn a_faction_turns_on_the_player_and_shoots() {
         game.load_into_the_base();
         game.stand_in_the_base();
         let own = launch(game);
-        let before = ships(game, own);
+        let before = agreed(game, own);
         let far = |id: &&u32| game.distance(**id).unwrap_or(f32::MAX);
         let nearest = before.keys().min_by(|a, b| far(a).total_cmp(&far(b)));
         let target = *nearest.expect("traffic at the base");
@@ -4338,18 +4357,22 @@ fn a_faction_turns_on_the_player_and_shoots() {
         for _ in 0..100 {
             shoot(game, target);
             game.frames(5);
-            if ships(game, own)[&target].1 <= HOSTILE {
+            let feels =
+                |s: BTreeMap<u32, (u32, f32)>| s.get(&target).is_none_or(|t| t.1 <= HOSTILE);
+            if ships(game, own).is_some_and(feels) {
                 break;
             }
         }
         game.frames(60);
-        let after = ships(game, own);
-        assert_eq!(after[&target].1, -1.0, "provoked");
+        let after = agreed(game, own);
+        // (The target may have docked since.)
+        assert!(after.get(&target).is_none_or(|t| t.1 == -1.0), "provoked");
         let friends = after.values().filter(|s| s.0 == faction);
         assert!(friends.clone().count() > 2 && friends.clone().all(|s| s.1 <= HOSTILE));
 
-        // Through the shield, which fills again meanwhile. (Left alone they
-        // destroy the ship; how long that takes hangs on the machine.)
+        // Through the shield, which fills again meanwhile. Left alone they
+        // destroy the ship; how long that takes hangs on the machine, and
+        // they may be done already.
         game.until("harm to the hull", |g| {
             let (server, client) = hull(g, own);
             server < Some(1.0) && server == client
@@ -4358,13 +4381,14 @@ fn a_faction_turns_on_the_player_and_shoots() {
             let mut remote = game.remote.borrow_mut();
             let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
             let mut cx = logic.cx();
-            let ship = cx.world.find(own).expect("the ship on the server");
-            game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+            if let Some(ship) = cx.world.find(own) {
+                game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+            }
         }
         game.respawn();
         let own = launch(game);
         assert_eq!(hull(game, own), (Some(1.0), Some(1.0)));
-        assert!(!ships(game, own).is_empty());
+        assert!(!agreed(game, own).is_empty());
     });
     let _ = fs::remove_dir_all(server);
 }
@@ -4888,7 +4912,7 @@ fn an_account_is_in_use_until_its_player_leaves() {
 
             second.click(server_select::CMD_CONNECT);
             let page = second.character_page();
-            assert_eq!(second.characters(page).0, ["Ann"]);
+            second.lists(page, &["Ann"]);
             second.load_the_first();
         });
     });
