@@ -1452,6 +1452,8 @@ impl<C: Clock> ClientCore<'_, C> {
         // The open inventory and dealer read the client's state each frame,
         // as the reference's read its globals (a purchase's money and hold).
         crate::neuronet::inventory::refresh_input(ui, &self.panel_inputs.borrow().inventory);
+        let rank_level = self.panel_inputs.borrow().inventory.rank_level;
+        crate::neuronet::ship_trader::refresh_rank(ui, rank_level);
         // The repair window reads the player's state each frame.
         let repair = match (self.link.as_ref(), self.session.as_deref()) {
             (Some(link), Some(session)) => {

@@ -4585,6 +4585,89 @@ fn a_wide_picture_is_played_with_the_mouse_at_its_edges() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// PT228 in the whole client: the ship dealer opens with the player's level
+/// unknown and nothing locked by it; the server's answer locks the ships
+/// above the level, and only those.
+#[test]
+fn the_ship_dealer_locks_by_the_level_the_server_answers() {
+    use game_app::neuronet::ship_trader::NnShipTrader;
+    use game_app::neuronet::ship_view::ShipViewControl;
+
+    if !outdir().join("data").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-rank-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    for level in [0, 5, 30] {
+        let text = fs::read(&save).expect("the save");
+        let mut out = Vec::new();
+        for line in text.split(|&b| b == b'\n') {
+            let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+            match key.trim_ascii() {
+                b"rank" => continue,
+                b"system" => out.extend_from_slice(format!("rank = {level}\n").as_bytes()),
+                _ => {}
+            }
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        fs::write(&save, out).expect("the save");
+        play_game(&made, &std::cell::Cell::new(0), &|game| {
+            game.at_the_menu();
+            game.load_the_first();
+            game.ui()
+                .request(game_app::client::ClientRequest::OpenShipTrader);
+            game.until("the dealer", |g| g.shows("NN_ShipTrader"));
+            game.frames(30);
+            let id = game
+                .ui()
+                .find_by_name(b"NN_ShipTrader")
+                .expect("the dealer");
+            let trader = game.ui().widget::<NnShipTrader>(id).expect("the dealer");
+            assert_eq!(trader.rank_level, level);
+            let rows = trader.row_count;
+            assert!(rows > 1, "{rows}");
+            for row in 0..rows {
+                let locked = trader.row_status[row] == 1;
+                let needs = trader.row_required_levels[row];
+                assert_eq!(locked, level < needs, "level {level}, needs {needs}");
+            }
+            // A selected row shows its own ship, sorted or not, and the
+            // buy button only when it is not locked.
+            for row in 0..rows {
+                let ui = game.ui();
+                let trader = ui.widget::<NnShipTrader>(id).expect("the dealer");
+                let (good, status) = (trader.row_good_ids[row], trader.row_status[row]);
+                let ship = trader.input.rows.iter().find(|r| r.good_id == good);
+                let (arch, price) = ship.map(|r| (r.ship_arch_id, r.price)).expect("the ship");
+                let (view, buy, worth) = (trader.ship_view, trader.buy_button, trader.player_worth);
+                let frame = trader.name_frames[row].expect("the row");
+                ui.property(
+                    id,
+                    neuron_client::ui::tree::Property::FromChild {
+                        msg: 0x26,
+                        from: frame,
+                        value: 0,
+                    },
+                );
+                let shown = view
+                    .and_then(|v| ui.widget::<ShipViewControl>(v))
+                    .map(|v| v.ship_arch_id);
+                assert_eq!(shown, Some(arch), "level {level}, row {row}");
+                let buy = buy.and_then(|b| ui.node(b)).expect("the button");
+                assert_eq!(
+                    buy.is(neuron_client::ui::tree::VISIBLE),
+                    status == 0 && price <= worth,
+                    "level {level}, row {row}"
+                );
+            }
+        });
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// PT215 in the whole client: Escape in a base finishes the room camera's
 /// move at once. The move holds the open panel, which the first Escape
 /// leaves alone; the next one closes it. (No room of the original data
