@@ -1478,6 +1478,22 @@ impl World {
         self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
     }
 
+    /// Whether the client's frame updates the held object `h`
+    /// (`FClientShipGameobj::update`: the local player owns it): one whose
+    /// death the client has begun ([`World::client_takes`]), and the
+    /// player's own from the server's destroy on, whose word reaches the
+    /// client a frame later. In that frame the reference's ship still
+    /// turns its guns, which its death then breaks off (PT307).
+    #[must_use]
+    pub fn client_updates(&self, h: ObjHandle) -> bool {
+        self.held.values().any(|&held| held == h)
+            && (self.client_taken.contains(&h)
+                || self
+                    .objects
+                    .get(h)
+                    .is_some_and(|o| o.simple.owner_player != 0))
+    }
+
     /// The client lets go of a held object: it is freed as the reap frees
     /// any other (its body, its instance tree). False for a handle not
     /// held.
