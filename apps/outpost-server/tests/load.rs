@@ -214,13 +214,58 @@ struct Flyer<'a> {
     rand: CrtRand,
     pilot: Pilot,
     line: Option<Relay>,
-    /// Its circle's centre, and the place it is at.
+    /// Its circle's centre, and its way along it.
     centre: [f32; 3],
-    at: [f32; 3],
-    /// What the others reckon with: the last update's place, speed and time.
-    told: ([f32; 3], [f32; 3], f32),
+    way: Way,
     next_shot: f32,
     next_line: f32,
+}
+
+/// Where a pilot's ship is, and what the others know of it.
+struct Way {
+    at: [f32; 3],
+    /// When it was moved there.
+    time: f32,
+    /// What the others reckon with: the last update's place, speed and time.
+    told: ([f32; 3], [f32; 3], f32),
+}
+
+impl Way {
+    /// A ship at `at`, of which nobody has been told yet.
+    fn new(at: [f32; 3], time: f32) -> Self {
+        Self {
+            at,
+            time,
+            told: (at, [0.0; 3], -100.0),
+        }
+    }
+
+    /// Moves towards `goal` until `time`; true when the others' reckoning is
+    /// 2 m off or 5 s old, as a client tells its server.
+    ///
+    /// The speed is the way over the time that passed, however late the
+    /// pilot's thread came to run. Over the pace it should keep, the speed
+    /// was too high whenever the machine was busy, and every wrong speed
+    /// called for the next update: with steps of 75 ms for 50 a pilot sent
+    /// five times as many, which kept the machine busy.
+    fn go(&mut self, goal: [f32; 3], time: f32) -> bool {
+        let dt = (time - self.time).max(0.001);
+        let left = far(self.at, goal);
+        // Cruise while it is far away.
+        let reach = if left > 300.0 { 300.0 } else { 2.0 * SPEED } * dt;
+        let part = if left > reach { reach / left } else { 1.0 };
+        let before = self.at;
+        self.at = std::array::from_fn(|i| before[i] + (goal[i] - before[i]) * part);
+        self.time = time;
+        let (place, told, since) = self.told;
+        let reckoned = std::array::from_fn(|i| place[i] + told[i] * (time - since));
+        let tell = far(reckoned, self.at) > 2.0 || time - since > 5.0;
+        if tell {
+            let speed = std::array::from_fn(|i| (self.at[i] - before[i]) / dt);
+            self.told = (self.at, speed, time);
+        }
+        tell
+    }
 }
 
 fn account(index: usize) -> String {
@@ -262,8 +307,7 @@ impl<'a> Flyer<'a> {
             pilot,
             line,
             centre: [0.0; 3],
-            at: [0.0; 3],
-            told: ([0.0; 3], [0.0; 3], -100.0),
+            way: Way::new([0.0; 3], 0.0),
             next_shot: 0.0,
             next_line: 0.0,
         };
@@ -295,7 +339,7 @@ impl<'a> Flyer<'a> {
                 field_04: ship,
             });
         }
-        self.at = self.pilot.position;
+        self.way = Way::new(self.pilot.position, self.shared.time());
         // Pairs share a circle; eight pilots are within sight of each
         // other, the eights stand 2.5 km apart in rows of four, away from
         // the planet below the ring, whose death zone begins 200 m off.
@@ -305,13 +349,12 @@ impl<'a> Flyer<'a> {
             1500.0 + 300.0 * (pair / 2) as f32,
             -27000.0 + 2500.0 * (eight / 4) as f32,
         ];
-        self.told = (self.at, [0.0; 3], -100.0);
         self.shared.tally.flying.fetch_add(1, Ordering::Relaxed);
         self.show(ship);
     }
 
     fn show(&self, ship: u32) {
-        lock(&self.shared.ships)[self.index] = (ship, self.at);
+        lock(&self.shared.ships)[self.index] = (ship, self.way.at);
     }
 
     /// No longer in space.
@@ -339,9 +382,8 @@ impl<'a> Flyer<'a> {
         destroyed
     }
 
-    /// Moves for `dt` and tells the server when the others' reckoning is
-    /// 2 m off or 5 s old, as the client does.
-    fn fly(&mut self, dt: f32, to: Option<[f32; 3]>) {
+    /// Moves on and tells the server when the others are to know.
+    fn fly(&mut self, to: Option<[f32; 3]>) {
         let time = self.shared.time();
         let goal = to.unwrap_or_else(|| {
             // The two of a pair are opposite each other on the circle.
@@ -354,18 +396,8 @@ impl<'a> Flyer<'a> {
             let [x, y, z] = self.centre;
             [x + radius * turn.cos(), y, z + radius * turn.sin()]
         });
-        let left = far(self.at, goal);
-        // Cruise while it is far away.
-        let reach = if left > 300.0 { 300.0 } else { 2.0 * SPEED } * dt;
-        let part = if left > reach { reach / left } else { 1.0 };
-        let before = self.at;
-        self.at = std::array::from_fn(|i| before[i] + (goal[i] - before[i]) * part);
-        let speed = std::array::from_fn(|i| (self.at[i] - before[i]) / dt);
-        let (place, told, since) = self.told;
-        let reckoned = std::array::from_fn(|i| place[i] + told[i] * (time - since));
-        if far(reckoned, self.at) > 2.0 || time - since > 5.0 {
-            update_ship(&mut self.pilot, self.at, time);
-            self.told = (self.at, speed, time);
+        if self.way.go(goal, time) {
+            update_ship(&mut self.pilot, self.way.at, time);
             self.show(self.pilot.ship);
         }
     }
@@ -373,7 +405,7 @@ impl<'a> Flyer<'a> {
     /// The other one of the pair, when it is in space and near.
     fn rival(&self) -> Option<(u32, [f32; 3])> {
         let (ship, at) = *lock(&self.shared.ships).get(self.index ^ 1)?;
-        (ship != 0 && far(at, self.at) < 800.0).then_some((ship, at))
+        (ship != 0 && far(at, self.way.at) < 800.0).then_some((ship, at))
     }
 
     /// Two shots a second, and a hit reported for one in six: a ship lasts
@@ -433,7 +465,7 @@ impl<'a> Flyer<'a> {
             if self.listen() {
                 return End::Destroyed;
             }
-            self.fly(TICK.as_secs_f32(), None);
+            self.fly(None);
             self.shoot();
             self.talk();
             std::thread::sleep(TICK);
@@ -459,11 +491,11 @@ impl<'a> Flyer<'a> {
         let (ship, ring) = (self.pilot.ship, self.pilot.ring);
         let door = self.shared.door(ring);
         let outside = [door[0], door[1] + 1000.0, door[2] + 1000.0];
-        while far(self.at, outside) > 500.0 {
+        while far(self.way.at, outside) > 500.0 {
             if self.listen() {
                 return self.revive();
             }
-            self.fly(TICK.as_secs_f32(), Some(outside));
+            self.fly(Some(outside));
             std::thread::sleep(TICK);
         }
         self.pilot.send(RequestEvent {
@@ -508,7 +540,7 @@ impl<'a> Flyer<'a> {
                 None => assert!(asked.elapsed() < DOCK_TURN, "no turn at the ring"),
             }
             let to = if granted.is_some() { door } else { outside };
-            self.fly(TICK.as_secs_f32(), Some(to));
+            self.fly(Some(to));
             std::thread::sleep(TICK);
         }
         let waited = granted.map_or(0.0, |at| (at - asked).as_secs_f64());
@@ -866,6 +898,32 @@ fn the_summary_reads_the_record() {
         "the machine before: a tick of the fixed flight 6.00 ms, the fixed look-ups 10.00 ms; the \
          mean is 2.50 and 1.50 times that\n"
     );
+}
+
+/// A pilot whose thread comes late tells the server no more often: a busy
+/// machine must not make its own load.
+#[test]
+fn a_late_pilot_sends_no_more_updates() {
+    let updates = |tick: f32| {
+        let at = |time: f32| {
+            let turn = time * SPEED / 200.0;
+            [200.0 * turn.cos(), 0.0, 200.0 * turn.sin()]
+        };
+        let mut way = Way::new(at(0.0), 0.0);
+        let steps = (100.0 / tick) as u32;
+        let told = (1..=steps).filter(|&i| {
+            let time = i as f32 * tick;
+            way.go(at(time), time)
+        });
+        told.count()
+    };
+    let calm = updates(0.05);
+    assert!((200..350).contains(&calm), "{calm} in 100 s");
+    for tick in [0.055, 0.0625, 0.075, 0.1, 0.15, 0.25] {
+        let late = updates(tick);
+        println!("steps of {tick} s: {late} updates, {calm} on time");
+        assert!(late < calm * 5 / 4, "{late} with steps of {tick} s");
+    }
 }
 
 #[test]
