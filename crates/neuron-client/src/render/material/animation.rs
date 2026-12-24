@@ -217,9 +217,9 @@ pub struct MaterialAnimations {
     map: Vec<(u32, Rc<AnimationData>)>,
     groups: BTreeMap<u32, Vec<(u32, Rc<AnimationData>)>>,
     next_group: u32,
-    /// Instances by slot; the live ones in creation order are the tick
-    /// list.
-    instances: Vec<Option<AnimationInstance>>,
+    /// The live instances by number, in creation order: the tick list.
+    instances: BTreeMap<u32, AnimationInstance>,
+    next_instance: u32,
 }
 
 impl MaterialAnimations {
@@ -300,23 +300,22 @@ impl MaterialAnimations {
     /// (`Query + 4`), last in the tick list. `GR_GENERIC` on a miss.
     pub fn create_instance(&mut self, crc: u32) -> Result<InstanceId, i32> {
         let data = self.find(crc).cloned().ok_or(GR_GENERIC)?;
-        let id = InstanceId(self.instances.len() as u32);
+        let id = self.next_instance;
+        self.next_instance = id.wrapping_add(1);
         self.instances
-            .push(Some(AnimationInstance::new(Some(data))));
-        Ok(id)
+            .insert(id, AnimationInstance::new(Some(data)));
+        Ok(InstanceId(id))
     }
 
     /// An instance.
     #[must_use]
     pub fn instance(&self, id: InstanceId) -> Option<&AnimationInstance> {
-        self.instances.get(id.0 as usize).and_then(Option::as_ref)
+        self.instances.get(&id.0)
     }
 
     /// An instance, mutably.
     pub fn instance_mut(&mut self, id: InstanceId) -> Option<&mut AnimationInstance> {
-        self.instances
-            .get_mut(id.0 as usize)
-            .and_then(Option::as_mut)
+        self.instances.get_mut(&id.0)
     }
 
     /// `AddRef` on an instance.
@@ -336,7 +335,7 @@ impl MaterialAnimations {
         instance.refs = instance.refs.saturating_sub(1);
         let refs = instance.refs;
         if refs == 0 {
-            self.instances[id.0 as usize] = None;
+            self.instances.remove(&id.0);
         }
         refs
     }
@@ -345,7 +344,7 @@ impl MaterialAnimations {
     /// creation order; any other filter does nothing.
     pub fn tick_instances(&mut self, filter: i32, dt: f32) -> i32 {
         if filter == -1 {
-            for instance in self.instances.iter_mut().flatten() {
+            for instance in self.instances.values_mut() {
                 instance.tick(dt);
             }
         }
@@ -371,6 +370,24 @@ mod tests {
                 .collect(),
             keys: Vec::new(),
         }
+    }
+
+    /// A released instance takes its place with it, and the others keep
+    /// their numbers (PT311).
+    #[test]
+    fn a_released_instance_leaves_nothing() {
+        let mut animations = MaterialAnimations::new();
+        animations.add_group(vec![data(&[4.0])]);
+        let first = animations.create_instance(7).unwrap();
+        for _ in 0..3 {
+            let next = animations.create_instance(7).unwrap();
+            assert_ne!(next, first);
+            assert_eq!(animations.release(next), 0);
+            assert!(animations.instance(next).is_none());
+        }
+        assert_eq!(animations.instances.len(), 1);
+        animations.tick_instances(-1, 1.0);
+        assert_eq!(animations.instance(first).unwrap().time, 1.0);
     }
 
     #[test]

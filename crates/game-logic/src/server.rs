@@ -415,6 +415,12 @@ impl VibeIds {
         -1
     }
 
+    /// How many ids are given out.
+    #[must_use]
+    pub fn in_use(&self) -> u32 {
+        self.bits.iter().map(|word| word.count_ones()).sum()
+    }
+
     /// `Server_VibeID_Free`; the C++ throws `out_of_range` for an id above
     /// 4095, which the port ignores.
     pub fn free(&mut self, id: i32) {

@@ -330,6 +330,29 @@ fn vibe_ids_follow_the_hint_and_wrap() {
     assert_eq!(ids.alloc(), -1);
 }
 
+/// Players who come and go, each giving its id back (D1326): the ids of
+/// the first round are the ones the reference gives, and they never run out.
+#[test]
+fn vibe_ids_given_back_come_again_after_a_round() {
+    let (mut ids, mut reference) = (VibeIds::default(), VibeIds::default());
+    for _ in 1..4096 {
+        let id = ids.alloc();
+        assert_eq!(id, reference.alloc());
+        ids.free(id);
+    }
+    assert_eq!(ids.alloc(), 0);
+    ids.free(0);
+    for _ in 0..3 {
+        for expected in 1..4096 {
+            assert_eq!(ids.alloc(), expected);
+            ids.free(expected);
+        }
+        assert_eq!(ids.alloc(), 0);
+        ids.free(0);
+    }
+    assert_eq!(ids.in_use(), 0);
+}
+
 #[test]
 fn pending_visits_are_committed_with_flag_8() {
     let mut slot = player::PlayerData::default();

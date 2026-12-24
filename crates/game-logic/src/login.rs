@@ -1073,14 +1073,15 @@ pub fn end_trade(cx: &mut Cx<'_>, session: u32) {
 }
 
 /// `PlayerData_Teardown`: the trade requests are withdrawn
-/// ([`crate::trade::teardown_requests`]), then the vibe and the fields.
+/// ([`crate::trade::teardown_requests`]), then the vibe, with its id
+/// (D1326), and the fields.
 /// The C++ fills the account name and the costumes with 0xcd; the port
 /// empties them.
 fn teardown(cx: &mut Cx<'_>, session: u32) {
     crate::trade::teardown_requests(cx, session);
     let vibe = cx.logic.players.get(session).map_or(-1, |s| s.rep_vibe);
     if vibe != -1 {
-        let _ = cx.world.vibes().0.free(vibe);
+        let _ = crate::api::reputation::free(cx, vibe);
     }
     let no_where = create_id(b"NO WHERE");
     let Some(slot) = cx.logic.players.get_mut(session) else {

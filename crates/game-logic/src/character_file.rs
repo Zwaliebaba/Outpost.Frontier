@@ -95,6 +95,9 @@ pub struct SavedCharacter {
     pub relations: Vec<Relation>,
     /// `rep_group` (`0xffffffff` when none).
     pub rep_group: u32,
+    /// The faction the last save of this session wrote, for a slot without a
+    /// vibe (D1326); the reference's record keeps the `rep_group` read.
+    pub saved_group: Option<u32>,
     /// The `com_*` costume keys.
     pub com_costume: Costume,
     /// `voice`, at most 31 bytes.
@@ -148,6 +151,7 @@ impl Default for SavedCharacter {
             rank: 0,
             relations: Vec::new(),
             rep_group: 0xFFFF_FFFF,
+            saved_group: None,
             com_costume: Costume::default(),
             voice: Vec::new(),
             base_costume: Costume::default(),

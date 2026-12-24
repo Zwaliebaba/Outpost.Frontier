@@ -2638,7 +2638,10 @@ fn fly_a_job(name: &str, seed: u32, class: u32, away: bool) {
                 dock(bob, gate);
                 both(ann, bob, "he01", 2000, |_, bob| in_system(bob, he01));
                 wait(ann, bob, 300);
-                // Both near the job, whose place Ann's route has.
+                // Both near the job, whose place Ann's route has; what comes
+                // there is to be in the log.
+                start_log(ann);
+                start_log(bob);
                 let (_, _, at) = route(ann).expect("her route");
                 for up in [40_000.0, 5000.0] {
                     set(ann, at, up);
@@ -2648,9 +2651,9 @@ fn fly_a_job(name: &str, seed: u32, class: u32, away: bool) {
             } else {
                 launch(bob);
                 wait(ann, bob, 300);
+                start_log(ann);
+                start_log(bob);
             }
-            start_log(ann);
-            start_log(bob);
             let mut frame = 0;
             let mut all = BTreeMap::new();
             both(ann, bob, "end of the job", 9000, |ann, bob| {
@@ -2691,9 +2694,6 @@ fn fly_a_job(name: &str, seed: u32, class: u32, away: bool) {
                 assert_eq!(heard(g, &["SendServerSetMissionMessage", "\"Type\":3}"]), 1);
                 let cash = format!("\"Cash\":{money}}}");
                 assert_eq!(heard(g, &["SendServerSetCash", &cash]), 1);
-                // (One that flew out of sight and came back comes twice.)
-                assert!(heard(g, &["SendServerCreateShip"]) >= ships);
-                assert_eq!(heard(g, &["SendServerCreateSolar"]), platforms);
                 assert!(!given(g), "an objective is left");
                 let client = g.cx.core.session.as_ref().unwrap().world_ref();
                 let remote = g.remote.borrow();
@@ -2704,6 +2704,18 @@ fn fly_a_job(name: &str, seed: u32, class: u32, away: bool) {
             };
             paid(ann);
             paid(bob);
+            // What one of them destroys out of the other's sight, the other
+            // never hears of.
+            for (id, &(ship, _)) in &all {
+                let made = if ship { "Ship" } else { "Solar" };
+                let made = [
+                    &format!("SendServerCreate{made}\""),
+                    &format!("\"ObjId\":{id},"),
+                ];
+                let made = made.map(String::as_str);
+                let times = heard(ann, &made) + heard(bob, &made);
+                assert!(times > 0, "nobody heard of {id:x}");
+            }
 
             let back = |g: &mut Game<'_, '_>| {
                 g.pause_menu(1);
