@@ -162,6 +162,19 @@ fn the_bars_panels_draw_their_frame_under_their_children() {
     assert_frame(&mut ui, id, INFO_WINDOW, true);
 }
 
+/// PT215: the group window too.
+#[test]
+fn the_group_window_draws_its_frame_under_its_children() {
+    let (mut ui, _) = ui();
+    crate::chat::group_control::register(&mut ui.factory);
+    let class = crate::chat::group_control::CLASS;
+    let id = ui
+        .create_by_class(Some(class), class, None, &mut Payload::None)
+        .expect("the group window");
+    let path = b"Interface\\intro\\objects\\MULTI_attentionreq'd.cmp";
+    assert_frame(&mut ui, id, path, true);
+}
+
 #[test]
 fn the_base_windows_draw_their_frame_under_their_children() {
     let (mut ui, _) = ui();
