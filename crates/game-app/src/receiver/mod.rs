@@ -3428,6 +3428,13 @@ impl ClientReceiver {
     /// `IClientImpl::SendServerCreateGuided` (slot 50): the missile's
     /// record ([`Self::create_projectile`]).
     fn create_guided(&mut self, world: Option<&mut World>, client_id: u32, info: &CreateGuided) {
+        // Outside single player the orientation travels as four bytes, which
+        // the receiver expands into the record (PT272).
+        let mut info = info.clone();
+        if !self.single_player {
+            info.orientation_sp = game_sim::protocol::expand_orientation(info.orientation);
+        }
+        let info = &info;
         let archetype = world
             .as_deref()
             .map_or(0, |w| w.data().archetypes.small_to_large(info.archetype));
@@ -3979,8 +3986,8 @@ fn dropped_target(position: [f32; 3], velocity: [f32; 3]) -> neuron_core::math::
 }
 
 /// A guided munition's launcher target (`SendServerCreateGuided`): the
-/// position minus 1e10 times the orientation's third column (the single
-/// player's float quaternion, w first), x and y's products stored to
+/// position minus 1e10 times the orientation's third column (the float
+/// quaternion, w first), x and y's products stored to
 /// floats before the add, z's kept on the FPU.
 fn guided_target(position: [f32; 3], q: [f32; 4]) -> neuron_core::math::Vector {
     let r = |v: f64| v as f32;
