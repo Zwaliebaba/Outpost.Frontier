@@ -813,14 +813,32 @@ impl SpaceScene {
         self.background_read
     }
 
-    /// `StarSysLoadIni`'s `[Background]`: the layers' names (all three
-    /// empty without a section).
+    /// `StarSysLoadIni`'s `[Background]`: the layers' names. Only a section
+    /// writes them, so a system without one shows the last one's stars
+    /// (PT248).
     pub fn set_background(&mut self, background: Option<&Background>) {
-        let bg = background.cloned().unwrap_or_default();
-        self.layers[0].name = bg.nebulae;
-        self.layers[1].name = bg.basic_stars;
-        self.layers[2].name = bg.complex_stars;
+        if let Some(bg) = background {
+            self.set_layer_names(bg);
+        }
         self.background_read = true;
+    }
+
+    /// The layers' names (`G_StarSphereBackground`), which the client keeps
+    /// from one space state to the next.
+    #[must_use]
+    pub fn layer_names(&self) -> Background {
+        Background {
+            nebulae: self.layers[0].name.clone(),
+            basic_stars: self.layers[1].name.clone(),
+            complex_stars: self.layers[2].name.clone(),
+        }
+    }
+
+    /// The names as the last space state left them ([`Self::layer_names`]).
+    pub fn set_layer_names(&mut self, names: &Background) {
+        self.layers[0].name.clone_from(&names.nebulae);
+        self.layers[1].name.clone_from(&names.basic_stars);
+        self.layers[2].name.clone_from(&names.complex_stars);
     }
 
     /// The system's stars (`FClientSolarGameobj`'s `star` value with
@@ -862,14 +880,12 @@ impl SpaceScene {
     }
 
     /// `StarSysLeave`'s parts the scene keeps: the star sphere's layers
-    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0), the stars
+    /// released (`ClientMeshHolderRelease`, `CurrentQuality` 0; their names
+    /// stay), the stars
     /// destroyed (`StarSphereDestroyAll`) and the system's lights gone
     /// (`GameLightLeaveSystem`), so the next system's `StarSysLoadIni`
     /// reads its own.
     pub fn leave_system(&mut self) {
-        for layer in &mut self.layers {
-            layer.name.clear();
-        }
         self.current_quality = 0;
         self.layers_released = true;
         self.background_read = false;
@@ -2606,6 +2622,77 @@ mod tests {
             [b"nebulae2.cmp".to_vec(), b"complex2.cmp".to_vec()]
         );
         assert_eq!(models.live.len(), 2);
+    }
+
+    /// PT248: a system without a `[Background]` section keeps the layer
+    /// names of the last one that had it, through a jump and into the next
+    /// space state; with no section read yet there is nothing to show. From
+    /// a nebula's core, where these systems keep the camera, none is drawn.
+    #[test]
+    fn a_system_without_a_background_shows_the_last_ones_stars() {
+        use crate::environment::fields::{FieldOptions, SpaceFields, SpaceNebula};
+        let (objects, view) = (ClientObjects::default(), View(Vec::new()));
+        let mut models = Models::default();
+        let mut scene = SpaceScene::default();
+        scene.set_system(None, b"");
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert!(models.made.is_empty(), "no section read yet");
+        scene.release(&mut models);
+
+        let names = Background {
+            basic_stars: b"basic.cmp".to_vec(),
+            complex_stars: b"complex.cmp".to_vec(),
+            nebulae: b"nebulae.cmp".to_vec(),
+        };
+        let layers = [b"nebulae.cmp".to_vec(), b"complex.cmp".to_vec()];
+        scene.leave_system();
+        scene.set_background(Some(&names));
+        scene.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made, layers);
+
+        // The jump: released, then loaded again under the same names, once
+        // the camera is out of the nebula's core.
+        scene.leave_system();
+        scene.set_system(None, b"");
+        let within = |enclosure| crate::space_effects::FieldFrame {
+            replaced: Default::default(),
+            overlay: None,
+            nebulae: vec![SpaceNebula::new(
+                game_sim::data::zone::Zone::new(0),
+                100.0,
+                0.0,
+            )],
+            fields: SpaceFields {
+                controller: Some(0),
+                enclosure,
+                radius_sq: 0.0,
+            },
+            options: FieldOptions {
+                effects: true,
+                nebula: true,
+            },
+            camera: Vector::ZERO,
+            queue: Vec::new(),
+        };
+        let (core, edge) = (within(2), within(1));
+        let mut f = SceneFrame {
+            fields: Some(&core),
+            ..frame(&objects, &view, ALL)
+        };
+        scene.update(&mut models, &f);
+        assert_eq!((models.live.len(), models.made.len()), (0, 2));
+        assert!(models.starspheres.is_empty(), "none from the core");
+        f.fields = Some(&edge);
+        scene.update(&mut models, &f);
+        assert_eq!(models.made[2..], layers);
+        assert_eq!(models.starspheres.len(), 2);
+
+        // The next space state takes the names the last one left.
+        let mut next = SpaceScene::default();
+        next.set_layer_names(&scene.layer_names());
+        next.set_system(None, b"");
+        next.update(&mut models, &frame(&objects, &view, ALL));
+        assert_eq!(models.made[4..], layers);
     }
 
     /// A ship's mounted items (D1418, PT5): each attached item with a root
