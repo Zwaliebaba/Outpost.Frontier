@@ -182,7 +182,9 @@ pub struct TypeSelect {
     /// Whether this frame's x87 arithmetic runs at 24 bits: the Direct3D 8
     /// device leaves that precision for the client's first frames before
     /// the frame restores 53 bits (as the in-process server's, D1400). The
-    /// slide-in's sum is then rounded to single precision.
+    /// slides' sums are then rounded to single precision: a slide-out
+    /// that starts there ends a frame later, its 25 steps from 0.35 just
+    /// short of -0.9.
     pub single_precision: bool,
 }
 
@@ -192,6 +194,16 @@ fn now_ms(ui: &mut Ui) -> u32 {
 }
 
 impl TypeSelect {
+    /// A slide's sum as this frame's precision keeps it.
+    #[allow(clippy::cast_possible_truncation)]
+    fn round(&self, sum: f64) -> f64 {
+        if self.single_precision {
+            f64::from(sum as f32)
+        } else {
+            sum
+        }
+    }
+
     /// `ProbeMultiplayerAvailable` onto the Multiplayer caption's palette.
     fn probe(&self, ui: &mut Ui) {
         let available = self.multiplayer_available;
@@ -342,11 +354,7 @@ impl Widget for TypeSelect {
         let dt = ui.frame_time;
         if self.anim_time <= 1.0 && !self.animating {
             let sum = dt.min(0.5) * 1.5 + self.anim_time;
-            self.anim_time = if self.single_precision {
-                f64::from(sum as f32)
-            } else {
-                sum
-            };
+            self.anim_time = self.round(sum);
             for i in 0..5 {
                 self.place(ui, i);
             }
@@ -358,7 +366,8 @@ impl Widget for TypeSelect {
         if !self.animating {
             return;
         }
-        self.anim_time -= dt * 1.5;
+        let time = self.anim_time - dt * 1.5;
+        self.anim_time = self.round(time);
         for i in 0..5 {
             self.place(ui, i);
         }
