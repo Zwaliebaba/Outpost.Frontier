@@ -50,6 +50,9 @@ use neuron_core::time::ManualClock;
 use neuron_core::vfs::Host;
 use outpost_frontier::local_server::{RealClock, start_local_server};
 
+#[path = "hud_flight/mission_play.rs"]
+mod mission_play;
+
 /// The byte-order mark the catalog build puts before a card.
 const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
 
