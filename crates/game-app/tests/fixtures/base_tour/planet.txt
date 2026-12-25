@@ -1,0 +1,53 @@
+# Oracle script of the base tour (../base_tour.txt): the five rooms of a planet, by the
+# navigation bar. From a save docked at the base.
+# These scripts lie here and not in CppSource/OutpostFrontier/oracle/ because the caches of the C++
+# client's other runs take CppSource's hash.
+# `srand` before each room: who stands where and does what there is chance, and one draw more on the
+# way would give every later room another cast. Each room is taken six seconds after the click and once
+# more after seventeen, for its idle scenes and moving parts: the longest way in (or03, the trader)
+# lasts sixteen, and the navigation bar takes no click before it is over.
+# The menu gets time to settle before the click, as in the sky tour.
+
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+srand 1
+click LoadCharacter
+waitscreen client 3 900
+wait 240
+dump city
+wait 120
+dump city-later
+
+srand 2
+clickat ButtonControl2
+wait 180
+dump bar
+wait 330
+dump bar-later
+
+srand 3
+clickat ButtonControl3
+wait 180
+dump trader
+wait 330
+dump trader-later
+
+srand 4
+clickat ButtonControl4
+wait 180
+dump equipment
+wait 330
+dump equipment-later
+
+srand 5
+clickat ButtonControl5
+wait 180
+dump ship-dealer
+wait 330
+dump ship-dealer-later
+
+quit

@@ -1011,11 +1011,11 @@ impl World {
             return;
         };
         if obj.dead {
-            // A dying ship the client has taken (`client_takes`) updates
-            // until it is let go of. Its behaviour manager went with the
-            // server's destroy (`CEqObj::disconnect`), unless it is the
-            // player's (`EqObj::destroy_notify`).
-            if obj.kind == crate::object::ObjectKind::Ship && self.client_took(h) {
+            // A dying ship of the client's ([`World::client_updates`])
+            // updates until it is let go of. Its behaviour manager went
+            // with the server's destroy (`CEqObj::disconnect`), unless it
+            // is the player's (`EqObj::destroy_notify`).
+            if obj.kind == crate::object::ObjectKind::Ship && self.client_updates(h) {
                 let flags = if self.behavior_manager(h).is_some() {
                     flags
                 } else {

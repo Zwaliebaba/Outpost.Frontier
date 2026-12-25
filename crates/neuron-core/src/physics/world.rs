@@ -261,10 +261,7 @@ fn bound_radius(geometry: &Geometry) -> f32 {
     geometry
         .ledges
         .iter()
-        .map(|l| {
-            let s = l.shape.compute_local_bounding_sphere();
-            s.center.coords.norm() + s.radius
-        })
+        .map(|l| l.bound.center.coords.norm() + l.bound.radius)
         .fold(0.0, f32::max)
 }
 
@@ -1507,6 +1504,18 @@ impl PhysicsWorld {
         golem.set_target_quaternion(IvpQuat::from_math(quat), now, None, 0.0);
         self.set_golem(h, Some(GolemKind::Part(golem)));
         self.wakeup(h);
+    }
+
+    /// The golem half of `PhySys::Detach` (control mode 1): the controller
+    /// is deleted, and the body goes on as it moves, with its own mass and
+    /// damping.
+    pub fn end_golem(&mut self, h: BodyHandle) {
+        if matches!(
+            self.body(h).and_then(|b| b.golem.as_ref()),
+            Some(GolemKind::Part(_))
+        ) {
+            self.set_golem(h, None);
+        }
     }
 
     /// `PhySys::GolemSetTargetPosition`.

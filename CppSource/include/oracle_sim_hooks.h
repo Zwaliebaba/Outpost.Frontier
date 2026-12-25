@@ -29,6 +29,7 @@
 //   Common/common_phycollisionstate.cpp  PhyCollisionStateManager::enable_collisions, update,
 //                               mindist_entered_volume and mindist_left_volume (OnSolid)
 //   Common/common_physicalsystem.cpp  PhysicalSystem::event_pre_collision (OnContact)
+//   Common/common_buzzbehavior.cpp  BuzzBehavior::Update (OnBuzz)
 //
 // The definitions and the readers below are in Common/oracle_sim_hooks.cpp.
 
@@ -114,6 +115,7 @@ struct FOracleSimBehavior
     unsigned int ObjectId;     // its get_id(), 0 when unset
     int BehaviorIndex;         // CurrentBehaviorIndex
     int StateGraphId;          // StateGraph->Id, -1 when there is none
+    char const* StateGraphName; // StateGraph->Name, null when there is none (buzztrace)
     unsigned int Directive[3]; // DirectiveStorage as three dwords
     int bSuppressed;           // TickSuppressedFlag
 };
@@ -167,6 +169,36 @@ struct FOracleSimSolid
     int Convex;             // the body's surface is one convex ledge (get_single_convex), -1 without one
     int OtherConvex;        // Enter and Leave: the same of the other body, else -1
     int Recursive;          // Enter and Leave: IVP_Ledge_Mindist::is_recursive, else -1
+};
+
+// One BuzzBehavior::Update that had a target, as it returns (the buzztrace command,
+// design/reference-build.md section 8). The range tests' inputs come from copies of the two
+// FAiTarget records, so reading them fills no cache of the game's.
+struct FOracleSimBuzz
+{
+    IBehaviorManager const* Manager;
+    unsigned int TargetId;
+    float Dt;               // DeltaTime
+    int StateIn;            // BuzzState on entry
+    int State;              // BuzzState afterwards
+    int Style;              // HeadTowardStyle
+    int PassStyle;          // PassByStyle
+    int Result;             // UpdateResult10
+    bool bFast;             // the fast path was taken
+    float TurnDistance;     // MinDistanceToHeadToward
+    float PassDistance;     // DistanceToPassBy
+    float Away;             // HeadAwayElapsed afterwards
+    float Distance;         // GetInterceptClearance
+    float Angle;            // AngleToBasisZColumn3 between the ship's rear axis and the target
+    bool bOwnCached;        // SelfTarget's position cache was filled when Update returned
+    bool bTargetCached;     // the same of Update's own record
+    float OwnPos[3];        // SelfTarget's CachedPos and CachedRadius
+    float OwnRadius;
+    float TargetPos[3];     // the target record's
+    float TargetRadius;
+    float OwnAt[3];         // both objects' get_position() now
+    float TargetAt[3];
+    float Head[24];         // the personality's BuzzHeadTowardUseStruct in its order
 };
 
 struct FOracleSimHooks
@@ -245,6 +277,8 @@ struct FOracleSimHooks
     void(__cdecl* OnContact)(CObject const* ObjectA, CObject const* ObjectB, unsigned int PartIdA,
                              unsigned int PartIdB, Vector const& Point, Vector const& Normal,
                              Vector const& RelativeVelocity);
+    // The buzztrace command: BuzzBehavior::Update with a target, before it returns.
+    void(__cdecl* OnBuzz)(FOracleSimBuzz const& Buzz);
 };
 
 COMMON_API extern FOracleSimHooks GOracleSimHooks;

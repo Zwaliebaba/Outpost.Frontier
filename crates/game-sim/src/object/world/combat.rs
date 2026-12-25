@@ -2340,6 +2340,10 @@ impl World {
     /// from `parms`; the instances below it and their part-map entries
     /// move to it (the owner's body drops those parts), its collisions are
     /// on when the owner's are, and it takes the owner's velocity.
+    ///
+    /// The part of a solar that hangs free is an object of its own in the
+    /// reference: `PhySys::Detach` deletes its golem and that object is the
+    /// piece, with the body, the mass and the damping it had.
     pub(crate) fn split_instance(
         &mut self,
         owner: ObjHandle,
@@ -2356,6 +2360,15 @@ impl World {
             &neuron_core::math::Transform::new(orientation, position),
         );
         self.scene.update_instance(Some(instance), 0);
+        if let Some(k) = self.free_part_of(owner, instance) {
+            let piece = self.promote_free_part(owner, k)?;
+            if let Some((system, body)) = self.body(piece)
+                && let Some(world) = self.physics.world_mut(system)
+            {
+                world.end_golem(body);
+            }
+            return Some(piece);
+        }
         let (_, crc) = self.scene.instance_name(Some(instance));
         let tree = self.instance_tree(Some(instance));
         let mut moved = Vec::new();
@@ -2435,6 +2448,15 @@ impl World {
         self.refresh_parts(owner);
         self.add_to_velocity(piece, velocity);
         Some(piece)
+    }
+
+    /// The free part of `owner` whose own instance is `instance`.
+    fn free_part_of(&self, owner: ObjHandle, instance: InstanceId) -> Option<usize> {
+        let parts = &self.objects.get(owner)?.physical.free_parts;
+        parts.iter().position(|p| {
+            let own = p.part_map.first();
+            own.is_some_and(|e| e.instance == Some(instance))
+        })
     }
 
     /// `PhySys_LinkAllDirectChildren(new_parent, container)`
@@ -2561,13 +2583,22 @@ impl World {
     /// `DetachInstanceInPlace(instance)` on a part of `h`
     /// (`Common/common_physys_build.cpp:1110-1131`): the joint to its
     /// parent goes, every part-map entry of its subtree is erased and the
-    /// subtree is destroyed.
+    /// subtree is destroyed. A free part is an object of its own there,
+    /// which goes with its body (`CObject::Release`).
     fn detach_instance_in_place(&mut self, h: ObjHandle, instance: InstanceId) {
         let tree = self.instance_tree(Some(instance));
         if let Some(o) = self.objects.get_mut(h) {
             o.physical
                 .part_map
                 .retain(|p| p.instance.is_none_or(|i| !tree.contains(&i)));
+        }
+        if let Some(k) = self.free_part_of(h, instance)
+            && let Some(o) = self.objects.get_mut(h)
+        {
+            let part = o.physical.free_parts.remove(k);
+            if let Some(world) = self.physics.world_mut(o.physical.system) {
+                world.destroy_body(part.body);
+            }
         }
         self.scene.destroy_joint(Some(instance));
         for i in &tree {

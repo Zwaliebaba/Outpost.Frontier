@@ -2,7 +2,7 @@
 
 Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
 on 2026-12-23 and last checked against the tests on 2026-12-24, with main
-853c1151e (stream D). It lists every comparison of the port with the C++ and
+12eec8d92 (stream D). It lists every comparison of the port with the C++ and
 says whether committed vectors pin it, or whether only a run of the C++ on
 the data checks it; then what is tested in the port alone, what was compared
 by reading only, and what by nothing. It is the input to P7.4: what is pinned
@@ -97,9 +97,10 @@ built with the DirectX 8.1 SDK and run in a window with `+oracle`.
 | The story missions' runs (Gate G5.3) | `mission_runs_data` |
 | Saves in both directions between the two clients (Gate G5.2) | `save_interchange_port`, `save_interchange_data` |
 | The screenshot set (Gate G5.4) | `screenshot_set` |
-| The jumps: a gate and a hole to another system, and the hole back into its own system (jh1) | `port_runs_data`, `screenshot_set` |
+| The jumps: a gate and a hole to another system; the hole to another place of its own system (jh1), recorded in run 51686652569 and not judged yet: its four pictures and its records after the fight still have to be read | `port_runs_data`, `screenshot_set` |
 | The dealers in the states a player meets them in, over 40 steps (ds1) | `port_runs_data`, `screenshot_set` |
 | The sky of every system, ahead and behind, and the edge of each nebula: 90 places, 77 judged (the sky tour) | `sky_tour`, **only by hand** (dispatch with `sky`) |
+| The rooms of 14 bases, 61 of the data's 139 room scripts, two pictures of each (the base tour) | `base_tour`, **only by hand** (dispatch with `bases`) |
 
 Pinned beside these are only the suites of the parts (interface controls,
 rich text, materials, particles, sound), none for a screen or a run.
@@ -155,7 +156,7 @@ the ship near the next place and removes enemies, and the ship cannot be shot
 down. So the tests show that no mission waits for what cannot come, not that
 a fight or a flight feels as in the original. They found what no comparison
 could, because no run gets that far: the story stopped at Mission 11's jump
-hole (PT293; both clients jump through it in the run jh1 since), and at a
+hole (PT293; both clients jump through it in the run jh1, not judged yet), and at a
 launch after a landing in the middle of a fight in Mission 9 (PT324). Played
 again on 2026-12-24 with the NPC's mines (PT332), all missions pass; the last
 line of a run counts the mines and names who dropped them.

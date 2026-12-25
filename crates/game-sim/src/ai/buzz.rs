@@ -21,6 +21,7 @@ use super::intercept::{
     get_intercept_clearance, is_aligned_and_outside_heading_cone, is_target_co_aligned_and_ahead,
     is_within_intercept_range,
 };
+use super::manager::ManagerState;
 use super::move_idea::MoveIdea;
 use super::steer::random_vector;
 use super::timer_table::slot;
@@ -67,6 +68,43 @@ fn pick_style<W: AiEnv + ?Sized>(cx: &mut Cx<'_, W>, first: f32, second: f32, th
     } else {
         0
     }
+}
+
+/// One tick of an attack run with a target, as it returns: what the
+/// `buzz` record of the oracle scripts' `buzztrace` line tells
+/// (design/reference-build.md, section 8). Only a record: nothing reads it
+/// back into the simulation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuzzNote {
+    pub id: u32,
+    pub target: u32,
+    /// The state graph's name.
+    pub graph: Vec<u8>,
+    pub dt: f32,
+    /// The state before the tick and after it.
+    pub state_in: i32,
+    pub state: i32,
+    pub style: i32,
+    pub pass_style: i32,
+    pub result: i32,
+    /// The fast path took the tick.
+    pub fast: bool,
+    pub turn_distance: f32,
+    pub pass_distance: f32,
+    /// The head-away time after the tick.
+    pub away: f32,
+    /// What the range tests compare (`GetInterceptClearance`).
+    pub distance: f32,
+    /// The angle the head-toward styles test.
+    pub angle: f32,
+    /// The ship's and the target's centre and radius of the range tests.
+    pub own: (Vector, f32),
+    pub other: (Vector, f32),
+    /// Both objects' positions.
+    pub own_at: Vector,
+    pub other_at: Vector,
+    /// The personality's head-toward block, in its order.
+    pub head: [f32; 24],
 }
 
 /// `BuzzBehavior` (0x354 bytes).
@@ -156,6 +194,72 @@ impl BuzzBehavior {
             pass_by_roll_throttle: 0.0,
             head_toward_engine_throttle: 1.0,
             head_toward_turn_throttle: 1.0,
+        }
+    }
+
+    /// The tick for the `buzz` record: the state it began with, its result
+    /// and whether the fast path took it are the update's.
+    fn note(
+        &self,
+        state: &ManagerState,
+        own: &ObjectView,
+        target: &ObjectView,
+        (state_in, result, fast): (i32, i32, bool),
+    ) -> BuzzNote {
+        let h = &state.personality.buzz_head_toward;
+        BuzzNote {
+            id: own.id,
+            target: target.id,
+            graph: state
+                .state_graph
+                .as_ref()
+                .map_or_else(Vec::new, |g| g.name.clone()),
+            dt: self.base.tick_delta,
+            state_in,
+            state: self.state,
+            style: self.head_toward_style,
+            pass_style: self.pass_by_style,
+            result,
+            fast,
+            turn_distance: self.min_distance_to_head_toward,
+            pass_distance: self.distance_to_pass_by,
+            away: self.head_away_elapsed,
+            distance: r(get_intercept_clearance(own, target)),
+            angle: r(angle_to_basis_z_column(
+                &own.orientation,
+                own.center,
+                target.center,
+            )),
+            own: (own.center, own.radius),
+            other: (target.center, target.radius),
+            own_at: own.position,
+            other_at: target.position,
+            head: [
+                h.max_time_to_head_away,
+                h.style_weight_straight_to,
+                h.style_weight_slide,
+                h.style_weight_waggle,
+                h.min_distance_to_head_toward,
+                h.min_distance_to_head_toward_variance_percent,
+                h.engine_throttle,
+                h.turn_throttle,
+                h.roll_throttle,
+                if h.roll_flip_direction != 0 { 1.0 } else { 0.0 },
+                h.dodge_direction_weight_left,
+                h.dodge_direction_weight_right,
+                h.dodge_direction_weight_up,
+                h.dodge_direction_weight_down,
+                h.dodge_turn_throttle,
+                h.dodge_cone_angle,
+                h.dodge_cone_angle_variance_percent,
+                h.dodge_waggle_axis_cone_angle,
+                h.dodge_roll_angle,
+                h.dodge_interval_time,
+                h.dodge_interval_time_variance_percent,
+                h.slide_throttle,
+                h.slide_interval_time,
+                h.slide_interval_time_variance_percent,
+            ],
         }
     }
 
@@ -541,8 +645,11 @@ impl<W: AiEnv + ?Sized> Behavior<W> for BuzzBehavior {
             return 3;
         };
         let dt = self.base.tick_delta;
+        let state_in = self.state;
+        let mut fast = false;
         let mut result = 1;
         if let Some(r) = self.fast_path(cx, &own, &target) {
+            fast = true;
             result = r;
         } else {
             if self.state == 0 {
@@ -618,6 +725,10 @@ impl<W: AiEnv + ?Sized> Behavior<W> for BuzzBehavior {
         }
         if cx.timer_active(slot::EVADE_BREAK) {
             result = 2;
+        }
+        if cx.world.notes_buzz() {
+            let note = self.note(cx.state, &own, &target, (state_in, result, fast));
+            cx.world.note_buzz(note);
         }
         self.base.result = result;
         result
