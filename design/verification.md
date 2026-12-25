@@ -83,6 +83,35 @@ they run on the owner's machine.
 | Golden image | Synthetic scenes on the software adapter in CI; real scenes on the data machine |
 | Soak | Dedicated server under scripted clients (P6.2) |
 
+## Load of the dedicated server
+
+`apps/outpost-server/tests/load.rs` flies up to 128 scripted pilots over QUIC
+against one release `OutpostServer` (P6.2): they fight, talk, dock, use a
+lane, lose their line and come back, leave and log in again. The workflow
+`Server load` runs it, by hand or on a pull request that changes the driver;
+the runner's four cores carry the pilots as well as the server, and the
+runners' processors differ, so each run also times two fixed pieces of work
+before, during and after. The server simulates 30 frames a second; a frame is
+late when its work takes more than 33 ms.
+
+| Run, all 128 slots taken | Built from | Work of a frame, mean | Late | Mean in ticks of the fixed flight | Memory at most, rise after ten minutes |
+| --- | --- | --- | --- | --- | --- |
+| 51612327687, 3554 s | c9c022e02 | 13.9 ms | 0.1 % | 3.57 | 159 MiB, 0.02 MiB a minute |
+| 51678146921, 5915 s | 0ff22bab2 | 21.7 ms | 3.4 % | 3.73 | 159 MiB, 0.03 MiB a minute |
+
+The second machine was slower: a tick of the fixed flight took it 5.81 ms
+against 3.89 ms. In both runs no living line was ever behind. Both were built
+before #1131, whose contact search brought a hard case, 36 fighters beside a
+station's many pieces, from 8.8 ms a step to 0.35 ms in a local test; no load
+run has been made since.
+
+Five bounds are proposed for Gate G6.3 and printed by each run, which judges
+none of them until the owner has decided: the mean work at most 5.5 ticks of
+the fixed flight; the last ten minutes' work at most 1.25 times that of
+minutes 10 to 20; at most 192 MiB; a rise of at most 0.25 MiB a minute after
+the first ten minutes; no living line more than 5 s behind. Both runs would
+pass (the second bound with 1.07 in each).
+
 ## CI
 
 | Job | Target | Steps |
