@@ -634,19 +634,23 @@ question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
 closed by the owner).
 
 **The sky tour** (2026-12-24) looks at every system of `universe.ini` once in both
-clients: 53 places and three more with a sun behind an asteroid or debris field
-(PT216), in game-app's `tests/fixtures/sky_tour.txt`. It runs only on a dispatch with
-the input `sky`, alone: the usual port runs and comparisons are skipped, and of the
-C++ runs only group 1 is needed, whose `sun1` leaves the user folder the tour starts
-from (the owner's options). The job `tour` writes each place into that folder's
-save, runs the line's script (`tests/fixtures/sky_tour/`) in the C++ client and then in
-the port, and compares a picture ahead and one behind (`tests/sky_tour.rs`) by record
+clients: 90 places, one in each of the 53 systems, three with a sun behind an asteroid
+or debris field (PT216) and 34 at the edges of nebulae and fields, in game-app's
+`tests/fixtures/sky_tour.txt`. It runs only on a dispatch with the input `sky`, alone:
+the usual port runs and comparisons are skipped, and of the C++ runs only group 1 is
+needed, whose `sun1` leaves the user folder the tour starts from (the owner's options).
+The job `tour` writes each place into that folder's save, runs the line's script
+(`tests/fixtures/sky_tour/`) in the C++ client and then in the port, and compares a
+picture ahead and one behind (`tests/sky_tour.rs`) by record
 0004's metric. Both the whole picture's number and the one without the HUD's windows
 are printed; the second is judged, as the other space runs judge the HUD and its small
 text alone (D1731) can pass the metric. The scripts are not in
 `CppSource/OutpostFrontier/oracle/`, and the C++ client's tour has a cache of its own, so
-a change of the tour does not run the four groups again. The estimate is about 17
-seconds a run, 35 minutes for both clients; no tour has run yet.
+a change of the tour does not run the four groups again. That cache's key takes
+`CppSource/`, the list, the scripts and the owner's options; raise its v-number when the
+job's steps change what a run does. The C++ client took 23 minutes and the port 23 in
+run 51685535914 (2026-12-25), the last one: all 77 judged places pass. The other 13
+are only reported; what still differs among them is named in the README's P5.8 row.
 
 **The base tour** (2026-12-24) does the same for rooms: a dispatch with the input
 `bases`, alone, runs the job `tour` over game-app's `tests/fixtures/base_tour.txt`, 14
@@ -655,8 +659,12 @@ bases that have 61 of the data's 139 room scripts between them. The job docks ru
 (`tests/fixtures/base_tour/`) goes through the rooms by the navigation bar, seeds
 `rand` before each and takes it 6 and 17 seconds after the click. `tests/base_tour.rs`
 compares the pictures without the windows and prints the first sound call and the
-first room record that differ. Estimated at 50 seconds a run in either client; no tour
-has run yet.
+first room record that differ. Its cache is made as the sky tour's; asked for together,
+the sky tour runs. The first run, 51691476535 (2026-12-25), took 21 minutes in the C++
+client and 22 in the port, about 90 seconds a base. Every base is only reported so far:
+94 of the 138 pictures are within 0.5 %, the other 44 differ by light alone, because the
+runner's driver computes spot lights by a formula of its own (D1732; the README's P5.9
+row says what comes next).
 
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
