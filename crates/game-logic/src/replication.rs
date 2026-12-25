@@ -3011,6 +3011,18 @@ fn run_update(cx: &mut Cx<'_>, view: &mut Observer, dt: f64) {
 
     // Phase 2.
     if !has_bandwidth(cx.logic, player) {
+        // A client held back still hears of the objects that went out of
+        // range (D995), so their events stop going out on its full line.
+        for at in created {
+            let h = view.tracked[at].object;
+            let Some(id) = cx.world.get(h).map(|o| o.simple.id) else {
+                continue;
+            };
+            if !should_be_visible(cx.world, cx.logic, player, view.position, h) {
+                send_destroy(cx.logic, player, id, 0);
+                view.tracked[at].created_on_client = false;
+            }
+        }
         return;
     }
     for at in uncreated {
