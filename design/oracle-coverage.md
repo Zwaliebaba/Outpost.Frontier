@@ -184,6 +184,9 @@ dock afterwards (the coldest felt -0.28; the dock is refused from -0.6 on).
 The other 10 are never offered, because their factions do not like the
 pilot. Farther out it can happen: one of Corsa's bases, at -0.57 before a
 job, was at -0.6 after it and closed.
+Not played: a locked gate on the way to one of the few jobs in another
+system (the pilots' gates are open). Which place a job gets is the original's
+rule over the same data.
 
 ### Names of the data that no model holds
 
