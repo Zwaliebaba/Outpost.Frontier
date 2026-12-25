@@ -70,6 +70,17 @@ impl LaneEffects {
         );
     }
 
+    /// The space state's end, after the client's objects: what the lanes
+    /// still hold, stopped and released (`TradeLaneShutdown`'s nodes and the
+    /// ships that were in a lane).
+    pub fn end(&mut self, cx: &mut LaneFxCx<'_>) {
+        let lanes = std::mem::take(&mut self.lanes).into_values();
+        let rings = std::mem::take(&mut self.rings).into_values();
+        for mut companion in lanes.chain(rings).chain(self.tunnel.take()) {
+            stop_and_clear(cx, &mut companion);
+        }
+    }
+
     /// The lanes' calls, made in order.
     pub fn play(&mut self, requests: Vec<LaneEffect>, cx: &mut LaneFxCx<'_>) {
         for request in requests {

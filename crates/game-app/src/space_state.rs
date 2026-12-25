@@ -5639,6 +5639,96 @@ pub fn sweep_weapons<T, S>(
     app.thruster_sounds.follow(session.world_ref(), weapons.fx);
 }
 
+/// The space state's end, once `ClientObjDb_ClearExcept` took every client
+/// object (`StarSysLeave`): what the objects' destructors and
+/// `EffectTypeListKillAll` let go of. The passes that end a gone object's
+/// effects run once more, now that every object is gone; then what is left
+/// goes with the effects' lists. The engine keeps the sound sources and the
+/// particle systems, which nothing else would free (PT316).
+pub fn end_effects<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    mut weapons: WeaponsFrame<'_>,
+) {
+    let data = app.weapon_data.clone();
+    let player = link.receiver.login.connection_id;
+    let host = |objects| crate::space_effects::ObjectEffects {
+        objects,
+        view: &*world,
+        lod: None,
+        fields: None,
+    };
+    app.effects
+        .prune_object_lists(&|_| false, &host(&link.receiver.objects), weapons.fx);
+    app.weapons.end(&mut app.effects, weapons.fx);
+    run_fuses(app, link, world, &mut weapons, |f, cx| f.clear(cx));
+    atmosphere_burns(app, link, world, &mut weapons);
+    app.thruster_sounds
+        .update(&mut crate::thruster_sound::ThrusterCx {
+            world: &*world,
+            objects: &link.receiver.objects,
+            fx: &mut *weapons.fx,
+            player_id: link.receiver.player.character_id,
+            connection: player,
+            first_person: false,
+        });
+    app.jump_effects.keep(
+        |_| false,
+        &mut crate::jump_effects::JumpFxCx {
+            world,
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            fx: &mut *weapons.fx,
+            options: weapons.options,
+        },
+    );
+    app.lane_effects.end(&mut crate::lane_effects::LaneFxCx {
+        world,
+        objects: &link.receiver.objects,
+        effects: &mut app.effects,
+        db: &data.effects,
+        fx: &mut *weapons.fx,
+        options: weapons.options,
+        flashes: &mut app.flashes,
+        camera: None,
+    });
+    {
+        let mut cx = crate::equip_fx::EquipFxCx {
+            world,
+            objects: &link.receiver.objects,
+            effects: &mut app.effects,
+            db: &data.effects,
+            cli: &data.cli,
+            options: weapons.options,
+            fx: &mut *weapons.fx,
+            dt: 0.0,
+            player_id: link.receiver.player.character_id,
+            voices: &mut link.receiver.player.nn_voice_requests,
+            audio: app.audio_option,
+        };
+        app.equip_fx.sync(&mut cx);
+        app.gate_rings.update(&mut cx);
+    }
+    let _ = app.weapons.sweep(
+        world,
+        &mut link.receiver.objects,
+        &mut app.effects,
+        &data.effects,
+        &data.cli,
+        weapons.options,
+        weapons.fx,
+        0.0,
+    );
+    let objects = &link.receiver.objects;
+    app.hit_effects.prune(objects, &mut *weapons.fx);
+    app.hit_effects
+        .prune_surface(objects, world, &mut app.effects, weapons.fx);
+    app.effects.particles.destroy_all(weapons.fx);
+    app.effects.beams.destroy_all(weapons.fx);
+}
+
 /// The frames of the instances the effects' sounds are attached to, for
 /// the client's sounds (`SoundFrames::update`): an instance's world
 /// transform and its object's velocity, while its owner is a client object
