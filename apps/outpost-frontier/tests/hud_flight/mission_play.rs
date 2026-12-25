@@ -48,6 +48,7 @@ use game_logic::content::mission::nags;
 use game_logic::content::mission::runtime;
 use game_logic::server::Cx;
 use neuron_core::math::{Matrix, Vector};
+use outpost_frontier::local_server::LocalSession;
 
 use super::*;
 
@@ -61,7 +62,7 @@ const ID_MASK: u32 = 0x3fff_ffff;
 /// A run that changes nothing for so long is stuck.
 const STUCK_FRAMES: u32 = 9000;
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(neuron_core::hash::c_str(bytes)).into_owned()
 }
 
@@ -193,7 +194,7 @@ impl Hand {
 }
 
 /// The local server with the hand in its pump.
-struct PlayedSession(outpost_frontier::local_server::LocalSession);
+struct PlayedSession(LocalSession);
 
 impl Session for PlayedSession {
     fn world(&mut self) -> &mut game_sim::object::World {
@@ -276,11 +277,11 @@ fn ways(s: &MissionScript) -> Ways {
     }
 }
 
-fn length(v: Vector) -> f32 {
+pub(super) fn length(v: Vector) -> f32 {
     v.x.hypot(v.y).hypot(v.z)
 }
 
-fn minus(a: Vector, b: Vector) -> Vector {
+pub(super) fn minus(a: Vector, b: Vector) -> Vector {
     Vector::new(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
@@ -332,14 +333,14 @@ fn story_mission(cx: &Cx<'_>) -> Option<neuron_server::controller::ControllerId>
 }
 
 /// The player's ship: its id, system and place.
-fn own_ship(cx: &Cx<'_>) -> Option<(u32, u32, Vector)> {
+pub(super) fn own_ship(cx: &Cx<'_>) -> Option<(u32, u32, Vector)> {
     let id = cx.logic.players.get(1)?.ship_object_id;
     let h = (id != 0).then(|| cx.world.find(id)).flatten()?;
     let o = cx.world.get(h)?;
     (!o.dead).then(|| (id, o.simple.system.unwrap_or(0), o.engine.position))
 }
 
-fn place(cx: &Cx<'_>, id: u32) -> Option<(u32, Vector)> {
+pub(super) fn place(cx: &Cx<'_>, id: u32) -> Option<(u32, Vector)> {
     let o = cx.world.get(cx.world.find(id)?)?;
     (!o.dead).then(|| (o.simple.system.unwrap_or(0), o.engine.position))
 }
@@ -1629,7 +1630,8 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     }
 }
 
-type Client<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
+pub(super) type Client<'a> = ClientContext<'a, Engine<RecordingBackend>, ManualClock>;
+pub(super) type States<'a> = game_app::client_state::ClientStates<Client<'a>>;
 
 /// The client's side, after a frame: the goal done by script lines.
 fn client(hand: &mut Hand, cx: &mut Client<'_>) {
@@ -1831,10 +1833,13 @@ struct Play {
 }
 
 /// The client over the user folder `user`: its newest save loaded, then
-/// frame by frame until `stop` says so. The hand it had is the answer.
-#[allow(clippy::too_many_lines)]
-fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
-    HAND.set(hand);
+/// frame by frame until `each`, called after every frame, says it is done.
+/// `wrap` makes the session of the local server, to look into it.
+pub(super) fn drive(
+    user: &Path,
+    wrap: &dyn Fn(LocalSession) -> Box<dyn Session>,
+    each: &mut dyn FnMut(&mut Client<'_>, &mut States<'_>) -> bool,
+) {
     let mut start = |request: &LocalServerRequest| -> Option<(Box<dyn Session>, LocalClientEnd)> {
         let info = LocalStartupInfo {
             install_dir: request.install_dir.clone(),
@@ -1843,7 +1848,7 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
         };
         let (session, client) =
             start_local_server(&info, RealClock::Fixed).expect("the server starts on outdir");
-        Some((Box::new(PlayedSession(session)), client))
+        Some((wrap(session), client))
     };
     let script = "waitscreen menu 1 900\nwait 90\nclick text:LOAD GAME\nwaitscreen menu 18 300\n\
                   wait 60\nrow CharSelDesc 0\nclick LoadCharacter\nwait 900000\n";
@@ -1893,12 +1898,6 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
     let mut states = client_states();
     states.enter(&mut cx, ClientStateId::Intro.raw());
     let mut frame = FrameState::default();
-    let mut state = None;
-    let mut heard = 0;
-    let mut recorded = 0;
-    let mut last_comm = String::new();
-    let accounts = user.join("Accts").join("SinglePlayer");
-    let mut known: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     while !cx.core.quit_posted {
         update_client_frame(&mut frame, &mut states, &mut cx, FRAME_SECONDS);
         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
@@ -1912,7 +1911,24 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
         states.after_draw_current(&mut cx);
         enter_next_state(&mut frame, &mut states, &mut cx);
         drop_recorded_draws(&cx.interface);
-        let done = HAND.with_borrow_mut(|hand| {
+        if each(&mut cx, &mut states) {
+            break;
+        }
+    }
+}
+
+/// [`drive`] with a hand until `stop` says so. The hand it had is the answer.
+#[allow(clippy::too_many_lines)]
+fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
+    HAND.set(hand);
+    let mut state = None;
+    let mut heard = 0;
+    let mut recorded = 0;
+    let mut last_comm = String::new();
+    let accounts = user.join("Accts").join("SinglePlayer");
+    let mut known: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut each = |cx: &mut Client<'_>, states: &mut States<'_>| {
+        HAND.with_borrow_mut(|hand| {
             hand.frame = cx.core.frame;
             hand.room = cx.core.location.current_room;
             if states.current() != state {
@@ -1969,7 +1985,7 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 hand.talked_at = hand.frame;
             }
             if std::env::var_os("RT_COMMS").is_some() {
-                let comm = comm_summary(&mut cx);
+                let comm = comm_summary(cx);
                 let comm = comm.split("; other").next().unwrap_or_default().to_owned();
                 if comm != last_comm {
                     println!("{:>6} C {comm}", hand.frame);
@@ -2003,7 +2019,7 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 }
             }
             if hand.plays {
-                client(hand, &mut cx);
+                client(hand, cx);
             }
             let stuck = !hand.mission.is_empty() && hand.frame - hand.changed > STUCK_FRAMES;
             if stuck {
@@ -2013,12 +2029,9 @@ fn run(user: &Path, hand: Hand, stop: &dyn Fn(&Hand) -> bool) -> Hand {
                 }
             }
             stuck || stop(hand)
-        });
-        if done {
-            break;
-        }
-    }
-    drop(cx);
+        })
+    };
+    drive(user, &|s| Box::new(PlayedSession(s)), &mut each);
     HAND.take()
 }
 

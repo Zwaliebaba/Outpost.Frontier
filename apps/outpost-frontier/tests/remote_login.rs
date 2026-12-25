@@ -2755,8 +2755,9 @@ fn a_group_flies_a_job_behind_a_trade_lane() {
     fly_a_job("lane", 1, SHIPS, false);
 }
 
-/// No job of the shipped data is in another system than its base, but a
-/// member of the group can be: the route leads him through the jump gate.
+/// A member of the group can be in another system than the job: the route
+/// leads him through the jump gate. (The jobs that are in another system than
+/// their base, at eleven bases, are flown by `hud_flight/job_play.rs`.)
 #[test]
 fn a_member_in_another_system_comes_to_the_job() {
     fly_a_job("gate", 1, ENEMY, true);

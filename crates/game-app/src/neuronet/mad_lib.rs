@@ -20,7 +20,7 @@ use super::repair::format_grouped_number_in;
 /// string; any other escape writes nothing. A string without a mad-lib is
 /// empty; the text stops one short of `chars` (the reference copies the
 /// template's own characters past the buffer, D1303).
-pub(crate) fn format_fmt_str_mad_lib(
+pub fn format_fmt_str_mad_lib(
     catalogs: Option<&TextCatalogs>,
     fmt: &FmtStr,
     chars: usize,

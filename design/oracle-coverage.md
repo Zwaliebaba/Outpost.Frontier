@@ -129,6 +129,7 @@ hand.
 | What | Test | When it runs |
 | --- | --- | --- |
 | The story played: every mission from its start to its success through the whole client, and every save written on the way loaded | `hud_flight`: `mission_play` (13 tests, 14 mission files) | **by hand only**, see below |
+| The jobs of the bars' boards played: every kind in every kind of place, to its pay; given up, lost, saved and loaded; and the next one taken | `hud_flight`: `job_play` | **by hand only**, see below |
 | The story's scripts read: each mission can reach its success; every name it uses is in the data | `mission_graph`, `mission_names` | every pull request |
 | Two and four scripted clients on the real server: login, launch, chat, group, trade, dock, fight, death, lost connection | `g3_client`, `g6_session` | every pull request |
 | Two real clients on the real server (Gate G6.2) | `g6_real_clients`, `g6_real_clients_together` (`g62.yml`) | every night when main changed |
@@ -159,6 +160,30 @@ hole (PT293; both clients jump through it in the run jh1 since), and at a
 launch after a landing in the middle of a fight in Mission 9 (PT324). Played
 again on 2026-12-24 with the NPC's mines (PT332), all missions pass; the last
 line of a run counts the mines and names who dropped them.
+
+### The jobs are played by hand too
+
+`job_play.rs` docks a pilot at a base, has the server offer until the board
+has the job asked for, takes it in the board's window, flies it with the same
+kind of hand, lands and takes the next. It asserts that what is to be done
+can be read, that the pay and the faction's thanks come once, and that no
+mission, zone or object of the job is left. Its two tests take about six
+minutes; `JP_JOB` plays any other job.
+
+On 2026-12-25 each kind was played for each of the 44 factions that offers
+it, 291 jobs from 114 bases, eight of them in another system, and 106 more
+were given up, saved and loaded, or had the player killed on the way. All
+came out right. Two things are as in the original's code: a game saved in
+the seconds between a job's last kill and its pay loads without the job
+(`CanSave`), and a friendly ship of a job stays where it is until the player
+lands.
+
+With the feelings a new game begins with, 60 jobs drawn from the boards of
+Helion and Vespera: 50 were played, each to its pay, and no base refused the
+dock afterwards (the coldest felt -0.28; the dock is refused from -0.6 on).
+The other 10 are never offered, because their factions do not like the
+pilot. Farther out it can happen: one of Corsa's bases, at -0.57 before a
+job, was at -0.6 after it and closed.
 
 ### Names of the data that no model holds
 
