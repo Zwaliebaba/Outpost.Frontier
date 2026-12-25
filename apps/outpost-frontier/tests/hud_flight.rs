@@ -1305,7 +1305,7 @@ fn send_a_missile(session: &mut outpost_frontier::local_server::LocalSession) {
     let Some(ship) = (id != 0).then(|| cx.world.find(id)).flatten() else {
         return;
     };
-    let he01 = neuron_core::id::create_id(b"he01");
+    let he01 = neuron_core::id::create_id(std::env::var("Z_SYS").unwrap_or("he01".into()).as_bytes());
     if let Some(left) = left {
         MISSILE_AFTER.set(left.checked_sub(1));
         if left > 0 {
@@ -1399,7 +1399,7 @@ fn land_a_ship(session: &mut outpost_frontier::local_server::LocalSession) {
     else {
         return;
     };
-    let he01 = neuron_core::id::create_id(b"he01");
+    let he01 = neuron_core::id::create_id(std::env::var("Z_SYS").unwrap_or("he01".into()).as_bytes());
     let base = cx.world.get(ring).and_then(|o| o.as_equipped());
     let base = base.expect("the ring's equipment").docking_point_base;
     let cell = if landed {
@@ -3221,6 +3221,14 @@ fn fly_probe_with(
     let mut last = None;
     while !cx.core.quit_posted && cx.core.frame < max_frame {
         let dt = dt_of(cx.core.frame + 1);
+        if let Ok(p) = std::env::var("Z_SKEW")
+            && let Some((x, k)) = p.split_once(':')
+            && x.parse::<u32>().unwrap() == cx.core.frame + 1
+        {
+            for _ in 0..k.parse::<u32>().unwrap() {
+                let _ = cx.core.location_parts.rand.rand();
+            }
+        }
         // On the wall clock the frame takes its real time: the server's
         // frame reads it (`IServerImpl::ElapseTime`'s `read_dt`).
         if let Some(seconds) = wall.map(|w| w(cx.core.frame + 1)) {
@@ -3318,9 +3326,130 @@ fn fly_probe_with(
         }
         drop_recorded_draws(&cx.interface);
         let f = cx.core.frame;
+        if std::env::var_os("Z_PIC").is_some() { eprintln!("PICF {f}"); }
+        if let Ok(p) = std::env::var("Z_POSE")
+            && let Some((x, y)) = p.split_once('-')
+            && (x.parse::<u32>().unwrap()..=y.parse::<u32>().unwrap()).contains(&f)
+            && let Some(session) = cx.core.session.as_deref()
+        {
+            let w = session.world_ref();
+            let he01 = neuron_core::id::create_id(std::env::var("Z_SYS").unwrap_or("he01".into()).as_bytes());
+            for h in w.objects_in(he01) {
+                let o = w.get(h).unwrap();
+                if matches!(o.kind, game_sim::object::ObjectKind::Solar | game_sim::object::ObjectKind::DynamicAsteroid) { continue; }
+                let p = o.engine.position;
+                let v = w.velocity(h);
+                println!("POSE {f} {:?} {:x} dead {} ({:.4} {:.4} {:.4}) v ({:.4} {:.4} {:.4})", o.kind, o.simple.id, o.dead, p.x, p.y, p.z, v.x, v.y, v.z);
+            }
+        }
+        if std::env::var_os("Z_SP5").is_some() && (192..245).contains(&f) {
+            if let Some(w) = cx.core.session.as_deref_mut().map(|s| s.world()) {
+                if f == 215 && std::env::var_os("Z_FOUR").is_some() {
+                    for _ in 0..4 { let _ = w.rng().rand(); }
+                }
+                if f == 195 && let Ok(y) = std::env::var("Z_Y12") {
+                    let y = f32::from_bits(u32::from_str_radix(&y, 16).unwrap());
+                    let h = w.find(12).unwrap();
+                    let (mut p, o) = w.get(h).map(|o| (o.engine.position, o.engine.orientation)).unwrap();
+                    p.y = y;
+                    w.beam_object(h, p, o);
+                }
+                if f == 210 && let Ok(k) = std::env::var("Z_P19") {
+                    let h = w.find(19).unwrap();
+                    let (mut p, mut o) = w.get(h).map(|o| (o.engine.position, o.engine.orientation)).unwrap();
+                    let up = |v: f32| f32::from_bits(v.to_bits() + 1);
+                    match k.as_str() { "none" => {}, "px" => p.x = up(p.x), "py" => p.y = up(p.y), "pz" => p.z = up(p.z),
+                        "o12" => o.m[1][2] = up(o.m[1][2]), "o02" => o.m[0][2] = up(o.m[0][2]), "o21" => o.m[2][1] = up(o.m[2][1]), "o11" => o.m[1][1] = up(o.m[1][1]), s => { let a: f64 = s.parse().unwrap(); let (sn, cs) = a.sin_cos(); for r in &mut o.m { let (x, y) = (f64::from(r[0]), f64::from(r[1])); r[0] = (x * cs + y * sn) as f32; r[1] = (y * cs - x * sn) as f32; } } }
+                    println!("ARCH19 {:x} com {:?}", w.get(h).map_or(0, |o| o.archetype), w.physical_radius_r(h));
+                    println!("ORI19 {:?}", o.m);
+                    w.beam_object(h, p, o);
+                }
+                for id in [12u32, 19] {
+                    let Some(h) = w.find(id) else { continue };
+                    let o = w.get(h).unwrap();
+                    let b = |v: neuron_core::math::Vector| format!("{:08x} {:08x} {:08x}", v.x.to_bits(), v.y.to_bits(), v.z.to_bits());
+                    let v = w.velocity(h);
+                    let p = o.engine.position;
+                    let s = o.as_ship().unwrap();
+                    let m = o.engine.orientation.m;
+                    println!("ZS f{f} {id} pos {} ({} {} {}) vel {} ({} {} {}) fwd {} beh {:?} thr {:?}", b(p), p.x, p.y, p.z, b(v), v.x, v.y, v.z,
+                        b(neuron_core::math::Vector::new(m[0][2], m[1][2], m[2][2])), w.behavior_manager(h).map(|m| m.state.behavior), w.inspect(h).and_then(|i| i.ship).map(|s| format!("{s:?}").chars().take(600).collect::<String>()));
+                    let _ = s;
+                }
+            }
+        }
         SPEW_FRAME.store(f, std::sync::atomic::Ordering::Relaxed);
         if let Some(pose) = player_pose(&mut cx) {
             last = Some(pose);
+        }
+        if let Ok(p) = std::env::var("Z_BOLTS")
+            && let Some((x, y)) = p.split_once('-')
+            && (x.parse::<u32>().unwrap()..=y.parse::<u32>().unwrap()).contains(&f)
+            && let Some(app) = states.space_app()
+            && let Some(c) = app.cameras.active_camera()
+            && let Some(s) = cx.core.session.as_deref()
+        {
+            let w = s.world_ref();
+            let (cp, m) = (c.camera.world_pos, c.camera.world.m);
+            let half = c.base_half_fov_x;
+            let screen = |p: neuron_core::math::Vector| {
+                let d = [p.x - cp.x, p.y - cp.y, p.z - cp.z];
+                let v: Vec<f32> = (0..3).map(|k| (0..3).map(|r| d[r] * m[r][k]).sum()).collect();
+                let k = 512.0 / half.to_radians().tan();
+                format!("view {:.0} {:.0} {:.0} screen {:.0} {:.0}", v[0], v[1], v[2], 512.0 + v[0] / -v[2] * k, 384.0 - v[1] / -v[2] * k)
+            };
+            println!("BF {f} half {half} cam {cp:?}");
+            for b in &app.weapons.bolts {
+                let o = w.get(b.handle);
+                println!("BOLT {f} {:?} obj {} last {:?} one_shot {} delay {}", b.key, o.map_or("gone".into(), |o| format!("dead {} arch {:x} {}", o.dead, o.archetype, screen(o.engine.position))), b.last.as_ref().map(|l| (l.0, screen(l.1.translation), l.2)), b.one_shot.is_some(), b.const_effect_delay);
+            }
+            let ids: Vec<String> = app.weapons.bolts.iter().map(|b| format!("{:?}", b.beam.beam_alloc)).collect();
+            for (id, b) in app.effects.beams.iter() {
+                let mine = ids.iter().any(|i| *i == format!("Some({id:?})"));
+                println!("BEAM {f} {id:?} bolt {mine} {}", format!("{b:?}").chars().take(900).collect::<String>());
+            }
+            for (id, b) in app.effects.particles.iter() {
+                println!("PART {f} {id:?} {}", format!("{:?}", b.base).chars().take(700).collect::<String>());
+            }
+            for ((h, id), l) in &app.weapons.launchers {
+                if let Some(e) = l.muzzle {
+                    let o = w.get(*h);
+                    println!("MUZZLE {f} {id:?} {e:?} {}", o.map_or("gone".into(), |o| format!("{:x} {}", o.simple.id, screen(o.engine.position))));
+                }
+            }
+            for ((h, id), _) in &app.weapons.sparks {
+                let o = w.get(*h);
+                println!("SPARK {f} {id:?} {}", o.map_or("gone".into(), |o| format!("{:x} {}", o.simple.id, screen(o.engine.position))));
+            }
+        }
+        if let Ok(p) = std::env::var("Z_JUMP")
+            && let Some((x, y)) = p.split_once('-')
+            && (x.parse::<u32>().unwrap()..=y.parse::<u32>().unwrap()).contains(&f)
+            && let Some(app) = states.space_app()
+            && let Some(c) = app.cameras.active_camera()
+        {
+            let (cp, cm) = (c.camera.world_pos, c.camera.world);
+            println!("JCAM {f} {:?} pos {:?} rot {:?}", app.cameras.active(), cp, cm);
+            if let Some(tr) = &app.third_person.trace { println!("JSOLVE {f} {tr:?}"); }
+            let own = cx.core.link.as_ref().and_then(|l| {
+                l.receiver.objects.find(l.receiver.player.character_id, 1).and_then(|(_, o)| o.handle)
+            });
+            if let (Some(h), Some(s)) = (own, cx.core.session.as_deref()) {
+                let w = s.world_ref();
+                let o = w.get(h).unwrap();
+                println!("JSHIP {f} pos {:?} rot {:?} v {:?}", o.engine.position, o.engine.orientation.m, w.velocity(h));
+                if f == y.parse::<u32>().unwrap() {
+                    let sys = neuron_core::id::create_id(std::env::var("Z_SYS").unwrap().as_bytes());
+                    for h in w.objects_in(sys) {
+                        let o = w.get(h).unwrap();
+                        let p = o.engine.position;
+                        let d = [p.x - cp.x, p.y - cp.y, p.z - cp.z];
+                        let m = cm.m;
+                        let v: Vec<f32> = (0..3).map(|k| (0..3).map(|r| d[r] * m[r][k]).sum()).collect();
+                        println!("JOBJ {f} {:?} id {:x} arch {:x} pos {p:?} view {v:?}", o.kind, o.simple.id, o.archetype);
+                    }
+                }
+            }
         }
         if let Some(app) = states.space_app() {
             stars = app.scene.layer_names();
@@ -3550,7 +3679,7 @@ fn fly_probe_with(
                 })
                 .unwrap_or_default();
             if let Some(world) = cx.core.session.as_deref_mut().map(|s| s.world()) {
-                let he01 = neuron_core::id::create_id(b"he01");
+                let he01 = neuron_core::id::create_id(std::env::var("Z_SYS").unwrap_or("he01".into()).as_bytes());
                 let in_db = world
                     .objects_in(he01)
                     .into_iter()
@@ -3713,6 +3842,15 @@ fn fly_probe_with(
     let autosave = fs::read(dir.join("Accts").join("SinglePlayer").join("AutoSave.fl"))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
+    if let (Ok(o), Some(run)) = (std::env::var("Z_OUT"), cx.core.oracle.as_mut()) {
+        run.out = o.into();
+        run.spill = None;
+        let log = cx.core.link.as_ref().and_then(|l| l.receiver.log.as_ref());
+        run.write(log.map_or(&[][..], |l| l.lines())).unwrap();
+    }
+    if let Ok(k) = std::env::var("Z_KEEP") {
+        copy_dir(&dir, Path::new(&k));
+    }
     let _ = fs::remove_dir_all(&dir);
     if name.starts_with("m01")
         && let Some(run) = cx.core.oracle.as_ref()
@@ -3725,6 +3863,9 @@ fn fly_probe_with(
         if name.starts_with("m01-rt") {
             for r in &run.mission {
                 println!("MREC {r}");
+            }
+            for r in &run.rand {
+                println!("RREC {r}");
             }
             // PT10: the audio calls along the run (`audio.jsonl`'s lines).
             for r in &run.audio.lines {
@@ -8062,4 +8203,28 @@ fn a_load_in_space_over_a_game_keeps_the_faces_detail() {
         assert_eq!(again, 1.0);
     });
     let _ = fs::remove_dir_all(&dir);
+}
+/// TEMP: one oracle script from a kept user folder.
+#[test]
+#[ignore = "TEMP"]
+fn zz_chain() {
+    neuron_core::rng::log_draws(true);
+    let script_path = std::env::var("Z_SCRIPT").unwrap();
+    let mut script = fs::read_to_string(&script_path).expect("the script");
+    let user = std::env::var("Z_USER").ok().map(PathBuf::from);
+    if user.is_none() {
+        let (_, t) = script.split_once("waitscreen client 3 900\n").unwrap();
+        script = format!("waitscreen menu 1 900\nwait 90\nclick text:NEW GAME\nwaitscreen client 2 600\nwaitscreen client 3 200000\n{t}");
+    }
+    let max: u32 = std::env::var("RT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(20000);
+    let _ = fly_probe_with(
+        if std::env::var_os("Z_ABS").is_some() { "m01-rt-z-absent" } else { "m01-rt-z" },
+        &script,
+        user.as_deref(),
+        &|_| FRAME_SECONDS,
+        &|_, _| Vec::new(),
+        None,
+        RAND_SEED,
+        max,
+    );
 }
