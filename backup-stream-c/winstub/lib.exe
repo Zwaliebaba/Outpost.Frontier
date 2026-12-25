@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+import sys
+for a in sys.argv[1:]:
+    if a.lower().startswith(('-out:','/out:')): open(a[5:],'wb').write(b'!<arch>\n')

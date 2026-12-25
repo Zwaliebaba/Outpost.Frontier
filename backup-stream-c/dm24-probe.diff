@@ -1,0 +1,105 @@
+diff --git a/apps/outpost-frontier/tests/hud_flight.rs b/apps/outpost-frontier/tests/hud_flight.rs
+index 997e230a..c0ef00fc 100644
+--- a/apps/outpost-frontier/tests/hud_flight.rs
++++ b/apps/outpost-frontier/tests/hud_flight.rs
+@@ -2548,15 +2548,20 @@ fn run_client_script(
+         // the render pass, as the client's run draws the interface (its
+         // update was the client frame's).
+         let sounds_ticked = std::mem::take(&mut cx.core.sounds_ticked);
+-        let report = cx.interface.frame(
+-            FrameInput {
+-                ui_updated: true,
+-                sounds_ticked,
+-                materials_ticked_by_states: true,
+-                ..FrameInput::idle(FRAME_SECONDS)
+-            },
+-            &mut Viewer,
+-        );
++        let input = FrameInput { ui_updated: true, sounds_ticked, materials_ticked_by_states: true, ..FrameInput::idle(FRAME_SECONDS) };
++        let report = if run == "zz" {
++            let mut scene_camera = states.scene_camera();
++            let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
++            let view = cx.core.session.as_deref().map(|s| s.world_ref() as &dyn game_app::objects::ObjectView);
++            let mut space = states.scene_effects().map(|effects| match (objects, view) {
++                (Some(objects), Some(view)) => game_app::space_effects::Frame::Objects(game_app::space_effects::SpaceScene { effects, objects, view, tunnel: None, in_tunnel: false }),
++                _ => game_app::space_effects::Frame::Free(effects),
++            });
++            match scene_camera.as_mut() {
++                Some(c) => cx.interface.frame_scene(input, c, None, space.as_mut()),
++                None => cx.interface.frame_scene(input, &mut Viewer, None, space.as_mut()),
++            }
++        } else { cx.interface.frame(input, &mut Viewer) };
+         states.after_draw_current(&mut cx);
+         // The log at the frame's end: `UpdateSpaceState` opens it for the
+         // lost ship after the draw.
+@@ -8063,3 +8068,24 @@ fn a_load_in_space_over_a_game_keeps_the_faces_detail() {
+     });
+     let _ = fs::remove_dir_all(&dir);
+ }
++
++#[test]
++fn zz_edge() {
++    let place = std::env::var("ZZ").expect("ZZ=system x,y,z frames");
++    let f: Vec<&str> = place.split(' ').collect();
++    let script = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/game-app/tests/fixtures/sky_tour/sky.txt")).expect("sky.txt");
++    let dir = std::env::temp_dir().join(format!("outpost-zz-{}", std::process::id()));
++    let made = launch_user(&dir);
++    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
++    let text = String::from_utf8_lossy(&fs::read(&save).expect("save")).into_owned();
++    let mut out: String = text.lines().filter(|l| !(l.starts_with("base ") || l.starts_with("last_base") || l.starts_with("pos") || l.starts_with("rotate"))).map(|l| if l.starts_with("system =") { format!("system = {}\npos = {}\nrotate = 0,0,0\n", f[0], f[1]) } else { format!("{l}\n") }).collect();
++    out.push_str("[StoryInfo]\nship_bought = false\nMission = No_Mission\nMissionNum = 4\ndelta_worth = 100000000.000000\ndebug = 0\n");
++    fs::write(&save, out).expect("save");
++    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/game-app/tests/fixtures/owner_perf_options.ini"), made.join("PerfOptions.ini")).expect("perf");
++    neuron_core::rng::log_draws(true);
++    let run = run_client_script("zz.txt", &script, "zz", &made, None);
++    for l in &run.rand { println!("RND {l}"); }
++    for l in &run.session { println!("SES {l}"); }
++    for l in &run.iclient { println!("ICL {l}"); }
++    let _ = fs::remove_dir_all(&dir);
++}
+diff --git a/crates/game-app/src/debris.rs b/crates/game-app/src/debris.rs
+index 5641e301..1e7393d6 100644
+--- a/crates/game-app/src/debris.rs
++++ b/crates/game-app/src/debris.rs
+@@ -125,6 +125,12 @@ impl DebrisObject {
+             split: None,
+         };
+         debris.init(arch, cx);
++        if let Some(o) = cx.world.get(handle) {
++            let i = o.engine.instance;
++            let mut up = i;
++            for _ in 0..6 { if let Some(q) = cx.world.scene().instance_parent(up) { up = Some(q); } }
++            println!("MAKE arch {} name {:?} pos {:?} ori {:?} com {:?} radius {:?} extent {:?} body {}", archetype, String::from_utf8_lossy(cx.world.scene().instance_name(i).0.unwrap_or_default()), o.engine.position, o.engine.orientation.m, cx.world.center_of_mass(handle), cx.world.physical_radius_r(handle), cx.world.centered_radius(handle), cx.world.body(handle).is_some());
++        }
+         debris
+     }
+ 
+@@ -151,6 +157,9 @@ impl DebrisObject {
+         let instance = world.get(self.handle).and_then(|o| o.engine.instance);
+         let (_, crc) = world.scene().instance_name(instance);
+         self.split = (crc != 0).then_some((owner, crc));
++        let o = world.get(self.handle).expect("piece");
++        let i = o.engine.instance;
++        println!("PIECE name {:?} pos {:?} ori {:?} com {:?} parentlocal {:?} bay {:?}", String::from_utf8_lossy(world.scene().instance_name(i).0.unwrap_or_default()), o.engine.position, o.engine.orientation.m, world.center_of_mass(self.handle), o.engine.radius_center, world.get(owner).map(|w| match &w.data { game_sim::object::KindData::Ship(s) => format!("state {:?} counter {} anim {:?}", s.bay_state, s.bay_door_counter, s.bay_anim), _ => String::new() }));
+     }
+ 
+     /// `FClientDebrisGameobj::Init(arch)`.
+diff --git a/crates/neuron-core/src/scene/engine.rs b/crates/neuron-core/src/scene/engine.rs
+index 04110c44..b1f7856e 100644
+--- a/crates/neuron-core/src/scene/engine.rs
++++ b/crates/neuron-core/src/scene/engine.rs
+@@ -1222,6 +1222,14 @@ impl Engine {
+         let parent_world = self.get(parent).transform.matrix;
+         let instance = self.get_mut(id);
+         instance.transform.matrix = mul_transform(&parent_world, &instance.local);
++        let (a, b, w) = (parent_world.to_words(), instance.local.to_words(), instance.transform.matrix.to_words());
++        if a[9] < -36000.0 && a[11] < -53000.0 {
++            let name = String::from_utf8_lossy(self.instance_name(Some(id)).0.unwrap_or_default()).into_owned();
++            let x = ((a[1] * b[10] + b[11] * a[2]) + b[9] * a[0]) + a[9];
++            let y = ((b[11] * a[5] + b[10] * a[4]) + b[9] * a[3]) + a[10];
++            let z = ((a[8] * b[11] + a[7] * b[10]) + b[9] * a[6]) + a[11];
++            println!("COMP {name} w {:08x} {:08x} {:08x} s {:08x} {:08x} {:08x} a {:?} b {:?}", w[9].to_bits(), w[10].to_bits(), w[11].to_bits(), x.to_bits(), y.to_bits(), z.to_bits(), a, b);
++        }
+         if applied {
+             self.invalidate_extent_chain(id, true);
+         }

@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# Stand-in C compiler for `cargo clippy --target x86_64-pc-windows-msvc`: nothing is linked, so an
+# empty object does.
+import sys
+if '--version' in sys.argv: print('clang version 18.0.0')
+for i,a in enumerate(sys.argv[1:],1):
+    if a.startswith(('-Fo','/Fo')) and len(a)>3: open(a[3:],'wb').close()
+    elif a in('-o','/Fo','-Fo') and i+1<len(sys.argv): open(sys.argv[i+1],'wb').close()

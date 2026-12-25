@@ -1,0 +1,27 @@
+diff --git a/crates/game-app/src/debris.rs b/crates/game-app/src/debris.rs
+index 5641e301..1e7393d6 100644
+--- a/crates/game-app/src/debris.rs
++++ b/crates/game-app/src/debris.rs
+@@ -125,6 +125,12 @@ impl DebrisObject {
+             split: None,
+         };
+         debris.init(arch, cx);
++        if let Some(o) = cx.world.get(handle) {
++            let i = o.engine.instance;
++            let mut up = i;
++            for _ in 0..6 { if let Some(q) = cx.world.scene().instance_parent(up) { up = Some(q); } }
++            println!("MAKE arch {} name {:?} pos {:?} ori {:?} com {:?} radius {:?} extent {:?} body {}", archetype, String::from_utf8_lossy(cx.world.scene().instance_name(i).0.unwrap_or_default()), o.engine.position, o.engine.orientation.m, cx.world.center_of_mass(handle), cx.world.physical_radius_r(handle), cx.world.centered_radius(handle), cx.world.body(handle).is_some());
++        }
+         debris
+     }
+ 
+@@ -151,6 +157,9 @@ impl DebrisObject {
+         let instance = world.get(self.handle).and_then(|o| o.engine.instance);
+         let (_, crc) = world.scene().instance_name(instance);
+         self.split = (crc != 0).then_some((owner, crc));
++        let o = world.get(self.handle).expect("piece");
++        let i = o.engine.instance;
++        println!("PIECE name {:?} pos {:?} ori {:?} com {:?} parentlocal {:?} bay {:?}", String::from_utf8_lossy(world.scene().instance_name(i).0.unwrap_or_default()), o.engine.position, o.engine.orientation.m, world.center_of_mass(self.handle), o.engine.radius_center, world.get(owner).map(|w| match &w.data { game_sim::object::KindData::Ship(s) => format!("state {:?} counter {} anim {:?}", s.bay_state, s.bay_door_counter, s.bay_anim), _ => String::new() }));
+     }
+ 
+     /// `FClientDebrisGameobj::Init(arch)`.
