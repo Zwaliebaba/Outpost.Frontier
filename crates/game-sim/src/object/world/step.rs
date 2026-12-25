@@ -390,6 +390,14 @@ pub enum AiChange {
     },
 }
 
+/// The server as a ship's behaviour tick reaches it
+/// ([`World::set_tick_server`]).
+pub trait TickServer {
+    /// The requests the tick made up to now, oldest first
+    /// ([`ServerHooks::server_requests`]).
+    fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>);
+}
+
 /// The server's parts of a system frame (decision record 0007, point 2,
 /// amended 2026-11-21): the wrapper's update around each object's own,
 /// the server's side of applying a damage list and of destroying an
@@ -514,6 +522,15 @@ pub trait ServerHooks {
     /// command did.
     fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
         let _ = (world, requests);
+    }
+
+    /// Runs the behaviour tick of a ship with a content callback. A server
+    /// puts itself at the world's hand for the time
+    /// ([`World::set_tick_server`]), so that the tick's reports reach
+    /// Content where the reference makes them; without one they come with
+    /// the requests after the tick.
+    fn behavior_tick(&mut self, world: &mut World, tick: &mut dyn FnMut(&mut World)) {
+        tick(world);
     }
 
     /// The answer of the content callback `handle` of `ship`'s manager to
@@ -1262,7 +1279,15 @@ impl World {
                 self.content_answer = Some((h, answer));
             }
             self.deferred_outbox = Some(Vec::new());
-            hook.update_behavior_tick(self, h, dt);
+            if handle == 0 {
+                hook.update_behavior_tick(self, h, dt);
+            } else {
+                self.ticking = Some(h);
+                hooks.behavior_tick(self, &mut |world| {
+                    hook.update_behavior_tick(world, h, dt);
+                    world.ticking = None;
+                });
+            }
             self.content_answer = None;
             self.put_behavior(Some(hook));
         }

@@ -36,10 +36,12 @@
 //! the per-frame update and the changed affiliations after it) are
 //! [`crate::replication`]'s.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use game_sim::object::damage::DamageList;
-use game_sim::object::world::{DamageState, Hit, HitRule, ServerHooks, ServerRequest};
+use game_sim::object::world::{DamageState, Hit, HitRule, ServerHooks, ServerRequest, TickServer};
 use game_sim::object::{ObjHandle, ObjectKind, World};
 use neuron_core::math::{Matrix, Vector};
 use neuron_core::physics::CreateParms;
@@ -436,7 +438,45 @@ pub struct Hooks<'l> {
     pub logic: &'l mut Logic,
 }
 
+/// The server's state at the world's hand while a ship's behaviour ticks
+/// (record 0008, question 3).
+struct AtHand(Rc<RefCell<Box<Logic>>>);
+
+impl TickServer for AtHand {
+    fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
+        let mut logic = self.0.borrow_mut();
+        let mut cx = Cx {
+            world,
+            logic: &mut logic,
+        };
+        crate::dock::server_requests(&mut cx, requests);
+    }
+}
+
 impl ServerHooks for Hooks<'_> {
+    /// The world cannot keep a reference to the server's state, so the
+    /// state itself moves to it for the tick and back.
+    fn behavior_tick(&mut self, world: &mut World, tick: &mut dyn FnMut(&mut World)) {
+        let mut state = self.logic.stand_in.take().unwrap_or_else(|| {
+            let nobody = Box::new(crate::server::RecordingSink::default());
+            Box::new(Logic::new(nobody, 0, false))
+        });
+        std::mem::swap(&mut *state, self.logic);
+        let state = Rc::new(RefCell::new(state));
+        world.set_tick_server(Some(Box::new(AtHand(Rc::clone(&state)))));
+        tick(world);
+        world.set_tick_server(None);
+        std::mem::swap(&mut **state.borrow_mut(), self.logic);
+        self.logic.stand_in = Rc::try_unwrap(state).ok().map(RefCell::into_inner);
+        if !self.logic.own_orders.is_empty() {
+            let mut cx = Cx {
+                world,
+                logic: self.logic,
+            };
+            crate::api::ai::give_own_orders(&mut cx);
+        }
+    }
+
     fn damage_state(
         &mut self,
         world: &World,

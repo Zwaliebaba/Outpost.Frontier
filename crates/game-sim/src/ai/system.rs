@@ -16,7 +16,7 @@ use super::gun_groups::GunGroups;
 use super::pathfind::PathfindManager;
 use super::personality::Personality;
 use super::repair::RepairManager;
-use super::target_manager::{CombatEvent, TargetEnv, TargetList, TargetManager};
+use super::target_manager::{TargetEnv, TargetList, TargetManager};
 use super::timer_table::{TimerTable, slot};
 use super::world::{AiCommand, AiRand, AiWorld, SpatialQueries};
 
@@ -122,8 +122,6 @@ pub struct SystemManager {
     pub guns: GunGroups,
     /// `GunConvergenceStateBytes` (+0x1364).
     pub formation: FormationState,
-    /// The content-callback reports, in order; the owner drains them.
-    pub events: Vec<CombatEvent>,
     /// The tractor record (+0x1498).
     pub tractor: TractorRecord,
     /// `Repair` (+0x14A8).
@@ -308,7 +306,7 @@ impl SystemManager {
         world: &mut W,
         ship: W::Handle,
         p: &Personality,
-        content_callback: bool,
+        content_handle: u32,
         directive: [i32; 3],
         pathfind: &mut PathfindManager,
     ) {
@@ -320,16 +318,12 @@ impl SystemManager {
             world,
             ship,
             personality: p,
-            content_callback,
+            content_handle,
             directive,
             leader,
         };
-        self.targeting.update_attack_target_override(
-            &mut env,
-            &mut self.targets,
-            &mut self.events,
-            pathfind,
-        );
+        self.targeting
+            .update_attack_target_override(&mut env, &mut self.targets, pathfind);
     }
 
     /// `Targeting.GetScanResponse(Type)` (`IBehaviorManager::
@@ -340,14 +334,14 @@ impl SystemManager {
         world: &mut W,
         ship: W::Handle,
         p: &Personality,
-        content_callback: bool,
+        content_handle: u32,
         directive: [i32; 3],
     ) -> i32 {
         let mut env = TargetEnv {
             world,
             ship,
             personality: p,
-            content_callback,
+            content_handle,
             directive,
             leader: None,
         };
@@ -380,7 +374,7 @@ impl SystemManager {
         world: &mut W,
         ship: W::Handle,
         p: &Personality,
-        content_callback: bool,
+        content_handle: u32,
         directive: [i32; 3],
         dt: f32,
     ) {
@@ -392,12 +386,11 @@ impl SystemManager {
                 world: &mut *world,
                 ship,
                 personality: p,
-                content_callback,
+                content_handle,
                 directive,
                 leader: None,
             };
-            self.targeting
-                .set_attack_state(&mut env, &mut self.events, state);
+            self.targeting.set_attack_state(&mut env, state);
         }
         let mut env = FireEnv {
             world,

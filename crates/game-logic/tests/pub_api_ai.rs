@@ -1154,7 +1154,7 @@ fn the_enemies_hear_how_many_may_go_for_the_player() {
             let p = state.personality;
             state.sys.targets.reset();
             let (sys, pathfind) = (&mut state.sys, &mut state.pathfind);
-            sys.update_attack_target_override(w, enemy, &p, false, [0; 3], pathfind);
+            sys.update_attack_target_override(w, enemy, &p, 0, [0; 3], pathfind);
         });
         cx.world.ai_view(enemy).unwrap().target
     };

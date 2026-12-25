@@ -91,6 +91,7 @@ pub(crate) use spawn::shield_status;
 pub use spawn::{LootSpawn, ProjectileSpawn, ShipSpawn, SolarSpawn, SpawnError};
 pub use step::{
     AiChange, ClientLaneSlot, DamageState, Hit, HitRule, NoServerHooks, ServerHooks, ServerRequest,
+    TickServer,
 };
 pub use turret::TurretGeometry;
 
@@ -504,6 +505,12 @@ pub struct World {
     behavior: Option<Box<dyn BehaviorHook>>,
     /// The content callback's flee answer for the ship whose behaviour
     /// tick runs (`ServerHooks::content_answer`, asked before it).
+    /// The server at hand while a ship's behaviour ticks
+    /// ([`World::set_tick_server`]).
+    tick_server: Option<Box<dyn TickServer>>,
+    /// The ship whose behaviour ticks with the server at hand: its manager
+    /// is out of [`Self::behavior_managers`] until the tick has ended.
+    pub(crate) ticking: Option<ObjHandle>,
     pub(crate) content_answer: Option<(ObjHandle, Option<crate::ai::content::FleeAnswer>)>,
     pub(crate) behavior_managers: BTreeMap<ObjHandle, crate::ai::manager::BehaviorManager<World>>,
     /// `TargetManager::set_player_enemy_clamp`'s bounds, the fewest and the
@@ -706,6 +713,8 @@ impl World {
             time: 0.0,
             events: Vec::new(),
             behavior: None,
+            tick_server: None,
+            ticking: None,
             content_answer: None,
             behavior_managers: BTreeMap::new(),
             player_enemy_clamp: (2, 2),
@@ -1186,6 +1195,45 @@ impl World {
 
     pub(crate) fn push_server_request(&mut self, request: ServerRequest) {
         self.server_requests.push(request);
+    }
+
+    /// The server for the reports of the behaviour tick about to run, or
+    /// `None` after it ([`ServerHooks::behavior_tick`]).
+    pub fn set_tick_server(&mut self, server: Option<Box<dyn TickServer>>) {
+        self.tick_server = server;
+    }
+
+    /// The ship whose behaviour ticks with the server at hand: a call on
+    /// its behaviour manager has to wait for the tick's end.
+    #[must_use]
+    pub fn ticking(&self) -> Option<ObjHandle> {
+        self.ticking
+    }
+
+    /// Hands the tick's requests up to now to the server at hand, as the
+    /// reference makes each inside the tick. A docking or a lane request
+    /// among them is answered to the ship's behaviour, which is in its
+    /// tick: from there on they wait for its end, in order.
+    pub(crate) fn serve_tick_requests(&mut self) {
+        let waits = |r: &ServerRequest| {
+            matches!(
+                r,
+                ServerRequest::Request { .. }
+                    | ServerRequest::Cancel { .. }
+                    | ServerRequest::GoTradeLane { .. }
+                    | ServerRequest::StopTradeLane { .. }
+            )
+        };
+        if self.server_requests.iter().any(waits) {
+            return;
+        }
+        // A report made while the server works is served after it.
+        let Some(mut server) = self.tick_server.take() else {
+            return;
+        };
+        let requests = self.take_server_requests();
+        server.server_requests(self, requests);
+        self.tick_server = Some(server);
     }
 
     /// The lane slots of players' ships not handed to the client yet,

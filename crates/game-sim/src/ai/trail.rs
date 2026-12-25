@@ -223,7 +223,9 @@ impl TrailBehavior {
             let was_below = self.sight_timer < self.sight_time;
             self.sight_timer = r(e(dt) + e(self.sight_timer));
             if self.sight_timer > self.sight_time && was_below && cx.state.content_callback {
-                cx.state.sys.events.push(CombatEvent::InSights(leader.id));
+                let handle = cx.state.content_handle;
+                cx.world
+                    .content_event(cx.ship, handle, CombatEvent::InSights(leader.id));
             }
         } else {
             self.sight_timer = 0.0;
