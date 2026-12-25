@@ -72,6 +72,10 @@ met. The table gives two times instead:
 Loading screens and the frame that enters a base or space are left out of
 both.
 
+**State on 2026-12-25:** no file has come from the owner's machine yet, so
+nothing is measured there and the budget is a guess. The script and the table
+work (tried on Windows in CI, which has no graphics card).
+
 The budget is a proposal until it is measured, and the owner's to approve:
 
 | What | Proposal |

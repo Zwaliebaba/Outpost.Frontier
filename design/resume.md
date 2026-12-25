@@ -43,8 +43,9 @@ requests of their own.
 6. Whatever the owner has answered in the meantime.
 7. The gate report of Phase 6 (G6.6).
 
-The weekly multiplayer soak runs by itself on Sundays at 03:43 UTC; its first
-scheduled run is on 2026-12-27.
+The weekly two-hour single-player soak runs by itself on Sundays at 03:43 UTC;
+its first scheduled run is on 2026-12-27. The multiplayer soak runs only by
+hand.
 
 Known and harmless: the ship dealer's pictures of run ds1 differ by 1.4 % or
 by 2.6 %, depending on the C++ client's recording, while the port's pictures
