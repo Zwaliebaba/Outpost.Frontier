@@ -310,6 +310,10 @@ namespace
         // contact records are written (0 for none).
         unsigned SolidFrom;
         unsigned SolidUntil;
+        // Oracle instrumentation (buzztrace): the first and last frame whose buzz records are
+        // written (0 for none).
+        unsigned BuzzFrom;
+        unsigned BuzzUntil;
         // the latest screen change of each kind; -1 (all bits) before the first.
         unsigned LastClient;
         unsigned LastMenu;
@@ -340,6 +344,9 @@ namespace
     void __cdecl OracleContact(CObject const* ObjectA, CObject const* ObjectB, unsigned int PartIdA,
                                unsigned int PartIdB, Vector const& Point, Vector const& Normal,
                                Vector const& RelativeVelocity);
+
+    // The buzztrace command's OnBuzz (defined with them).
+    void __cdecl OracleBuzz(FOracleSimBuzz const& Buzz);
 
     // A node of a flattened Win3D tree: pre-order, roots in registry order.
     struct FNode
@@ -1689,6 +1696,20 @@ namespace
             GOracleSimHooks.OnContact = OracleContact;
             return true;
         }
+        // Oracle instrumentation (buzztrace): the next frames' ticks of the attack run.
+        if (Command == "buzztrace")
+        {
+            unsigned Frames = 0;
+            if (!ParseUnsigned(Rest, &Frames))
+            {
+                *Note = "usage: buzztrace <frames>";
+                return false;
+            }
+            G.BuzzFrom = G.Frame + 1;
+            G.BuzzUntil = G.Frame + Frames;
+            GOracleSimHooks.OnBuzz = OracleBuzz;
+            return true;
+        }
         // Oracle instrumentation (PT48, debrisview): recorded from the next frame on.
         if (Command == "debrisview")
         {
@@ -2722,6 +2743,43 @@ namespace
         J.FloatArray("point", &Point.x, 3);
         J.FloatArray("normal", &Normal.x, 3);
         J.FloatArray("vel", &RelativeVelocity.x, 3);
+        OracleWriteRecord(kOracleAi, J.Finish());
+    }
+
+    // Oracle instrumentation (buzztrace): BuzzBehavior::Update's OnBuzz, one "buzz" record
+    // into ai.jsonl per tick with a target.
+    void __cdecl OracleBuzz(FOracleSimBuzz const& Buzz)
+    {
+        if (G.BuzzUntil == 0 || G.Frame < G.BuzzFrom || G.Frame > G.BuzzUntil)
+            return;
+        FOracleSimBehavior Manager = {};
+        OracleSimReadBehavior(Buzz.Manager, Manager);
+        FOracleJson J;
+        Head(J, "buzz");
+        J.Uint("id", Manager.ObjectId);
+        J.Uint("target", Buzz.TargetId);
+        J.Str("graph", Manager.StateGraphName != nullptr ? Manager.StateGraphName : "");
+        J.Float("dt", Buzz.Dt);
+        J.Int("from", Buzz.StateIn);
+        J.Int("state", Buzz.State);
+        J.Int("style", Buzz.Style);
+        J.Int("pass_style", Buzz.PassStyle);
+        J.Int("result", Buzz.Result);
+        J.Bool("fast", Buzz.bFast);
+        J.Float("turn_distance", Buzz.TurnDistance);
+        J.Float("pass_distance", Buzz.PassDistance);
+        J.Float("away", Buzz.Away);
+        J.Float("distance", Buzz.Distance);
+        J.Float("angle", Buzz.Angle);
+        J.FloatArray("own", Buzz.OwnPos, 3);
+        J.Float("own_radius", Buzz.OwnRadius);
+        J.FloatArray("other", Buzz.TargetPos, 3);
+        J.Float("other_radius", Buzz.TargetRadius);
+        J.FloatArray("own_at", Buzz.OwnAt, 3);
+        J.FloatArray("other_at", Buzz.TargetAt, 3);
+        J.FloatArray("head", Buzz.Head, 24);
+        J.Bool("own_cached", Buzz.bOwnCached);
+        J.Bool("other_cached", Buzz.bTargetCached);
         OracleWriteRecord(kOracleAi, J.Finish());
     }
 

@@ -1,0 +1,29 @@
+# The base tour: every room of a part of the bases, seen by both clients
+# (.github/workflows/client-oracle.yml, job tour, by hand with the input `bases`). A line is one run:
+#   <run> <system> <base> <rooms> <script> <verdict> <what>
+# The job docks run nb1's save at the base, without a story mission and with the new player's ship,
+# and runs the script (base_tour/) at the owner's options in the C++ client and in the port.
+# tests/base_tour.rs compares the pictures without the windows, which the other base runs judge.
+# <rooms> is the number of rooms the script enters. A verdict is `judged`, or `reported` until a run
+# is read, or for good because of what follows the colon.
+# The data builds 446 rooms from 139 room scripts (`set_script`), and before the tour the runs had
+# shown the rooms of he01_01 and he01_08 and what the story's saves start in. These 14 bases have 61
+# of the scripts between them: the planets of the four houses and of the border worlds, each with its
+# own city, bar, trader and equipment room, ep01's, and one station. 60 bases would have all.
+# Every room was entered in the port on 2026-12-24.
+#
+# run    system  base          rooms  script      verdict   what
+ve01_01  ve01    ve01_01_Base  5      planet.txt  reported  the capital of its house
+ve03_01  ve03    ve03_01_Base  5      planet.txt  reported  a planet
+ve04_01  ve04    ve04_01_Base  5      planet.txt  reported  a planet
+ve01_08  ve01    ve01_08_Base  5      planet.txt  reported  a station: the trader and the equipment dealer stand on its deck
+or01_01  or01    or01_01_Base  5      planet.txt  reported  the capital of its house
+or03_01  or03    or03_01_Base  5      planet.txt  reported  a planet: the trader's way in lasts 16 seconds
+or04_01  or04    or04_01_Base  5      planet.txt  reported  a planet
+dm01_01  dm01    dm01_01_Base  5      planet.txt  reported  the capital of its house
+dm02_01  dm02    dm02_01_Base  5      planet.txt  reported  a planet
+dm03_01  dm03    dm03_01_Base  5      planet.txt  reported  a planet
+he02_01  he02    he02_01_Base  5      planet.txt  reported  a planet
+he03_01  he03    he03_01_Base  5      planet.txt  reported  a planet
+fr02_01  fr02    fr02_01_Base  5      planet.txt  reported  a planet of the border worlds
+ep01_01  ep01    ep01_01_Base  4      ep01.txt    reported  no trader

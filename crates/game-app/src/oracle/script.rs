@@ -8,6 +8,7 @@
 //! interface (the tree, the screenshot, the key-map command, the key, the
 //! click) goes through [`OracleHost`].
 
+use game_sim::ai::buzz::BuzzNote;
 use neuron_client::window::WindowEvent;
 use neuron_core::math::Vector;
 use neuron_core::physics::CollisionChange;
@@ -497,6 +498,11 @@ pub struct OracleScript {
     body_frames: (u32, u32),
     /// What the previous frame's physics noted ([`Self::set_body_rows`]).
     body_rows: Vec<BodyRow>,
+    /// The first and last frame whose attack runs the `buzz` records cover,
+    /// `(0, 0)` for none.
+    buzz_frames: (u32, u32),
+    /// The previous frame's ticks of them ([`Self::set_buzz_notes`]).
+    buzz_notes: Vec<BuzzNote>,
 }
 
 /// One object of a [`BodyRow`]: its class, id and archetype; -1, 0 and 0
@@ -802,6 +808,8 @@ impl OracleScript {
             psi_units: Vec::new(),
             body_frames: (0, 0),
             body_rows: Vec::new(),
+            buzz_frames: (0, 0),
+            buzz_notes: Vec::new(),
             debris_views: Vec::new(),
             players_watch: None,
             players_view: None,
@@ -1168,6 +1176,57 @@ impl OracleScript {
                 }
             }
             j.uint("system", row.system);
+            self.ai.push(j.finish());
+        }
+    }
+
+    /// Whether the attack runs' ticks of the frames about to run are noted
+    /// for `buzz` records.
+    #[must_use]
+    pub fn watching_buzz(&self) -> bool {
+        self.buzz_frames.1 != 0 && self.frame <= self.buzz_frames.1
+    }
+
+    /// The previous frame's ticks of the attack runs, in order.
+    pub fn set_buzz_notes(&mut self, notes: Vec<BuzzNote>) {
+        self.buzz_notes = notes;
+    }
+
+    /// `OracleBuzz`: one `buzz` record per tick of an attack run in the
+    /// previous frame, labelled with that frame, in `ai.jsonl`.
+    fn note_buzz(&mut self) {
+        let notes = std::mem::take(&mut self.buzz_notes);
+        let frame = self.frame.wrapping_sub(1);
+        let (from, until) = self.buzz_frames;
+        if until == 0 || frame < from || frame > until {
+            return;
+        }
+        for n in notes {
+            let mut j = OracleJson::new();
+            j.uint("frame", frame)
+                .str("rec", "buzz")
+                .uint("id", n.id)
+                .uint("target", n.target)
+                .str("graph", &String::from_utf8_lossy(&n.graph))
+                .float("dt", n.dt)
+                .int("from", n.state_in)
+                .int("state", n.state)
+                .int("style", n.style)
+                .int("pass_style", n.pass_style)
+                .int("result", n.result)
+                .bool("fast", n.fast)
+                .float("turn_distance", n.turn_distance)
+                .float("pass_distance", n.pass_distance)
+                .float("away", n.away)
+                .float("distance", n.distance)
+                .float("angle", n.angle)
+                .float_array("own", &n.own.0.to_words())
+                .float("own_radius", n.own.1)
+                .float_array("other", &n.other.0.to_words())
+                .float("other_radius", n.other.1)
+                .float_array("own_at", &n.own_at.to_words())
+                .float_array("other_at", &n.other_at.to_words())
+                .float_array("head", &n.head);
             self.ai.push(j.finish());
         }
     }
@@ -1715,6 +1774,11 @@ impl OracleScript {
                 let frames = parse_unsigned(rest).ok_or("usage: solidtrace <frames>")?;
                 self.body_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
             }
+            // The attack runs' ticks of the next `frames` frames.
+            "buzztrace" => {
+                let frames = parse_unsigned(rest).ok_or("usage: buzztrace <frames>")?;
+                self.buzz_frames = (self.frame.wrapping_add(1), self.frame.wrapping_add(frames));
+            }
             "state" => host.set_pending_state(parse_unsigned(rest).ok_or("bad state id")?),
             // D1425: the client seeds its `rand` after the frame's lines.
             "srand" => {
@@ -1977,6 +2041,7 @@ impl OracleScript {
         self.note_players();
         self.note_psi_units();
         self.note_bodies();
+        self.note_buzz();
         self.note_fade();
         self.note_hud_gate();
         if let Some((due, label)) = self.auto_dump.clone()
@@ -2485,6 +2550,51 @@ mod tests {
             ]
         );
         assert!(!s.watching_bodies());
+    }
+
+    /// `buzztrace <frames>` records the attack runs' ticks of the next
+    /// frames, as the C++ client writes them.
+    #[test]
+    fn buzztrace_records_the_attack_runs_of_its_frames() {
+        let mut s = OracleScript::start("buzztrace 1\nwait 100\n", "t.txt", "out");
+        let mut host = Host::default();
+        assert!(!s.watching_buzz());
+        s.frame_tick(&mut host);
+        assert!(s.watching_buzz());
+        let at = |x| Vector::new(x, 0.0, 0.0);
+        for _ in 0..3 {
+            s.set_buzz_notes(vec![BuzzNote {
+                id: 13,
+                target: 4,
+                graph: b"FIGHTER".to_vec(),
+                dt: 0.5,
+                state_in: 0,
+                state: 1,
+                style: 2,
+                pass_style: 0,
+                result: 0,
+                fast: false,
+                turn_distance: 4.0,
+                pass_distance: 2.0,
+                away: 0.0,
+                distance: 1.0,
+                angle: 0.5,
+                own: (at(1.0), 1.0),
+                other: (at(4.0), 1.0),
+                own_at: at(0.0),
+                other_at: at(2.0),
+                head: [0.0; 24],
+            }]);
+            s.frame_tick(&mut host);
+        }
+        let zeros = ["\"00000000\""; 24].join(",");
+        assert_eq!(
+            s.ai(),
+            [format!(
+                r#"{{"frame":2,"rec":"buzz","id":13,"target":4,"graph":"FIGHTER","dt":"3f000000","from":0,"state":1,"style":2,"pass_style":0,"result":0,"fast":false,"turn_distance":"40800000","pass_distance":"40000000","away":"00000000","distance":"3f800000","angle":"3f000000","own":["3f800000","00000000","00000000"],"own_radius":"3f800000","other":["40800000","00000000","00000000"],"other_radius":"3f800000","own_at":["00000000","00000000","00000000"],"other_at":["40000000","00000000","00000000"],"head":[{zeros}]}}"#
+            )]
+        );
+        assert!(!s.watching_buzz());
     }
 
     /// PT81: `cursor <x> <y>` reaches the host; `shipview player` watches

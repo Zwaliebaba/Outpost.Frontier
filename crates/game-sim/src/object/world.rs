@@ -476,6 +476,9 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// The attack runs' ticks since [`World::take_buzz_notes`] last asked,
+    /// while it has them on.
+    buzz_notes: Option<Vec<crate::ai::buzz::BuzzNote>>,
     /// The ships whose lane ended in the physics step and whose
     /// `LaneAction::stop` has its `set_throttle(1)` left
     /// ([`World::throttle_after_lanes`]).
@@ -688,6 +691,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            buzz_notes: None,
             lanes_stopped: Vec::new(),
             in_place_sink: None,
             scene,
@@ -1477,6 +1481,22 @@ impl World {
         self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
     }
 
+    /// Whether the client's frame updates the held object `h`
+    /// (`FClientShipGameobj::update`: the local player owns it): one whose
+    /// death the client has begun ([`World::client_takes`]), and the
+    /// player's own from the server's destroy on, whose word reaches the
+    /// client a frame later. In that frame the reference's ship still
+    /// turns its guns, which its death then breaks off (PT307).
+    #[must_use]
+    pub fn client_updates(&self, h: ObjHandle) -> bool {
+        self.held.values().any(|&held| held == h)
+            && (self.client_taken.contains(&h)
+                || self
+                    .objects
+                    .get(h)
+                    .is_some_and(|o| o.simple.owner_player != 0))
+    }
+
     /// The client lets go of a held object: it is freed as the reap frees
     /// any other (its body, its instance tree). False for a handle not
     /// held.
@@ -2005,6 +2025,12 @@ impl World {
             out.extend(w.take_body_notes().into_iter().map(|n| (system, n)));
         }
         out
+    }
+
+    /// The oracle's `buzz` notes: with `on`, every attack run's tick is
+    /// noted, and those since the last call come back in order; off, none.
+    pub fn take_buzz_notes(&mut self, on: bool) -> Vec<crate::ai::buzz::BuzzNote> {
+        std::mem::replace(&mut self.buzz_notes, on.then(Vec::new)).unwrap_or_default()
     }
 
     /// The class, the id and the archetype of a body key's object: a plain

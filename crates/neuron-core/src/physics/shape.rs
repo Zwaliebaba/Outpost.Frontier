@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use parry3d::bounding_volume::BoundingSphere;
 use parry3d::math::{Isometry, Point, Real, Translation, Vector as NaVector};
 use parry3d::na::{Quaternion as NaQuaternion, UnitQuaternion};
 use parry3d::shape::{Ball, ConvexPolyhedron, Cuboid, SharedShape};
@@ -20,6 +21,21 @@ pub struct Ledge {
     pub part_id: u32,
     /// The hull in object space.
     pub shape: SharedShape,
+    /// A sphere in object space that holds the hull.
+    pub bound: BoundingSphere,
+}
+
+impl Ledge {
+    /// A piece of this hull.
+    #[must_use]
+    pub fn new(part_id: u32, shape: SharedShape) -> Self {
+        let bound = shape.compute_local_bounding_sphere();
+        Self {
+            part_id,
+            shape,
+            bound,
+        }
+    }
 }
 
 impl core::fmt::Debug for Ledge {
@@ -90,10 +106,7 @@ impl Geometry {
                 .map(|p| point(p.position.to_words()))
                 .collect();
             if let Some(hull) = ConvexPolyhedron::from_convex_hull(&points) {
-                ledges.push(Ledge {
-                    part_id: ledge.client_data as u32,
-                    shape: SharedShape::new(hull),
-                });
+                ledges.push(Ledge::new(ledge.client_data as u32, SharedShape::new(hull)));
             }
         }
         Self {
@@ -123,12 +136,7 @@ impl Geometry {
         ];
         let points: Vec<Point<Real>> = corners.iter().map(|c| point(*c)).collect();
         let ledges = ConvexPolyhedron::from_convex_hull(&points)
-            .map(|hull| {
-                vec![Ledge {
-                    part_id: 0,
-                    shape: SharedShape::new(hull),
-                }]
-            })
+            .map(|hull| vec![Ledge::new(0, SharedShape::new(hull))])
             .unwrap_or_default();
         // A square pyramid of side 1 and height 1: the centroid a quarter
         // of the height above the base, inertia a^2/20 + 3h^2/80 across
@@ -168,7 +176,7 @@ impl Geometry {
         )]);
         let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
         Self {
-            ledges: Arc::new(vec![Ledge { part_id: 0, shape }]),
+            ledges: Arc::new(vec![Ledge::new(0, shape)]),
             mass_center: center,
             rotation_inertia: [1.0; 3],
             upper_limit_radius: radius,
@@ -183,10 +191,10 @@ impl Geometry {
     #[must_use]
     pub fn ball(radius: f32) -> Self {
         Self {
-            ledges: Arc::new(vec![Ledge {
-                part_id: 0,
-                shape: SharedShape::new(Ball::new(radius.abs())),
-            }]),
+            ledges: Arc::new(vec![Ledge::new(
+                0,
+                SharedShape::new(Ball::new(radius.abs())),
+            )]),
             mass_center: [0.0; 3],
             rotation_inertia: [1.0; 3],
             upper_limit_radius: radius,
