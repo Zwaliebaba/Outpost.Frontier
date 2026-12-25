@@ -37,9 +37,10 @@ D's play test of the job boards follows as a pull request of its own.
 3. #1134, then the job boards' play test.
 4. #1143 (PT309): the base tour again (14 bases), what still differs after it
    (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.
-5. The sounds that are never freed: in the soak of 51691572022 both clients'
-   sound sources rose from 156 to over 3400 in 85 minutes, on a machine
-   without an audio device (A).
+5. PT316, the sounds and particle systems a docking leaves behind (A): the fix
+   is on `claude/p6-stream-a-space-end`. It needs a test that counts them over
+   dockings, the full suite, and a full comparison, because sounds then stop
+   one by one at a docking.
 6. Whatever the owner has answered in the meantime.
 7. The gate report of Phase 6 (G6.6).
 
@@ -51,6 +52,9 @@ Known and harmless: the ship dealer's pictures of run ds1 differ by 1.4 % or
 by 2.6 %, depending on the C++ client's recording, while the port's pictures
 are the same. An oracle script changed under `CppSource/` makes the C++
 recordings anew.
+
+The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 340 (to
+349), D 325 (to 329).
 
 ## Questions to the owner
 
@@ -110,6 +114,8 @@ be written again.
 
 | Stream | Work | Described in |
 | --- | --- | --- |
+| A | P6.0's prepared fifth run (`p60-spike`, `c92e791a7`; the pushed branch has `34d044dd1`) | [reference-build.md](reference-build.md), P6.0's section |
+| A | PT315's ten names, a patch file | PT315, line by line |
 | B | PT334's trial `in-step-reports` (`9d772aaea`), the patch for D995, the probe test of PT247 | PT334, PT247, D995 |
 | D | The story's data, nine lines (`story-data`, `8f9d7e948`) | PT258, PT320 to PT322 |
 | D | The guard for an effect without its ship (`effect-guard`, `fb390e430`) | D1404 |
@@ -159,4 +165,6 @@ against `main`:
   PT309's base tour has run; `claude/p6-stream-d-gdi-shift` until PT114 is
   answered; `claude/p6-stream-d-job-play` (the job boards' play test, no pull request
   yet); `claude/p6-stream-b-replay-tools` (scripts that replay fights, never to
-  be merged); `claude/p6-stream-c-backup-2`.
+  be merged); `claude/p6-stream-c-backup-2`;
+  `claude/p6-stream-a-space-end` (PT316) and `claude/p6-stream-a-probes`
+  (measuring tools, never to be merged).
