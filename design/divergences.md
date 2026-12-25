@@ -9,11 +9,13 @@ required.
 
 - *Temporary*, 14 rows: D1103, D1109, D1117, D1220, D1283, D1405, D1421,
   D1425, D1429, D1438, D1724, D1726, D1729 and D1731. D1724 names a Phase 6
-  package (P6.8) and is proposed as permanent; D1438 and D1731 wait for the
-  owner's answer.
+  package (P6.8). The owner is asked whether D1103, D1109, D1117, D1220,
+  D1283, D1405, D1429, D1724, D1726 and D1729 may stay for good; D1438 and
+  D1731 wait for their answer too. D1421 and D1425 are the two left without a
+  question.
 - *Waiting for the owner's sign-off or answer*, nothing left to port: D920,
   D993, D994, D1292, D1326, D1404 (a proposal), D1418, D1427, D1432, D1435
-  and D1705.
+  and D1705. The questions are in [resume.md](resume.md).
 - Of the rows D2000 to D2048 (stream D) none is temporary. D2010 was proposed
   as permanent on 2026-12-01 and has no recorded answer.
 - D997 is kept for the corrections of the original's mission data, if the
