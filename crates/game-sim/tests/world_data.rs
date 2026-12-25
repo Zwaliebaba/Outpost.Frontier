@@ -2494,6 +2494,53 @@ fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
     assert!(world.physics(system).is_none(), "gone with the last");
 }
 
+/// PT324: the client hears of an item shot off a ship after the server has
+/// unloaded the system (the shot fell in the tick the player landed in).
+/// The piece comes off the ship the client still holds; the system stays
+/// unloaded, so that the next entry starts it whole and a ship can launch.
+#[test]
+fn a_piece_that_comes_off_after_the_unload_leaves_the_system_unloaded() {
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to unload");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let id = world.get(ship).expect("the ship").simple.id;
+    let gun = world.unguided_guns(ship)[0];
+    world.hold_for_client(ship);
+    world.unload_system(system);
+    let held = world.held_handle(id).expect("the ship is held");
+
+    let mut list = game_sim::object::damage::DamageList::default();
+    list.add_damage_entry(gun, 0.0, game_sim::equip::Fate::Separated);
+    let (separations, _) = world.client_destroy_equipment(held, &list);
+    assert_eq!(separations.len(), 1, "the gun comes off");
+    let piece = separations[0].piece;
+    assert!(world.body(piece).is_some(), "a piece that drifts");
+    assert!(!world.system_loaded(system), "the system stays unloaded");
+
+    // The space state's end: its pieces, then what it held.
+    world.retire_client_object(piece);
+    world.reap();
+    assert!(world.get(piece).is_none(), "the piece goes");
+    world.release_all_held();
+    assert!(world.physics(system).is_none(), "gone with the last");
+
+    // The next entry.
+    world.load_system(system);
+    assert!(world.physics(system).is_some(), "started again");
+    let next = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    assert!(world.body(next).is_some(), "a ship launches");
+    assert_eq!(world.objects_in(system), vec![next]);
+}
+
 /// PT200: a ship whose landing the server announced is gone for the server
 /// and its NPCs at the server's destroy, but stays in the client's list,
 /// which the player's ship scans: that ship keeps it as contact and as
@@ -4612,4 +4659,162 @@ fn a_players_ship_is_in_the_zone_its_client_reported() {
     world.rc_end(ship);
     world.get_mut(ship).unwrap().engine.position = outside;
     assert_eq!(zone_of(&mut world), (None, 0.0));
+}
+
+/// PT314: a collision group is on the part its name gives in the object's
+/// whole instance tree (`FindChild`, `common_hierarchy.cpp:277`), the parts
+/// of a solar that hang free among them, which are in no part map of its
+/// own. Every solar and every ship of the data is made once.
+#[test]
+fn every_collision_group_finds_the_part_it_names() {
+    use game_sim::object::world::SolarSpawn;
+    let Some(data) = support::world::game_data() else {
+        println!("outdir/ is missing: no groups");
+        return;
+    };
+    let mut world = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    })
+    .expect("a world");
+    let system = create_id(b"he01");
+    world.load_system_solars_where(system, |_| false);
+    let at = Vector::new(0.0, 0.0, -90_000.0);
+    let solars = data.archetypes.solars.keys().map(|&id| (id, true));
+    let ships = data.archetypes.ships.keys().map(|&id| (id, false));
+    let (mut found, mut free) = (0, 0);
+    for (archetype, solar) in solars.chain(ships).collect::<Vec<_>>() {
+        let made = if solar {
+            let spawn = SolarSpawn {
+                archetype,
+                nickname: create_id(b"pt314"),
+                position: at,
+                ..SolarSpawn::default()
+            };
+            world.spawn_solar(system, &spawn)
+        } else {
+            world.spawn_ship(system, &ShipSpawn::new(archetype, 0, at, Matrix::IDENTITY))
+        };
+        let Ok(h) = made else { continue };
+        let object = world.get(h).expect("the object");
+        let scene = world.scene();
+        let mut below = Vec::new();
+        let mut stack: Vec<_> = object.engine.instance.into_iter().collect();
+        while let Some(i) = stack.pop() {
+            let mut cursor = None;
+            while let Some(c) = scene.related_instance(Some(i), 1, cursor) {
+                cursor = Some(c);
+                stack.push(c);
+                below.push((scene.instance_name(Some(c)).0.map(<[u8]>::to_vec), c));
+            }
+        }
+        for g in &object.as_equipped().expect("equipped").arch_groups {
+            let named = |(name, _): &&(Option<Vec<u8>>, _)| {
+                let name = name.as_deref().unwrap_or_default();
+                name.eq_ignore_ascii_case(&g.name)
+            };
+            let part = below.iter().find(named).map(|(_, i)| *i);
+            let name = String::from_utf8_lossy(&g.name);
+            assert_eq!(g.root_instance, part, "{archetype:x}: {name}");
+            found += usize::from(part.is_some());
+            let parts = &object.physical.free_parts;
+            let hangs = |p: &game_sim::object::FreePart| {
+                let mut map = p.part_map.iter();
+                part.is_some() && map.any(|e| e.instance == part)
+            };
+            free += usize::from(parts.iter().any(hangs));
+        }
+        world.destroy(h, 0);
+    }
+    println!("{found} groups on their parts, {free} of them free");
+    assert!(found > 400 && free == 5, "{found}, {free}");
+}
+
+/// PT314: the disc of Mission 11's satellite (`gas_collector`) hangs free.
+/// As the dying satellite's fuse destroys the disc's group (fate `debris`),
+/// the disc leaves the satellite as a piece with the body it had, off its
+/// golem (`PhySys::Detach`, `common_physys_build.cpp:680`): the group's
+/// child impulse only lets it drift, for the body keeps its 100000 of mass
+/// (`GOLEM_CHILD_MASS`) and does not take the group's 20. With a loot fate
+/// the disc goes in place.
+#[test]
+fn the_gas_collectors_disc_breaks_off() {
+    use game_sim::equip::Fate;
+    use game_sim::object::damage::{DamageEntry, DamageList};
+    use game_sim::object::world::SolarSpawn;
+    let Some(mut world) = support::world::world(WorldConfig {
+        single_player: true,
+        ..WorldConfig::default()
+    }) else {
+        println!("outdir/ is missing: no gas collector");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system_solars_where(system, |_| false);
+    let mut collector = |x: f32| {
+        let spawn = SolarSpawn {
+            archetype: create_id(b"gas_collector"),
+            nickname: create_id(b"satellite"),
+            position: Vector::new(x, 0.0, 0.0),
+            destructible: true,
+            hit_pts: -1.0,
+            ..SolarSpawn::default()
+        };
+        let h = world.spawn_solar(system, &spawn).expect("the collector");
+        world.set_always_update(h, true);
+        let groups = &world.get(h).unwrap().as_equipped().unwrap().arch_groups;
+        let disc = groups.iter().find(|g| g.name == b"disc_lod1").unwrap();
+        (h, disc.id, disc.root_instance.expect("the disc"))
+    };
+    let made = [collector(0.0), collector(20_000.0)];
+    for ((h, group, disc), fate) in made.into_iter().zip([Fate::Separated, Fate::Loot]) {
+        assert_eq!(
+            world.inst_to_sub_obj_id(h, Some(disc)),
+            group,
+            "a hit on it"
+        );
+        let free = |w: &game_sim::object::World| w.get(h).unwrap().physical.free_parts.clone();
+        let before = free(&world);
+        let list = DamageList {
+            entries: vec![DamageEntry {
+                sub_obj_id: group,
+                hit_pts: 0.0,
+                fate,
+            }],
+            ..DamageList::default()
+        };
+        world.apply_damage_list(h, &list);
+        let (separations, _) = world.client_destroy_groups(h, &list);
+        let after = free(&world);
+        assert_eq!(after.len(), before.len() - 1);
+        let gone = before.iter().find(|p| !after.contains(p)).unwrap();
+        if fate == Fate::Loot {
+            assert!(separations.is_empty());
+            assert!(world.physics(system).unwrap().core(gone.body).is_none());
+            assert_eq!(world.scene().instance_parent(Some(disc)), None);
+            continue;
+        }
+        let piece = separations[0].piece;
+        assert_eq!(world.body(piece), Some((system, gone.body)), "its own body");
+        assert_eq!(world.get(piece).unwrap().engine.instance, Some(disc));
+        assert_eq!(world.scene().instance_parent(Some(disc)), None);
+        world.step(system, 1.0 / 30.0);
+        let speed = world.velocity(piece);
+        let speed = (speed.x * speed.x + speed.y * speed.y + speed.z * speed.z).sqrt();
+        assert!((0.18..=0.2).contains(&speed), "20000 on 100000: {speed}");
+        // Off the golem it does not come back.
+        let place = |w: &game_sim::object::World| w.get(piece).unwrap().engine.position;
+        let start = place(&world);
+        let mut before = 0.0;
+        for _ in 0..3 {
+            for _ in 0..30 {
+                world.step(system, 1.0 / 30.0);
+            }
+            let to = place(&world);
+            let d = [to.x - start.x, to.y - start.y, to.z - start.z];
+            let moved = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            assert!(moved > before + 0.01, "{moved} after {before}");
+            before = moved;
+        }
+    }
 }

@@ -1215,13 +1215,12 @@ impl World {
         if let Some(i) = instance {
             self.instances.insert(i, h);
         }
-        self.systems
-            .entry(system)
-            .or_default()
-            .lists
-            .entry(TickList::of(kind))
-            .or_default()
-            .push(h);
+        // After the unload only the client makes objects there, pieces of the
+        // ships it still holds, and frees them itself. The system stays
+        // unloaded: its next load starts the physics world (PT324).
+        if let Some(sys) = self.systems.get_mut(&system) {
+            sys.lists.entry(TickList::of(kind)).or_default().push(h);
+        }
         h
     }
 
@@ -1476,6 +1475,26 @@ impl World {
     #[must_use]
     pub fn client_took(&self, h: ObjHandle) -> bool {
         self.client_taken.contains(&h) && self.held.values().any(|&held| held == h)
+    }
+
+    /// Whether the client's frame updates the held object `h`
+    /// (`FClientShipGameobj::update`: the local player owns it): one whose
+    /// death the client has begun ([`World::client_takes`]), and the
+    /// player's own from the server's destroy on, whose word reaches the
+    /// client a frame later. In that frame the reference's ship still
+    /// turns its guns, which its death then breaks off (PT307).
+    ///
+    /// No held object is another player's: only a single-player world holds
+    /// any ([`World::hold_for_client`]), and its one player is the local
+    /// one. A hosted game's server and a remote client's world hold none.
+    #[must_use]
+    pub fn client_updates(&self, h: ObjHandle) -> bool {
+        self.held.values().any(|&held| held == h)
+            && (self.client_taken.contains(&h)
+                || self
+                    .objects
+                    .get(h)
+                    .is_some_and(|o| o.simple.owner_player != 0))
     }
 
     /// The client lets go of a held object: it is freed as the reap frees
