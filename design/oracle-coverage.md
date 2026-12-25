@@ -100,6 +100,7 @@ built with the DirectX 8.1 SDK and run in a window with `+oracle`.
 | The jumps: a gate and a hole to another system, and the hole back into its own system (jh1) | `port_runs_data`, `screenshot_set` |
 | The dealers in the states a player meets them in, over 40 steps (ds1) | `port_runs_data`, `screenshot_set` |
 | The sky of every system, ahead and behind, and the edge of each nebula: 90 places, 77 judged (the sky tour) | `sky_tour`, **only by hand** (dispatch with `sky`) |
+| The rooms of 14 bases, 61 of the data's 139 room scripts, two pictures of each (the base tour) | `base_tour`, **only by hand** (dispatch with `bases`) |
 
 Pinned beside these are only the suites of the parts (interface controls,
 rich text, materials, particles, sound), none for a screen or a run.

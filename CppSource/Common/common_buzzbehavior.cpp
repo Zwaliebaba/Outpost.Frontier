@@ -6,8 +6,10 @@
                               // IsWithinInterceptRange -- Update()'s three intercept probes.
 #include "common_csys.h"   // Matrix / Transform -- FetchNavCandidateBasis's real result type
 #include "common_iface.h"  // IObjInspect -- what NavHelper[+0x14fc][+0x84] actually is
+#include "oracle_sim_hooks.h"  // Oracle instrumentation (buzztrace): GOracleSimHooks.OnBuzz
 
 #include <cstdlib>  // rand()
+#include <cstring>  // memcpy (Oracle instrumentation)
 
 // BuzzBehavior -- see common_buzzbehavior.h for the full RTTI/layout writeup
 // this pass relied on. Ported from Common (raw analysis
@@ -628,6 +630,7 @@ int BuzzBehavior::Update()
     pub::AI::Personality const& Pers = NavHelper->PersonalityData;
 
     int Result = 1;  // EDI throughout baseline (seeded at 062c6302); becomes UpdateResult10.
+    int const OracleStateIn = BuzzState;  // Oracle instrumentation (buzztrace)
 
     // Aliases onto the record, so the derivations below keep reading the way
     // the raw trace named them. [ESP+0x40] is Record.CachedPos (the position
@@ -1283,6 +1286,46 @@ int BuzzBehavior::Update()
     if (CheckNavHelperTimeout(NavHelper))
     {
         Result = 2;
+    }
+
+    // Oracle instrumentation (buzztrace): on copies of the two records, so that no cache of
+    // the game's is filled here; nothing below draws rand().
+    if (GOracleSimHooks.OnBuzz != nullptr)
+    {
+        FAiTarget Own = *NavRecord;
+        FAiTarget Other = Record;
+        FOracleSimBuzz Buzz = {};
+        Buzz.Manager = NavHelper->Owner;
+        Buzz.TargetId = Handle->get_id();
+        Buzz.Dt = DeltaTime;
+        Buzz.StateIn = OracleStateIn;
+        Buzz.State = BuzzState;
+        Buzz.Style = HeadTowardStyle;
+        Buzz.PassStyle = PassByStyle;
+        Buzz.Result = Result;
+        Buzz.bFast = bFastPathTaken;
+        Buzz.TurnDistance = MinDistanceToHeadToward;
+        Buzz.PassDistance = DistanceToPassBy;
+        Buzz.Away = HeadAwayElapsed;
+        Buzz.bOwnCached = Own.bPosValid != 0;
+        Buzz.bTargetCached = Other.bPosValid != 0;
+        Buzz.Distance = (float)GetInterceptClearance(&Own, &Other);
+        Own.RefreshPos();
+        Other.RefreshPos();
+        Buzz.Angle = (float)AngleToBasisZColumn3(
+            reinterpret_cast<Vector const*>(&FetchNavCandidateBasis(NavHelper)), &Own.CachedPos,
+            &Other.CachedPos);
+        std::memcpy(Buzz.OwnPos, &Own.CachedPos, sizeof(Buzz.OwnPos));
+        Buzz.OwnRadius = Own.CachedRadius;
+        std::memcpy(Buzz.TargetPos, &Other.CachedPos, sizeof(Buzz.TargetPos));
+        Buzz.TargetRadius = Other.CachedRadius;
+        std::memcpy(Buzz.OwnAt, &Own.Iface->get_position(), sizeof(Buzz.OwnAt));
+        std::memcpy(Buzz.TargetAt, &Other.Iface->get_position(), sizeof(Buzz.TargetAt));
+        static_assert(sizeof(Buzz.Head) == sizeof(Pers.BuzzHeadParams), "BuzzHeadTowardUseStruct");
+        std::memcpy(Buzz.Head, &Pers.BuzzHeadParams, sizeof(Buzz.Head));
+        // +0x24 is a byte with three bytes of padding.
+        Buzz.Head[9] = Pers.BuzzHeadParams.bBuzzHeadTowardRollFlipDirection != 0 ? 1.0f : 0.0f;
+        GOracleSimHooks.OnBuzz(Buzz);
     }
 
     UpdateResult10 = Result;

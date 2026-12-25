@@ -190,7 +190,10 @@ bool __cdecl OracleSimReadBehavior(IBehaviorManager const* Manager, FOracleSimBe
     Out.BehaviorIndex = Manager->CurrentBehaviorIndex;
     std::memcpy(Out.Directive, Manager->DirectiveStorage, sizeof(Out.Directive));
     if (Manager->StateGraph != nullptr)
+    {
         Out.StateGraphId = Manager->StateGraph->Id;
+        Out.StateGraphName = Manager->StateGraph->Name;
+    }
     Out.bSuppressed = Manager->TickSuppressedFlag != 0 ? 1 : 0;
     // The same `W ? W - 8 : 0` downcast UpdateBehaviorTick guards with (common_iface.h).
     if (Manager->WatchablePtr != nullptr && static_cast<char*>(Manager->WatchablePtr) - 8 != nullptr)

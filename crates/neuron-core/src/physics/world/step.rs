@@ -1,8 +1,11 @@
 //! The step of a [`PhysicsWorld`]: the PSI, contacts, phantoms, and the
 //! queries that run against the world.
 
-use parry3d::math::{Isometry, Real};
-use parry3d::query::{Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, intersection_test};
+use parry3d::bounding_volume::BoundingVolume;
+use parry3d::math::{Isometry, Point, Real};
+use parry3d::query::{
+    Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, contact, intersection_test,
+};
 use parry3d::shape::Ball;
 
 use super::{
@@ -524,19 +527,59 @@ impl PhysicsWorld {
         let beamed = self.beamed(body_a)
             || self.beamed(body_b)
             || self.beamed_overlaps.contains(&ordered(a, b));
+        // Where the two end the PSI, when one of them turns in it.
+        let turned = (!beamed && (self.turns(a) || self.turns(b)))
+            .then(|| {
+                let end = clock.delta_time;
+                Some((
+                    self.pose_in_psi(a, clock, end)?,
+                    self.pose_in_psi(b, clock, end)?,
+                ))
+            })
+            .flatten();
+        // A as B sees it, at the PSI's start and at its end, and the way they
+        // move against each other: two pieces whose bounding spheres stay
+        // apart are neither cast nor tested (a station has thousands). The
+        // cast moves the start's poses along a line. The turning test wants
+        // the two together at the PSI's end, so the spheres in the poses of
+        // the end, turned about the cores, decide it, whatever arc led
+        // there; an impact changes neither before all are found.
+        let start = iso_b.inv_mul(&iso_a);
+        let end = turned.as_ref().map(|(end_a, end_b)| end_b.inv_mul(end_a));
+        let way = (va - vb).norm() * clock.delta_time;
         let mut overlapping = false;
         let mut best: Option<Impact> = None;
         for la in body_a.geometry.ledges.iter() {
             if body_a.detached_parts.contains(&la.part_id) {
                 continue;
             }
+            let from = start * la.bound.center;
+            let to = end.map(|end| end * la.bound.center);
             for lb in body_b.geometry.ledges.iter() {
-                if body_b.detached_parts.contains(&lb.part_id) {
+                let near = |center: Point<Real>, way: f32| {
+                    let gap = (center - lb.bound.center).norm();
+                    gap <= (la.bound.radius + lb.bound.radius + way) * 1.001 + 0.01
+                };
+                let (casts, ends) = (near(from, way), to.is_some_and(|to| near(to, 0.0)));
+                if !casts && !ends || body_b.detached_parts.contains(&lb.part_id) {
                     continue;
                 }
-                let Ok(Some(hit)) =
-                    cast_shapes(&iso_a, &va, &*la.shape, &iso_b, &vb, &*lb.shape, options)
-                else {
+                let hit = casts
+                    .then(|| cast_shapes(&iso_a, &va, &*la.shape, &iso_b, &vb, &*lb.shape, options))
+                    .and_then(Result::ok)
+                    .flatten();
+                let Some(hit) = hit else {
+                    if ends
+                        && let Some((end_a, end_b)) = &turned
+                        && la
+                            .shape
+                            .compute_aabb(end_a)
+                            .intersects(&lb.shape.compute_aabb(end_b))
+                        && let Some(impact) = self.turning_impact((a, la), (b, lb), clock)
+                        && best.is_none_or(|i| impact.time < i.time)
+                    {
+                        best = Some(impact);
+                    }
                     continue;
                 };
                 // A pair that starts the PSI already overlapping, with one
@@ -585,6 +628,68 @@ impl PhysicsWorld {
             best = None;
         }
         (best, overlapping)
+    }
+
+    /// Whether the body's core turns in the PSI.
+    fn turns(&self, h: BodyHandle) -> bool {
+        self.core_of(h)
+            .is_some_and(|core| !core.is_frozen() && core.rot_speed.iter().any(|w| *w != 0.0))
+    }
+
+    /// The body's pose `t` seconds into the PSI, its turn included.
+    fn pose_in_psi(&self, h: BodyHandle, clock: &PsiClock, t: f32) -> Option<Isometry<Real>> {
+        let start = clock.time_of_last_psi;
+        let time = IvpTime::normalized(e(start.base), e(start.offset) + e(t));
+        let (q, p) = self.object_pose_at(h, time)?;
+        Some(shape::isometry(q, p))
+    }
+
+    /// The impact of two ledges which the cast of [`Self::find_impact`],
+    /// that holds the rotations, passes by, but which a turn brings together
+    /// by the end of the PSI: a ship that swings its wing into a rock (the
+    /// sky tour's he01-edge f249). Its time is found by halving the PSI.
+    /// `None` for two that overlap at the start already.
+    fn turning_impact(
+        &self,
+        (a, la): (BodyHandle, &shape::Ledge),
+        (b, lb): (BodyHandle, &shape::Ledge),
+        clock: &PsiClock,
+    ) -> Option<Impact> {
+        // 33 ms halved so often are 8 µs, 2 mm of a ship's way.
+        const HALVINGS: u32 = 12;
+        let poses = |t| {
+            Some((
+                self.pose_in_psi(a, clock, t)?,
+                self.pose_in_psi(b, clock, t)?,
+            ))
+        };
+        let meet = |t| {
+            let (at_a, at_b) = poses(t)?;
+            intersection_test(&at_a, &*la.shape, &at_b, &*lb.shape).ok()
+        };
+        if !meet(clock.delta_time)? || meet(0.0)? {
+            return None;
+        }
+        let (mut apart, mut together) = (0.0, clock.delta_time);
+        for _ in 0..HALVINGS {
+            let middle = 0.5 * (apart + together);
+            if meet(middle)? {
+                together = middle;
+            } else {
+                apart = middle;
+            }
+        }
+        let (at_a, at_b) = poses(together)?;
+        let touch = contact(&at_a, &*la.shape, &at_b, &*lb.shape, 0.0).ok()??;
+        Some(Impact {
+            a,
+            b,
+            time: together,
+            point: shape::from_point(&touch.point1),
+            normal: shape::from_vector(&touch.normal1.into_inner()),
+            part_a: la.part_id,
+            part_b: lb.part_id,
+        })
     }
 
     /// The bodies whose collisions were switched on turn solid at the first
@@ -694,12 +799,18 @@ impl PhysicsWorld {
             };
             let t = iso.translation.vector;
             let speed = shape::to_vector(velocity).norm();
+            let mut way = f64::from(speed) * f64::from(clock.delta_time);
+            // A turn about a mass centre off the origin moves the origin too.
+            if self.turns(handle)
+                && let Some(end) = self.pose_in_psi(handle, clock, clock.delta_time)
+            {
+                way = way.max(f64::from((end.translation.vector - t).norm()));
+            }
             candidates.push(Candidate {
                 handle,
                 still,
                 origin: [f64::from(t.x), f64::from(t.y), f64::from(t.z)],
-                reach: f64::from(body.bound_radius)
-                    + f64::from(speed) * f64::from(clock.delta_time),
+                reach: f64::from(body.bound_radius) + way,
             });
         }
         let mut impacts = Vec::new();

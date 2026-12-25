@@ -93,7 +93,7 @@ fc03-edge     fc03               -48554,0,-84636     0,0,0    sky.txt       judg
 fc04-edge     fc04               -34691,0,-30910     0,0,0    sky.txt       judged   the edge of Zone_fc04_Roatan_cloud
 fc05-edge     fc05               -33287,0,-8270      0,20,0   sky_early.txt judged   the edge of Zone_fc05_Denko_cloud: ships near, damage 50, lightning
 fc06-edge     fc06               44588,0,-8017       0,220,0  sky_early.txt judged   the edge of Zone_fc06_Raiden_cloud: damage 50, lightning
-fr01-edge     fr01               -42723,0,-17844     0,10,0   sky.txt       reported the edge of Zone_fr01_Graham_ice_cloud: ships near, lightning
+fr01-edge     fr01               -42723,0,-17844     0,10,0   sky_buzz.txt  reported the edge of Zone_fr01_Graham_ice_cloud: ships near, lightning
 fr03-edge     fr03               95,0,-79100         0,0,0    sky.txt       judged   the edge of Zone_fr03_Walker_nebula: lightning
 fr05-edge     fr05               26,0,-99306         0,0,0    sky.txt       judged   the edge of Zone_fr05_Crow_nebula: lightning
 fr06-edge     fr06               8135,0,20974        0,140,0  sky.txt       reported the edge of Zone_fr06_Kunashir_cloud: ships near, damage 0.5, lightning

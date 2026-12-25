@@ -24,6 +24,9 @@
 //! - `saturation`: the worst client's;
 //! - `sent`: the bytes the network took;
 //! - `ships`, `objects`: in the server's world;
+//! - `players`: those with a character, and `vibes`: the vibe ids given out,
+//!   one a player and the game's own. They are 4096, and one that is not
+//!   given back is lost until the server ends (PT313);
 //! - `kinds`: the messages sent to all clients by their header (the channel
 //!   and the opcode in hex): how many, and their bytes before the
 //!   compression.
@@ -54,6 +57,10 @@ pub struct Now {
     pub ships: usize,
     /// All its objects.
     pub objects: usize,
+    /// The players with a character.
+    pub players: usize,
+    /// The vibe ids given out.
+    pub vibes: u32,
     /// The messages sent since the line before, by their header.
     pub kinds: BTreeMap<u16, SentKind>,
 }
@@ -163,7 +170,7 @@ impl LoadRecord {
             .map(|(id, k)| format!("\"{id:04x}\":[{},{}]", k.messages, k.bytes))
             .collect();
         format!(
-            "{{\"rec\":\"load\",\"t\":{:.1},\"frames\":{frames},\"late\":{late},\"mean\":{mean:.3},\"p99\":{:.3},\"worst\":{worst:.3},\"gap\":{:.3},\"steps\":{},\"steps_worst\":{},\"clients\":{},\"held\":{},\"queued\":{queued},\"queued_worst\":{queued_worst},\"frames_worst\":{frames_worst},\"waited\":{:.3},\"behind\":[{}],\"saturation\":{saturation:.3},\"sent\":{sent},\"ships\":{},\"objects\":{},\"kinds\":{{{}}}}}",
+            "{{\"rec\":\"load\",\"t\":{:.1},\"frames\":{frames},\"late\":{late},\"mean\":{mean:.3},\"p99\":{:.3},\"worst\":{worst:.3},\"gap\":{:.3},\"steps\":{},\"steps_worst\":{},\"clients\":{},\"held\":{},\"queued\":{queued},\"queued_worst\":{queued_worst},\"frames_worst\":{frames_worst},\"waited\":{:.3},\"behind\":[{}],\"saturation\":{saturation:.3},\"sent\":{sent},\"ships\":{},\"objects\":{},\"players\":{},\"vibes\":{},\"kinds\":{{{}}}}}",
             (now - self.started).as_secs_f64(),
             p99.copied().unwrap_or(0.0),
             self.gap,
@@ -175,6 +182,8 @@ impl LoadRecord {
             behind.join(","),
             state.ships,
             state.objects,
+            state.players,
+            state.vibes,
             kinds.join(","),
         )
     }
@@ -218,6 +227,8 @@ mod tests {
             ceiling: 0.9,
             ships: 3,
             objects: 40,
+            players: 2,
+            vibes: 9,
             kinds: BTreeMap::from([(0x0105, kind(3, 108)), (0x0212, kind(1, 20))]),
         };
         // Ten frames in a second, one late and caught up with three steps.
@@ -237,7 +248,7 @@ mod tests {
         let text = String::from_utf8(out.0.borrow().clone()).expect("text");
         assert_eq!(
             text,
-            "{\"rec\":\"load\",\"t\":1.0,\"frames\":10,\"late\":1,\"mean\":21.000,\"p99\":120.000,\"worst\":120.000,\"gap\":130.000,\"steps\":12,\"steps_worst\":3,\"clients\":2,\"held\":1,\"queued\":4010,\"queued_worst\":4000,\"frames_worst\":5,\"waited\":2.300,\"behind\":[[2,4000,2.3]],\"saturation\":0.950,\"sent\":1000,\"ships\":3,\"objects\":40,\"kinds\":{\"0105\":[3,108],\"0212\":[1,20]}}\n"
+            "{\"rec\":\"load\",\"t\":1.0,\"frames\":10,\"late\":1,\"mean\":21.000,\"p99\":120.000,\"worst\":120.000,\"gap\":130.000,\"steps\":12,\"steps_worst\":3,\"clients\":2,\"held\":1,\"queued\":4010,\"queued_worst\":4000,\"frames_worst\":5,\"waited\":2.300,\"behind\":[[2,4000,2.3]],\"saturation\":0.950,\"sent\":1000,\"ships\":3,\"objects\":40,\"players\":2,\"vibes\":9,\"kinds\":{\"0105\":[3,108],\"0212\":[1,20]}}\n"
         );
         // The next line starts from nothing; the bytes sent are its own.
         record

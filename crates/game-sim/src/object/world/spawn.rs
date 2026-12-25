@@ -1276,17 +1276,16 @@ impl World {
         ship: bool,
     ) {
         let mut groups = Vec::new();
+        // `FindChild` (`common_hierarchy.cpp:277`) walks the instances below
+        // the object's own, those of a solar's free parts among them, which
+        // have left its part map (PT314).
+        let root = self.objects.get(h).and_then(|o| o.engine.instance);
         let tree: Vec<(InstanceId, u32)> = self
-            .objects
-            .get(h)
-            .map(|o| {
-                o.physical
-                    .part_map
-                    .iter()
-                    .filter_map(|p| p.instance.map(|i| (i, p.part_id)))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .instance_tree(root)
+            .into_iter()
+            .filter(|&i| Some(i) != root)
+            .map(|i| (i, self.scene.instance_name(Some(i)).1))
+            .collect();
         for g in &eq_arch.collision_groups {
             let name = self.strings.get(g.obj).to_vec();
             let mut group = ArchGroup::new(g, name.clone());
