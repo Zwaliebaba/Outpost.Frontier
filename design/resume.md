@@ -72,7 +72,7 @@ all.
    the remainders of D1418, D1427, D1432 and D1435?
 6. D920: may the server keep ignoring a request to leave a base the player is
    not in? The original disconnects the player.
-7. May the weekly soak use these limits: server 160 MB and 0.1 MB a minute;
+7. May the multiplayer soak use these limits: server 160 MB and 0.1 MB a minute;
    flying client 640 MB and 0.5 MB; docking client 640 MB and 0.6 MB?
 8. D1404: may the game carry on and write a line to its log when an effect has
    lost its ship, where the original crashes?
@@ -100,6 +100,21 @@ Older ones:
   game.").
 - A line in the decisions that the C++ oracle got an option for the ship's
   class and a scene in which a ship docks.
+
+## Held-back work
+
+These changes are written but wait for the answers above. They
+exist only on the streams' own machines, which are not kept for ever, so each
+can be lost; what it holds is therefore described in the row named, and can
+be written again.
+
+| Stream | Work | Described in |
+| --- | --- | --- |
+| B | PT334's trial `in-step-reports` (`9d772aaea`), the patch for D995, the probe test of PT247 | PT334, PT247, D995 |
+| D | The story's data, nine lines (`story-data`, `8f9d7e948`) | PT258, PT320 to PT322 |
+| D | The guard for an effect without its ship (`effect-guard`, `fb390e430`) | D1404 |
+| D | The screenshot test that tells accepted differences from open ones: a reported scene counts as accepted when its reason says "accepted by the owner on" and the date (`accepted-shots`, `7f9e87257`). Needed once the owner has accepted such rows (question 5) | here |
+| D | #1085 with a newer `main` merged in (`server-close`, `e938c9341`) | #1085 |
 
 ## Only the owner can do these
 
@@ -142,4 +157,6 @@ against `main`:
   until PT10 is closed; `claude/p6-stream-a-p60-spike` (P6.0),
   `claude/p6-stream-a-mp-hour`; `claude/p6-stream-c-probe-software` until
   PT309's base tour has run; `claude/p6-stream-d-gdi-shift` until PT114 is
-  answered; `claude/p6-stream-d-job-play`.
+  answered; `claude/p6-stream-d-job-play` (the job boards' play test, no pull request
+  yet); `claude/p6-stream-b-replay-tools` (scripts that replay fights, never to
+  be merged); `claude/p6-stream-c-backup-2`.
