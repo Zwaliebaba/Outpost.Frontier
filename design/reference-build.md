@@ -705,6 +705,15 @@ known. The way left is a script line that selects a row of a `UiFastTable`
 as the press itself does (`SelectRow`, which tells the page as well);
 `row` does that for a `ListBox` only.
 
+**A fifth run is prepared and has not run; it waits for the owner's yes.** It
+adds that line to the C++ client by a patch the job applies before it builds:
+`row <table> <index>` looks for a `UIFastTable` too and calls `SelectRow`.
+Then the script goes on to CONNECT, a new character, the base and the launch.
+Its limits: one Windows job in a workflow of its own on the branch, at most 40
+minutes, read-only rights; the firewall refuses every address but this
+machine's own, and the rule is printed before the server starts; no file with
+original game data beyond what the client oracle keeps; never merged.
+
 **What a comparison could judge**, once a session runs: two
 processes on a real network never repeat, so whole logs cannot be equal.
 Tree dumps at rest and the client's calls can be compared without their
@@ -778,6 +787,46 @@ the owner's place, which was (-32964.35, -337.31, -27205.75) at 20.14 s.
 
 The test's bounds on positions count a ship from 5 s after it appeared, and
 Ann stops hers before Bob's view of it counts.
+
+### The multiplayer soak (P6.6)
+
+`apps/outpost-frontier/tests/mp_soak.rs`, run by hand by the workflow
+"Multiplayer soak" (`.github/workflows/mp-soak.yml`): two
+`OutpostFrontier.exe +oracle` on one `OutpostServer.exe` for an hour. By
+default Ann flies and chats and Bob docks and launches every five minutes.
+Three inputs ask what a docking leaves in memory: `dock_minutes`, `both` (both
+clients dock and chat) and `segment_heap` (one client runs as a copy of the
+program whose manifest asks for Windows' segment heap). The test prints, for
+each client, the private bytes, the heap's allocated and free parts and the
+run's own records, their rise an hour in space and in the base, and the counts
+of what the client holds. The runner has no audio device.
+
+Private bytes in MiB. The last column is the slope over the hour after the
+warm-up.
+
+| Run | Main | What played | Who | From, to | Peak | MiB a minute |
+| --- | --- | --- | --- | --- | --- | --- |
+| 51678144493 | 0ff22bab2 | the defaults, after PT311 | server | 110.4, 110.6 | 110.6 | 0.007 |
+| | | | Ann, in space | 495.3, 495.5 | 499.5 | 0.017 |
+| | | | Bob, a docking every 5 min | 497.2, 495.6 | 508.5 | 0.165 (0.309 before PT311) |
+| 51691572022 | 853c1151e | both dock every 2 min | server | 110.2, 111.1 | 111.1 | 0.012 |
+| | | | Ann, segment heap | 482.9, 497.0 | 510.2 | 0.193 |
+| | | | Bob, normal heap | 500.1, 511.9 | 524.2 | 0.263 |
+
+- **The server does not grow.**
+- **The segment heap gains nothing.** Fitted in space, Ann rose 15.0 MiB an
+  hour and Bob 14.8, the allocated part 12.4 and 11.8. Ann lies about 15 MiB
+  lower. The game keeps the normal heap.
+- **What is left belongs to dockings, about 0.3 MiB each.** Of the rise, about
+  6 MiB an hour are the oracle run's own records. Without them it is about 6
+  at 20 dockings an hour, and was 3.5 at 12. The client that never docks does
+  not grow.
+- **Sound sources and particle systems stay behind** (PT316, open): the sources
+  went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
+  the original too (PT311).
+
+No limits are in the test yet. Proposed to the owner: the server 160 MiB and
+0.1 MiB a minute, a client 640 MiB and 0.5 (flying) or 0.6 (docking).
 
 ### Owner check (decision O53 (5))
 
