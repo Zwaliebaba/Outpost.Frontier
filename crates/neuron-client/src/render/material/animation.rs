@@ -307,6 +307,12 @@ impl MaterialAnimations {
         Ok(InstanceId(id))
     }
 
+    /// How many instances live.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        self.instances.len()
+    }
+
     /// An instance.
     #[must_use]
     pub fn instance(&self, id: InstanceId) -> Option<&AnimationInstance> {
@@ -385,7 +391,7 @@ mod tests {
             assert_eq!(animations.release(next), 0);
             assert!(animations.instance(next).is_none());
         }
-        assert_eq!(animations.instances.len(), 1);
+        assert_eq!(animations.live(), 1);
         animations.tick_instances(-1, 1.0);
         assert_eq!(animations.instance(first).unwrap().time, 1.0);
     }

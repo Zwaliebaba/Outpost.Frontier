@@ -803,25 +803,18 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                      out: &mut dyn Write,
                      frame: u32,
                      counters: neuron_client::render::ff::device::BackendCounters,
-                     held: &dyn Fn() -> (u64, [(usize, usize); 2]),
+                     kept: &dyn Fn() -> oracle::memory::MemExtra,
                      rasterized: bool,
                      loading_frames: u32| {
         if let Some(m) = memory.as_mut() {
-            m.end_frame(frame, || {
-                let (held, [(model_textures, model_texture_bytes), pages]) = held();
-                oracle::memory::MemExtra {
-                    held,
-                    pipelines: counters.pipelines,
-                    textures: counters.textures,
-                    texture_bytes: counters.texture_bytes,
-                    live_textures: counters.live_textures,
-                    live_buffers: counters.live_buffers,
-                    live_buffer_bytes: counters.live_buffer_bytes,
-                    model_textures: model_textures as u64,
-                    model_texture_bytes: model_texture_bytes as u64,
-                    font_pages: pages.0 as u64,
-                    font_pages_used: pages.1 as u64,
-                }
+            m.end_frame(frame, || oracle::memory::MemExtra {
+                pipelines: counters.pipelines,
+                textures: counters.textures,
+                texture_bytes: counters.texture_bytes,
+                live_textures: counters.live_textures,
+                live_buffers: counters.live_buffers,
+                live_buffer_bytes: counters.live_buffer_bytes,
+                ..kept()
             });
         }
         if let Some(line) = timer
@@ -1123,18 +1116,7 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     &mut out,
                     cx.core.frame,
                     counters,
-                    &|| {
-                        (
-                            oracle_held_bytes(&cx.core),
-                            [
-                                cx.interface.device().textures.live(),
-                                cx.interface
-                                    .ui()
-                                    .and_then(|ui| ui.fonts.as_ref())
-                                    .map_or((0, 0), |f| f.atlas.page_counts()),
-                            ],
-                        )
-                    },
+                    &|| kept(&cx, states.current()),
                     false,
                     loading_frames,
                 );
@@ -1355,18 +1337,7 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                 &mut out,
                 cx.core.frame,
                 counters,
-                &|| {
-                    (
-                        oracle_held_bytes(&cx.core),
-                        [
-                            cx.interface.device().textures.live(),
-                            cx.interface
-                                .ui()
-                                .and_then(|ui| ui.fonts.as_ref())
-                                .map_or((0, 0), |f| f.atlas.page_counts()),
-                        ],
-                    )
-                },
+                &|| kept(&cx, states.current()),
                 rasterize,
                 loading_frames,
             );
@@ -1465,6 +1436,39 @@ fn oracle_held_bytes<C: neuron_core::time::Clock>(core: &client::ClientCore<'_, 
         .as_ref()
         .map_or(0, oracle::OracleRun::held_bytes)
         + core.iclient_held_bytes()
+}
+
+/// What the client itself holds, for the `mem` line (P6.6); the backend's
+/// counters are left at 0.
+#[cfg(windows)]
+fn kept<B, C>(
+    cx: &client::ClientContext<'_, neuron_client::engine::Engine<B>, C>,
+    state: Option<client_state::EnvironmentKind>,
+) -> oracle::memory::MemExtra
+where
+    B: neuron_client::render::ff::device::Backend + 'static,
+    C: neuron_core::time::Clock,
+{
+    let (model_textures, model_texture_bytes) = cx.interface.device().textures.live();
+    let fonts = cx.interface.ui().and_then(|ui| ui.fonts.as_ref());
+    let pages = fonts.map_or((0, 0), |f| f.atlas.page_counts());
+    let engine = cx.interface.kept();
+    let session = cx.core.session.as_ref();
+    let names = session.map_or(0, |s| s.world_ref().vibe_store().0.count());
+    oracle::memory::MemExtra {
+        held: oracle_held_bytes(&cx.core),
+        model_textures: model_textures as u64,
+        model_texture_bytes: model_texture_bytes as u64,
+        font_pages: pages.0 as u64,
+        font_pages_used: pages.1 as u64,
+        state: state.map_or(-1, |kind| kind as i32),
+        names: names as u64,
+        instances: engine.instances as u64,
+        numbered_buffers: engine.numbered_buffers as u64,
+        animations: engine.animations as u64,
+        sounds: engine.sounds as u64,
+        ..Default::default()
+    }
 }
 
 /// `OracleParticleRand`: the particles' random generator as the next frame

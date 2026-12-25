@@ -635,6 +635,19 @@ impl ClientData {
     }
 }
 
+/// How many of its things the engine holds ([`Engine::kept`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The scene's instances.
+    pub instances: usize,
+    /// The vertex and index buffers with a number.
+    pub numbered_buffers: usize,
+    /// The material animations that play.
+    pub animations: usize,
+    /// The sound sources.
+    pub sounds: usize,
+}
+
 /// The client engine. `B` is the render backend.
 pub struct Engine<B: Backend + 'static> {
     lifecycle: Lifecycle,
@@ -1309,6 +1322,21 @@ impl<B: Backend + 'static> Engine<B> {
     /// The render device (through the render side).
     pub fn device(&self) -> RefMut<'_, Device<B>> {
         RefMut::map(self.render.borrow_mut(), |s| &mut s.stack.shading.device)
+    }
+
+    /// How many of its things the engine holds, for the memory's record of a
+    /// soak (P6.6).
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        let render = self.render.borrow();
+        let shading = &render.stack.shading;
+        let (vertex, index) = shading.numbered_buffers();
+        Kept {
+            instances: self.scene.borrow().instances().count(),
+            numbered_buffers: vertex + index,
+            animations: shading.animations.as_ref().map_or(0, |a| a.live()),
+            sounds: usize::try_from(self.sound.client.alive()).unwrap_or(0),
+        }
     }
 
     /// The scene engine.

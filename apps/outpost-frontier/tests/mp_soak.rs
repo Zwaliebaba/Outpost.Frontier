@@ -15,6 +15,14 @@
 //! folder to write to and `OUTPOST_MP_SOAK_MINUTES` the length (60 without
 //! it).
 //!
+//! Three more ask what a docking leaves in a client's memory, and are left
+//! out in the soak the limits are for: `OUTPOST_MP_SOAK_DOCK_MINUTES` is how
+//! often a client docks (5 without it), `OUTPOST_MP_SOAK_BOTH` (`true`) lets
+//! Ann do all that Bob does and Bob all that Ann does, and
+//! `OUTPOST_MP_SOAK_SEGMENT` (`Ann` or `Bob`) names the client that runs as
+//! `OutpostFrontierSegment.exe`, the workflow's copy whose manifest asks for
+//! Windows' segment heap.
+//!
 //! [`soak.txt`]: ../../../CppSource/OutpostFrontier/oracle/soak.txt
 
 use std::collections::BTreeMap;
@@ -32,7 +40,8 @@ use real_clients::{
 /// The single-player soak's script, whose cycle this one repeats.
 const SOAK: &str = include_str!("../../../CppSource/OutpostFrontier/oracle/soak.txt");
 
-/// The cycles between two lines of chat, and between two dockings.
+/// The cycles between two lines of chat, and between two dockings unless
+/// the run says otherwise.
 const CHAT_EVERY: u32 = 5;
 const DOCK_EVERY: u32 = 5;
 
@@ -59,27 +68,71 @@ fn cycle(soak: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// Both scripts: `minutes` cycles of a minute after the launch.
-fn scripts(minutes: u32) -> [String; 2] {
-    let cycle = &cycle(SOAK);
-    let hello = typed("still here");
-    let start = |name| format!("{}{STOP}wait 90\ndump space\n", opening(name));
-    let (mut ann, mut bob) = (start("Ann"), start("Bob"));
-    for minute in 1..=minutes {
-        ann += cycle;
-        bob += cycle;
-        if minute % CHAT_EVERY == 0 {
-            // To the system, as the chat window opens.
-            let _ = write!(ann, "command USER_CHAT\nwait 10\n{hello}key 13\nwait 30\n");
-        }
-        if minute % DOCK_EVERY == 0 {
-            let _ = write!(
-                bob,
-                "{DOCK}waitscreen client 3 5400\nwait 300\n{FROM_THE_DOCK}{LAUNCH}{STOP}"
-            );
+/// What a run plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    /// The cycles of a minute after the launch.
+    minutes: u32,
+    /// The cycles between two dockings.
+    dock_every: u32,
+    /// Both clients chat and dock; else Ann chats and Bob docks.
+    both: bool,
+}
+
+impl Plan {
+    /// The plan of the soak's variables, read by `var`.
+    fn read(var: impl Fn(&str) -> Option<String>) -> Self {
+        let number = |name, default| {
+            let given = var(name).filter(|v| !v.is_empty());
+            given.map_or(default, |v| v.parse().unwrap_or_else(|_| panic!("{name}")))
+        };
+        let dock_every = number("OUTPOST_MP_SOAK_DOCK_MINUTES", DOCK_EVERY);
+        assert!(dock_every > 0, "OUTPOST_MP_SOAK_DOCK_MINUTES");
+        Self {
+            minutes: number("OUTPOST_MP_SOAK_MINUTES", 60),
+            dock_every,
+            both: var("OUTPOST_MP_SOAK_BOTH").as_deref() == Some("true"),
         }
     }
-    [ann + LEAVE, bob + LEAVE]
+
+    /// A client's script.
+    fn script(self, name: &str) -> String {
+        let cycle = &cycle(SOAK);
+        let hello = typed("still here");
+        let mut out = format!("{}{STOP}wait 90\ndump space\n", opening(name));
+        for minute in 1..=self.minutes {
+            out += cycle;
+            if minute % CHAT_EVERY == 0 && (self.both || name == "Ann") {
+                // To the system, as the chat window opens.
+                let _ = write!(out, "command USER_CHAT\nwait 10\n{hello}key 13\nwait 30\n");
+            }
+            if minute % self.dock_every == 0 && (self.both || name == "Bob") {
+                let _ = write!(
+                    out,
+                    "{DOCK}waitscreen client 3 5400\nwait 300\n{FROM_THE_DOCK}{LAUNCH}{STOP}"
+                );
+            }
+        }
+        out + LEAVE
+    }
+
+    /// The longest a client may take: a docking takes about a minute, and
+    /// half an hour more is for slow frames.
+    fn longest(self) -> Duration {
+        let dockings = self.minutes / self.dock_every;
+        Duration::from_secs(u64::from(self.minutes + 2 * dockings + 30) * 60)
+    }
+
+    /// The minute up to which a program's samples are judged: the cycles'
+    /// length, as the clients' ends are not judged. Where both dock often
+    /// the scripts are much longer, and the last minutes are left out.
+    fn until(self, samples: &[(f64, f64)]) -> f64 {
+        if self.both {
+            samples.last().map_or(0.0, |s| s.0 - 3.0)
+        } else {
+            f64::from(self.minutes)
+        }
+    }
 }
 
 /// The program that samples the others, which ends with the test.
@@ -210,13 +263,35 @@ fn kept_textures(lines: &[String], from: f64, to: f64) -> Vec<(i32, String)> {
     out
 }
 
+/// How fast a client's memory rises in one state, from its `mem` lines
+/// (`game_app::oracle::memory`) of the frames `from` to `to`: MiB an hour of
+/// the private bytes, what is allocated in the heap, what the heap holds
+/// free, what the process has beside the heap, and the run's own lines.
+fn rates(lines: &[String], state: &str, from: f64, to: f64) -> Option<(usize, [f64; 5])> {
+    let rows: Vec<(f64, [f64; 5])> = lines
+        .iter()
+        .filter(|line| field(line, "state") == Some(state))
+        .filter_map(|line| {
+            let of = |key| field(line, key)?.parse::<f64>().ok();
+            let mib = |key| Some(of(key)? / MIB);
+            let (all, used, heap) = (mib("private")?, mib("heap")?, mib("heap_committed")?);
+            let row = [all, used, heap - used, all - heap, mib("held")?];
+            Some((of("frame")?, row))
+        })
+        .filter(|(frame, _)| (from..to).contains(frame))
+        .collect();
+    let part = |n: usize| -> Vec<_> { rows.iter().map(|(f, r)| (f / 108_000.0, r[n])).collect() };
+    (rows.len() > 2).then(|| (rows.len(), [0, 1, 2, 3, 4].map(|n| slope(&part(n)))))
+}
+
 /// What splits a client's rise between its owners: the `mem` lines of its
 /// run (`game_app::oracle::memory`), one a minute.
 fn split(client: &Client) {
     println!(
         "--- {}: frame, then MiB private, heap, the system's for the heap, held, \
          buffers, model textures; pipelines, live textures, live buffers, model textures, \
-         textures made, font pages, those in use",
+         textures made, font pages, those in use, state, names, instances, numbered buffers, \
+         animations, sounds",
         client.name
     );
     for line in client.records("memory.jsonl").iter().step_by(6) {
@@ -224,7 +299,8 @@ fn split(client: &Client) {
         let mib = |key| of(key).unwrap_or(f64::NAN) / MIB;
         let count = |key| of(key).unwrap_or(f64::NAN);
         println!(
-            "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6} {:4} {:4}",
+            "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6} {:4} {:4} \
+             {:2} {:4} {:5} {:4} {:4} {:4}",
             count("frame"),
             mib("private"),
             mib("heap"),
@@ -239,9 +315,34 @@ fn split(client: &Client) {
             count("textures"),
             count("font_pages"),
             count("font_pages_used"),
+            count("state"),
+            count("names"),
+            count("instances"),
+            count("numbered_buffers"),
+            count("animations"),
+            count("sounds"),
         );
     }
     let (from, to) = (WARM_UP * 1800.0, f64::INFINITY);
+    let lines = client.records("memory.jsonl");
+    let last = lines.last().and_then(|l| field(l, "frame")?.parse().ok());
+    let middle = f64::midpoint(from, last.unwrap_or(from));
+    for (part, from, to) in [
+        ("all", from, to),
+        ("first half", from, middle),
+        ("second half", middle, to),
+    ] {
+        for (place, state) in [("space", "0"), ("the base", "1")] {
+            if let Some((n, [all, used, free, beside, held])) = rates(&lines, state, from, to) {
+                println!(
+                    "{}, {part}, in {place} ({n} samples), MiB an hour: private {all:.1}, \
+                     allocated in the heap {used:.1}, free in the heap {free:.1}, \
+                     beside the heap {beside:.1}, the run's own lines {held:.1}",
+                    client.name
+                );
+            }
+        }
+    }
     let kept = kept_textures(&client.records("textures.jsonl"), from, to);
     println!("textures kept since the warm-up: {kept:?}");
 }
@@ -269,13 +370,66 @@ fn lines(log: &str) -> Vec<(usize, String)> {
 fn the_scripts_repeat_the_soaks_cycle() {
     let unix = SOAK.replace("\r\n", "\n");
     assert_eq!(cycle(&unix), cycle(&unix.replace('\n', "\r\n")));
-    let [ann, bob] = scripts(20);
-    for script in [&ann, &bob] {
-        assert_eq!(script.matches("\ncommand USER_NAV_MAP\n").count(), 20);
-        assert!(!script.contains('\r') && script.ends_with("quit\n"));
+    let plan = |vars: &[(&str, &str)]| {
+        Plan::read(|name| {
+            let of = vars.iter().find(|v| v.0 == name)?;
+            Some(of.1.to_owned())
+        })
+    };
+    // The workflow hands an input that was not given as an empty string.
+    let plain = plan(&[("OUTPOST_MP_SOAK_DOCK_MINUTES", "")]);
+    assert_eq!(
+        (plain.minutes, plain.dock_every, plain.both),
+        (60, 5, false)
+    );
+    assert_eq!(plain.longest(), Duration::from_secs(114 * 60));
+    let counted = |plan: Plan| {
+        ["Ann", "Bob"].map(|name| {
+            let script = plan.script(name);
+            assert_eq!(script.matches("\ncommand USER_NAV_MAP\n").count(), 20);
+            assert!(!script.contains('\r') && script.ends_with("quit\n"));
+            let of = |line| script.matches(line).count();
+            (
+                of("command USER_CHAT\n"),
+                of("command USER_MANEUVER_DOCK\n"),
+            )
+        })
+    };
+    let short = plan(&[("OUTPOST_MP_SOAK_MINUTES", "20")]);
+    assert_eq!(counted(short), [(4, 0), (0, 4)]);
+    assert_eq!(short.until(&[(0.0, 1.0), (31.0, 1.0)]), 20.0);
+    let often = plan(&[
+        ("OUTPOST_MP_SOAK_MINUTES", "20"),
+        ("OUTPOST_MP_SOAK_DOCK_MINUTES", "2"),
+        ("OUTPOST_MP_SOAK_BOTH", "true"),
+    ]);
+    assert_eq!(counted(often), [(4, 10), (4, 10)]);
+    assert_eq!(often.until(&[(0.0, 1.0), (31.0, 1.0)]), 28.0);
+    assert_eq!(often.script("Ann").len(), often.script("Bob").len());
+}
+
+#[test]
+fn a_states_rise_is_split_an_hour() {
+    let lines: Vec<String> = (0..10)
+        .map(|n: u32| {
+            let (hour, state) = (f64::from(n) / 10.0, u32::from(n % 3 == 2));
+            let mib = |of: f64| (of * MIB).round();
+            format!(
+                "{{\"frame\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"state\":{state}}}",
+                n * 10_800,
+                mib(500.0 + 20.0 * hour),
+                mib(300.0 + 5.0 * hour),
+                mib(400.0 + 15.0 * hour),
+                mib(3.0 * hour)
+            )
+        })
+        .collect();
+    let (n, of) = rates(&lines, "0", 0.0, f64::INFINITY).expect("space");
+    assert_eq!(n, 7);
+    for (rate, expected) in of.iter().zip([20.0, 5.0, 10.0, 5.0, 3.0]) {
+        assert!((rate - expected).abs() < 1e-3, "{of:?}");
     }
-    assert_eq!(ann.matches("command USER_CHAT\n").count(), 4);
-    assert_eq!(bob.matches("command USER_MANEUVER_DOCK\n").count(), 4);
+    assert_eq!(rates(&lines, "1", 50_000.0, f64::INFINITY), None);
 }
 
 #[test]
@@ -328,20 +482,28 @@ fn two_clients_play_for_an_hour_on_a_server() {
     };
     let out = std::env::var_os("OUTPOST_MP_SOAK_OUT").map(PathBuf::from);
     let out = out.expect("OUTPOST_MP_SOAK_OUT");
-    let minutes = std::env::var("OUTPOST_MP_SOAK_MINUTES").ok();
-    let minutes: u32 = minutes.map_or(60, |m| m.parse().expect("the minutes"));
+    let plan = Plan::read(|name| std::env::var(name).ok());
+    let segment = std::env::var("OUTPOST_MP_SOAK_SEGMENT").unwrap_or_default();
+    println!("{plan:?}, the segment heap: {segment:?}");
     std::fs::create_dir_all(&out).unwrap();
     let install = install_dir(&out, true);
     let mut server = Server::start(&bin.join("OutpostServer.exe"), &install, &out);
     let address = server.wait_for("Listening on ");
     server.wait_for("Server running, ready for log in.");
-    let exe = bin.join("OutpostFrontier.exe");
-    let [ann, bob] = scripts(minutes);
-    let mut ann = Client::start(&exe, &install, &out, &address, ("Ann", &ann));
+    let start = |name| {
+        let exe = if segment == name {
+            "OutpostFrontierSegment.exe"
+        } else {
+            "OutpostFrontier.exe"
+        };
+        let script = plan.script(name);
+        Client::start(&bin.join(exe), &install, &out, &address, (name, &script))
+    };
+    let mut ann = start("Ann");
     std::thread::sleep(Duration::from_secs(5));
-    let mut bob = Client::start(&exe, &install, &out, &address, ("Bob", &bob));
+    let mut bob = start("Bob");
 
-    // Ann stays in space, Bob docks and launches.
+    // Ann stays in space, Bob docks and launches, unless both do both.
     let programs = [
         ("the server", server.id()),
         ("Ann", ann.id()),
@@ -349,10 +511,8 @@ fn two_clients_play_for_an_hour_on_a_server() {
     ];
     let memory = out.join("memory.csv");
     let sampler = Sampler::start(&programs.map(|p| p.1), &memory);
-    // Half an hour more than the scripts, for slow frames.
-    let wait = Duration::from_secs(u64::from(minutes + 30) * 60);
-    ann.end_within(wait);
-    bob.end_within(wait);
+    ann.end_within(plan.longest());
+    bob.end_within(plan.longest());
     drop(sampler);
     server.quit();
 
@@ -375,15 +535,15 @@ fn two_clients_play_for_an_hour_on_a_server() {
     let of = samples(&text);
     for (name, id) in programs {
         let all = &of[&id];
-        for tenth in 0..=(minutes / 10) {
+        let until = plan.until(all);
+        for tenth in 0..=u32::try_from(plan.longest().as_secs() / 600).unwrap() {
             let from = f64::from(tenth) * 10.0;
             if let Some(f) = figures(all, from, from + 10.0) {
                 println!("{name}, minutes {from:.0} to {:.0}: {f:.2?}", from + 10.0);
             }
         }
-        // The scripts' length: the clients' ends are not judged.
-        let f = figures(all, WARM_UP, f64::from(minutes)).expect("samples after the warm-up");
-        let crests = crests(all, WARM_UP, f64::from(minutes));
+        let f = figures(all, WARM_UP, until).expect("samples after the warm-up");
+        let crests = crests(all, WARM_UP, until);
         let growth = slope(&crests);
         println!(
             "{name}: {:.1} -> {:.1} MiB, peak {:.1}, growth {growth:.3} MiB a minute \

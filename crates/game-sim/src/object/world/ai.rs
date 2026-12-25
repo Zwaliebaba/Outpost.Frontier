@@ -700,6 +700,16 @@ impl MotionModel for ShipMotion<'_> {
 impl AiWorld for World {
     type Handle = ObjHandle;
 
+    fn notes_buzz(&self) -> bool {
+        self.buzz_notes.is_some()
+    }
+
+    fn note_buzz(&mut self, note: crate::ai::buzz::BuzzNote) {
+        if let Some(notes) = self.buzz_notes.as_mut() {
+            notes.push(note);
+        }
+    }
+
     fn inspect(&self, h: ObjHandle) -> Option<ObjectView> {
         self.ai_view(h)
     }

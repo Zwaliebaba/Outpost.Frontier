@@ -476,6 +476,9 @@ pub struct World {
     ids: BTreeMap<u32, ObjHandle>,
     systems: BTreeMap<u32, SystemObjects>,
     pub(crate) physics: PhysicsSystems,
+    /// The attack runs' ticks since [`World::take_buzz_notes`] last asked,
+    /// while it has them on.
+    buzz_notes: Option<Vec<crate::ai::buzz::BuzzNote>>,
     /// The ships whose lane ended in the physics step and whose
     /// `LaneAction::stop` has its `set_throttle(1)` left
     /// ([`World::throttle_after_lanes`]).
@@ -688,6 +691,7 @@ impl World {
             ids: BTreeMap::new(),
             systems: BTreeMap::new(),
             physics: PhysicsSystems::new(constants),
+            buzz_notes: None,
             lanes_stopped: Vec::new(),
             in_place_sink: None,
             scene,
@@ -2025,6 +2029,12 @@ impl World {
             out.extend(w.take_body_notes().into_iter().map(|n| (system, n)));
         }
         out
+    }
+
+    /// The oracle's `buzz` notes: with `on`, every attack run's tick is
+    /// noted, and those since the last call come back in order; off, none.
+    pub fn take_buzz_notes(&mut self, on: bool) -> Vec<crate::ai::buzz::BuzzNote> {
+        std::mem::replace(&mut self.buzz_notes, on.then(Vec::new)).unwrap_or_default()
     }
 
     /// The class, the id and the archetype of a body key's object: a plain
