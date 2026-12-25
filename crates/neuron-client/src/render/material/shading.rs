@@ -162,10 +162,10 @@ impl<B: Backend> Shading<B> {
     }
 
     /// How many vertex and index buffers have a number.
-    #[cfg(test)]
-    pub(crate) fn numbered_buffers(&self) -> (usize, usize) {
-        assert_eq!(self.vbs.len(), self.vb_numbers.len());
-        assert_eq!(self.ibs.len(), self.ib_numbers.len());
+    #[must_use]
+    pub fn numbered_buffers(&self) -> (usize, usize) {
+        debug_assert_eq!(self.vbs.len(), self.vb_numbers.len());
+        debug_assert_eq!(self.ibs.len(), self.ib_numbers.len());
         (self.vbs.len(), self.ibs.len())
     }
 
