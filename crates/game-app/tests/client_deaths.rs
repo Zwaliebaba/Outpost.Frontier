@@ -14,6 +14,9 @@
 //!   First a second dome's type 0 death makes it vanish: no explosion, no
 //!   draw, out of the records and the hold.
 //!
+//! - `the_players_guns_still_turn_in_the_frame_of_the_servers_destroy`:
+//!   PT307.
+//!
 //! Without the data it prints a notice.
 
 use std::path::{Path, PathBuf};
@@ -573,6 +576,100 @@ fn a_dying_ship_keeps_its_speed_until_it_shatters() {
     for pair in speeds.windows(2) {
         let kept = pair[1] / pair[0];
         assert!((0.997..1.0).contains(&kept), "{speeds:?}");
+    }
+}
+
+/// PT307: the frame between the server's destroy of the player's ship and
+/// the client's word of it (`SendServerDestroyObject`, delivered with the
+/// next frame). `FClientShipGameobj::update` goes on updating a ship the
+/// local player owns, so its guns turn once more before the death breaks
+/// them off; a ship of the server's stays as it is until its death.
+#[test]
+fn the_players_guns_still_turn_in_the_frame_of_the_servers_destroy() {
+    use game_sim::equip::{EquipKind, SubObjId};
+    use game_sim::object::world::ShipSpawn;
+
+    let root = outdir();
+    let Some(config) = DataConfig::read(&Host::new(&root), b"OutpostFrontier.ini") else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let source = Host::new(root.join("data"));
+    let mut data = GameData::new();
+    data.load(&source, &config, None);
+    let data = Arc::new(data);
+    let joints = |world: &World, h: ObjHandle| -> Vec<(SubObjId, f32, f32)> {
+        world
+            .get(h)
+            .and_then(|o| o.as_equipped())
+            .expect("its equipment")
+            .equipment
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EquipKind::Gun(g) if g.yaw.is_bound() => {
+                    Some((e.id, g.yaw.current, g.pitch.current))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let dt = 1.0 / 30.0;
+    for owner in [PLAYER.connection, 0] {
+        let wc = WorldConfig {
+            single_player: true,
+            server_physics: false,
+            client_hand_over: true,
+            ..WorldConfig::default()
+        };
+        let mut world = World::new(data.clone(), wc).with_assets(Assets::new(root.join("data")));
+        let system = create_id(b"fp7");
+        world.load_system(system);
+        let at = Vector::new(3000.0, 0.0, 3000.0);
+        let spawn = ShipSpawn::new(
+            create_id(b"or_elite_msn01"),
+            create_id(b"MSN01a_Order_Heavy_Fighter"),
+            at,
+            Matrix::IDENTITY,
+        );
+        let ship = world.spawn_ship(system, &spawn).expect("the ship spawns");
+        world.get_mut(ship).expect("the ship").simple.owner_player = owner;
+        let id = world.get(ship).expect("the ship").simple.id;
+        let mut objects = ClientObjects::default();
+        let key = objects.register(
+            ClientObject {
+                id,
+                kind: ClientObjectKind::Ship,
+                archetype: create_id(b"or_elite_msn01"),
+                handle: Some(ship),
+                remote_physics: false,
+            },
+            &world,
+        );
+        // The HUD camera's aim (`CEGun::SetTargetPoint`), ahead and up.
+        let guns = joints(&world, ship);
+        assert!(!guns.is_empty(), "the ship's guns turn on joints");
+        for &(gun, _, _) in &guns {
+            let aim = Vector::new(at.x + 60.0, at.y + 80.0, at.z - 400.0);
+            world.gun_set_target_point(ship, gun, aim);
+        }
+
+        world.hold_for_client(ship);
+        world.destroy(ship, 0);
+        world.reap();
+        let held = world.held_handle(id).expect("the ship is held");
+        objects.get_mut(key).expect("its record").handle = Some(held);
+        assert!(!world.client_took(held), "its death is not told yet");
+        let _ = simulate(
+            &mut world,
+            &objects,
+            system,
+            PLAYER,
+            dt,
+            &mut Default::default(),
+        );
+        let after = joints(&world, held);
+        println!("owner {owner}: {guns:?} -> {after:?}");
+        assert_eq!(after != guns, owner == PLAYER.connection);
     }
 }
 
