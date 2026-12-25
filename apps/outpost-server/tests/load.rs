@@ -812,7 +812,7 @@ fn parts(lines: &[&str], beats: &[(f32, f64)], memory: &[(f32, u64)]) -> String 
         let _ = writeln!(
             out,
             "minutes {} to {}: {:.1} ms in the mean, {:.1} % late, {:.0} KB/s, {:.0} ships; the \
-             fixed look-ups {:.2} ms; {:.0} MiB at the end",
+             fixed look-ups {:.2} ms; {:.0} MiB, {:.0} vibe ids and {:.0} players at the end",
             n * 10,
             n * 10 + part.len().div_ceil(60),
             mean_work(part),
@@ -821,6 +821,8 @@ fn parts(lines: &[&str], beats: &[(f32, f64)], memory: &[(f32, u64)]) -> String 
             sum("ships") / part.len() as f64,
             mean(&beats[part_of(n, beats.len())]),
             end.map_or(0.0, |m| m.1 as f64 / (1024.0 * 1024.0)),
+            part.last().map_or(0.0, |l| figure(l, "vibes")),
+            part.last().map_or(0.0, |l| figure(l, "players")),
         );
     }
     out
@@ -1074,16 +1076,33 @@ fn summary(
          worst {time:.1} s and {:.0} KB",
         bytes / 1000.0
     );
+    // An id a player's leaving does not give back is lost (PT313): then more
+    // are in use with every login, with as many players as before.
+    let ids = |line: Option<&&str>| {
+        line.map_or((0.0, 0.0), |l| (figure(l, "vibes"), figure(l, "players")))
+    };
+    let (first, last) = (ids(steady.first()), ids(steady.last()));
+    let _ = writeln!(
+        out,
+        "the vibe ids, of 4096: {} in use with {} players once all had launched, {} with {} \
+         players at the end, {} at most",
+        first.0,
+        first.1,
+        last.0,
+        last.1,
+        most(&lines, "vibes")
+    );
     (out, time)
 }
 
 #[test]
 fn the_summary_reads_the_record() {
     let line = |t: f64, mean: f64, behind: &str| {
+        let vibes = 2.0 * t - 30.0;
         format!(
             "{{\"rec\":\"load\",\"t\":{t:.1},\"frames\":10,\"late\":1,\"mean\":{mean},\"p99\":40.0,\
              \"worst\":50.0,\"clients\":4,\"waited\":2.0,\"behind\":[{behind}],\
-             \"saturation\":0.0,\"sent\":8000}}\n"
+             \"saturation\":0.0,\"sent\":8000,\"players\":4,\"vibes\":{vibes}}}\n"
         )
     };
     let record = [
@@ -1111,7 +1130,9 @@ fn the_summary_reads_the_record() {
          KB/s sent, 2.0 a client\na line of 1500 bytes a second: behind by more than 1 s in 2 of \
          3 s, at worst 3.5 s and 9 KB\n3 lines cut without a goodbye, no players any more: the \
          server kept them for 14.0 s in the middle, 14.0 s at worst, with 8 KB waiting at worst\nthe other lines, all of \
-         them alive: 2 client seconds behind by more than 1 s, at worst 4.0 s and 0 KB\n"
+         them alive: 2 client seconds behind by more than 1 s, at worst 4.0 s and 0 KB\nthe vibe \
+         ids, of 4096: 12 in use with 4 players once all had launched, 14 with 4 players at the \
+         end, 14 at most\n"
     );
     assert!((living - 4.0).abs() < 1e-9);
     let text = record.concat();
@@ -1174,7 +1195,7 @@ fn a_long_run_is_told_in_parts() {
     let record: Vec<String> = (0..1500)
         .map(|t| {
             format!(
-                "{{\"frames\":10,\"late\":{},\"mean\":{},\"sent\":8000,\"ships\":40}}",
+                "{{\"frames\":10,\"late\":{},\"mean\":{},\"sent\":8000,\"ships\":40,\"players\":8,\"vibes\":20}}",
                 slow(t) - 1.0,
                 10.0 * slow(t)
             )
@@ -1188,10 +1209,10 @@ fn a_long_run_is_told_in_parts() {
     assert_eq!(
         parts(&lines, &beats, &memory),
         "minutes 0 to 10: 10.0 ms in the mean, 0.0 % late, 8 KB/s, 40 ships; the fixed look-ups \
-         6.00 ms; 100 MiB at the end\nminutes 10 to 20: 20.0 ms in the mean, 10.0 % late, 8 KB/s, \
-         40 ships; the fixed look-ups 12.00 ms; 200 MiB at the end\nminutes 20 to 25: 20.0 ms in \
-         the mean, 10.0 % late, 8 KB/s, 40 ships; the fixed look-ups 12.00 ms; 200 MiB at the \
-         end\n"
+         6.00 ms; 100 MiB, 20 vibe ids and 8 players at the end\nminutes 10 to 20: 20.0 ms in the mean, 10.0 % late, 8 KB/s, \
+         40 ships; the fixed look-ups 12.00 ms; 200 MiB, 20 vibe ids and 8 players at the end\nminutes 20 to 25: 20.0 ms in \
+         the mean, 10.0 % late, 8 KB/s, 40 ships; the fixed look-ups 12.00 ms; 200 MiB, 20 vibe \
+         ids and 8 players at the end\n"
     );
     assert_eq!(parts(&lines[..1199], &beats, &memory), "");
     assert_eq!(late_part(&lines, &beats), None);
