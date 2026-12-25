@@ -1,0 +1,44 @@
+p='crates/neuron-client/src/audio/client/mod.rs'; s=open(p).read()
+a="""        self.alive += 1;
+        if let Some(key) = self.free.pop() {
+            self.slots.0[key as usize] = Some(source);
+            key
+        } else {
+            self.slots.0.push(Some(source));
+            u32::try_from(self.slots.0.len() - 1).unwrap_or(u32::MAX)
+        }
+"""; assert a in s
+s=s.replace(a,"""        self.alive += 1;
+        let key = if let Some(key) = self.free.pop() {
+            self.slots.0[key as usize] = Some(source);
+            key
+        } else {
+            self.slots.0.push(Some(source));
+            u32::try_from(self.slots.0.len() - 1).unwrap_or(u32::MAX)
+        };
+        if self.zz.len() <= key as usize { self.zz.resize(key as usize + 1, String::new()); }
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let mut f: Vec<&str> = bt.lines().map(str::trim).filter(|l| l.contains("game_app::")).filter_map(|l| l.split("game_app::").nth(1)).filter(|l| !l.contains("audio::") && !l.contains("fx_host::")).collect();
+        f.truncate(5);
+        self.zz[key as usize] = f.join(" < ");
+        key
+""")
+s=s.replace("    alive: i32,","    alive: i32,\n    zz: Vec<String>,",1).replace("            alive: 0,","            alive: 0,\n            zz: Vec::new(),",1)
+s=s.replace("""    pub fn alive(&self) -> i32 {
+        self.alive
+    }
+""","""    pub fn alive(&self) -> i32 {
+        self.alive
+    }
+    pub fn zz_tally(&self) -> Vec<(usize, usize, String)> {
+        let mut m = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+        for (i, s) in self.slots.0.iter().enumerate() { if let Some(s) = s { let e = m.entry(&self.zz[i]).or_default(); e.0 += 1; e.1 += usize::from(s.playing); } }
+        let mut v: Vec<_> = m.into_iter().map(|(k, n)| (n.0, n.1, k.to_owned())).collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v
+    }
+""",1)
+open(p,'w').write(s)
+p='crates/game-app/src/client.rs'; s=open(p).read()
+a="        if let (Some(mut app), Some(link), Some(session)) = ("; assert s.count(a)==1
+s=s.replace(a,"        let app = app.filter(|_| std::env::var_os(\"ZZOFF\").is_none());\n"+a); open(p,'w').write(s)

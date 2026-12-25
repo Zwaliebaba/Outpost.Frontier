@@ -1,0 +1,2745 @@
+#![allow(warnings, clippy::all, unsafe_code)]
+//! From the main menu into a remote server and back (P6.1): Multiplayer,
+//! the account page, the server page over the address book, the connect
+//! and the login against a QUIC host that answers them, a wrong password,
+//! a refused login and a changed certificate; and the login on the real
+//! server's logic. On the original data in
+//! `outdir/`; the frames are the client's own.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use game_app::account_keys::{AccountKeys, RAW_KEY_LEN};
+use game_app::account_store::ClientAccount;
+use game_app::address_book::client_list::ClientServers;
+use game_app::address_book::query::NetStatusSource;
+use game_app::boot_interface;
+use game_app::client::{ClientContext, ClientRequest, client_states};
+use game_app::client_state::{ClientStateId, ClientStates, EnvironmentKind};
+use game_app::frame::{CONNECTION_LOST_IDS, FrameState, tick_client_frame};
+use game_app::hud::contact_list;
+use game_app::hud::receiver::HudReceiver;
+use game_app::hud::target::HudTarget;
+use game_app::hud_events::{USER_CHAT, USER_PAUSE, dispatch};
+use game_app::intro::char_create::PageCharacterCreate;
+use game_app::intro::char_select::{self, PageCharacterSelect};
+use game_app::intro::server_select::ServerRow;
+use game_app::intro::{account_select, server_select};
+use game_app::login_history::{self, LoginHistory};
+use game_app::neuronet::trade::{self, book::Side};
+use game_app::neuronet::{self, error, network_operation, prompt};
+use game_app::objects::ClientObjectKind;
+use game_app::session::{LocalServerRequest, Session};
+use game_app::table_layouts::TableLayouts;
+use game_app::timing::ClientTiming;
+use game_logic::host::ServerHost;
+use game_logic::startup::{StartupInfo, startup};
+use game_logic::trade::TradeOffer;
+use game_logic::world::{MunitionHit, munition_collision};
+use game_sim::data::config::GameData;
+use game_sim::equip::{EquipKind, SubObjId};
+use game_sim::object::world::{Assets, WorldConfig};
+use game_sim::object::{ObjectKind, World};
+use game_sim::protocol::common::{CommonMessage, PlayerTrade};
+use game_sim::protocol::to_client::{
+    CharacterInfo, CharacterRecord, ConnectResponse, LoginResponse, MiscObjUpdate,
+};
+use game_sim::protocol::{
+    ClientMessage, GAME_BUILD, MultiplayerToClient, MultiplayerToServer, ServerMessage, ToClient,
+    ToServer,
+};
+use neuron_client::text::rdl::{RdlNode, RenderDisplayList};
+use neuron_client::ui::control::{ControlMesh, MeshLoader};
+use neuron_client::ui::controls::fast_table::UiFastTable;
+use neuron_client::ui::controls::rich_text_edit::{RichTextEditWin, UiTextEdit};
+use neuron_client::ui::controls::text_control::TextControlWidget;
+use neuron_client::ui::controls::ui_rich_text::UiRichTextWin;
+use neuron_client::ui::services::{HudRecord, UiServices};
+use neuron_client::ui::tree::{ChildMessage, NodeId, Ui, Widget};
+use neuron_client::ui::widescreen::Surface;
+use neuron_client::user_state::{ProtectError, Protector, UserPaths, load};
+use neuron_core::catalog::{TextCatalog, TextCatalogs};
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Transform, Vector};
+use neuron_core::net::transport::{
+    ConnectionId, LOOPBACK_CONNECTION, LoopbackTransport, Transport, TransportEvent, loopback,
+};
+use neuron_core::time::ManualClock;
+use neuron_core::vfs::Host;
+use neuron_server::machine::{ClockSeed, PortableMachine};
+use neuron_server::net::{HostConfig, HostSettings, HostTiming, QuicServer, ServerIdentity};
+
+#[path = "support/real_clients.rs"]
+mod real_clients;
+
+const WAIT: Duration = Duration::from_secs(7200);
+const SIGNATURE: &str = "00010203-04050607-08090a0b-0c0d0e0f";
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("OUTPOST_DATA_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir/data"),
+        PathBuf::from,
+    )
+}
+
+/// The bar's mission log command.
+const USER_MISSION_LOG: u32 = 0x67;
+
+struct NoMesh;
+
+impl ControlMesh for NoMesh {
+    fn transform(&self) -> Transform {
+        Transform::IDENTITY
+    }
+    fn set_position(&mut self, _: Vector) {}
+    fn set_orientation(&mut self, _: Matrix) {}
+    fn set_transform(&mut self, _: Transform) {}
+    fn hardpoint(&self, _: &[u8]) -> Option<Transform> {
+        None
+    }
+}
+
+impl MeshLoader for NoMesh {
+    fn load(&mut self, _: &[u8], _: &[u8]) -> Option<Box<dyn ControlMesh>> {
+        Some(Box::new(NoMesh))
+    }
+}
+
+struct DataFiles;
+
+impl UiServices for DataFiles {
+    fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+        let path: Vec<u8> = path
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        let found = Host::new(data_dir()).locate(&path).ok().flatten()?;
+        fs::read(found.path).ok()
+    }
+}
+
+/// The in-process server of the main menu: it answers the connection, the
+/// login and the character list.
+struct LocalServer {
+    world: World,
+    end: LoopbackTransport<ToClient, ToServer>,
+}
+
+impl Session for LocalServer {
+    fn world(&mut self) -> &mut World {
+        &mut self.world
+    }
+    fn world_ref(&self) -> &World {
+        &self.world
+    }
+    fn update(&mut self) {
+        while let Some(event) = self.end.poll() {
+            let answer: ServerMessage = match event {
+                TransportEvent::Connected(_) => ConnectResponse { value: 1 }.into(),
+                TransportEvent::Message {
+                    message: ToServer::Client(ClientMessage::Login(_)),
+                    ..
+                } => LoginResponse { value: 3 }.into(),
+                TransportEvent::Message {
+                    message: ToServer::Client(ClientMessage::RequestCharInfo(_)),
+                    ..
+                } => CharacterInfo {
+                    records: Vec::new(),
+                    save_failure_count: 0,
+                }
+                .into(),
+                _ => continue,
+            };
+            let _ = self.end.send(LOOPBACK_CONNECTION, ToClient::Server(answer));
+        }
+    }
+    fn elapse_time(&mut self, _: f32) {}
+    fn single_player(&self) -> bool {
+        true
+    }
+}
+
+type RemoteHost = QuicServer<MultiplayerToClient, MultiplayerToServer>;
+
+/// The remote server: `OutpostServer`'s own logic, or only a host that
+/// gives a login the answer the test wants.
+struct Remote {
+    host: Rc<RefCell<RemoteHost>>,
+    logic: Option<Box<ServerHost<RemoteHost>>>,
+    /// The login's answer.
+    status: u8,
+    /// The account names that logged in, and the clients that left.
+    logins: Vec<String>,
+    left: u32,
+    /// The characters of the account.
+    characters: Vec<CharacterRecord>,
+    /// What it does with the next character's requests.
+    characters_mode: Characters,
+    /// The server keeps the connection and does nothing more.
+    silent: bool,
+}
+
+/// What the scripted server does with the requests to create and delete a
+/// character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Characters {
+    Served,
+    /// No name is free.
+    CreateRefused,
+    /// A create gets no answer.
+    CreateUnanswered,
+    /// The list comes back as it was.
+    DeleteRefused,
+}
+
+impl Remote {
+    fn start(address: SocketAddr, identity: ServerIdentity, password: &str) -> Self {
+        let host = QuicServer::bind(HostConfig {
+            bind: address,
+            identity,
+            build: GAME_BUILD,
+            settings: HostSettings {
+                name: "Outpost One".to_owned(),
+                password: password.to_owned(),
+                server_id: 7,
+                server_signature: SIGNATURE.to_owned(),
+                ..HostSettings::default()
+            },
+            timing: HostTiming::default(),
+        })
+        .unwrap();
+        Self {
+            host: Rc::new(RefCell::new(host)),
+            logic: None,
+            status: 3,
+            logins: Vec::new(),
+            left: 0,
+            characters: Vec::new(),
+            characters_mode: Characters::Served,
+            silent: false,
+        }
+    }
+
+    fn list(&self) -> ServerMessage {
+        CharacterInfo {
+            records: self.characters.clone(),
+            save_failure_count: 0,
+        }
+        .into()
+    }
+
+    /// `OutpostServer` over `outdir/` in this process, as its `run` makes
+    /// it, its accounts under `user_data`.
+    fn real(user_data: PathBuf) -> Self {
+        Self::real_in(real_clients::outdir(), user_data)
+    }
+
+    /// [`Remote::real`] started in `install_dir`, whose INI files say what
+    /// it runs.
+    fn real_in(install_dir: PathBuf, user_data: PathBuf) -> Self {
+        let info = StartupInfo {
+            install_dir,
+            user_data,
+            max_players: 4,
+            allow_new_players: true,
+            allow_pvp: false,
+            seed: 1,
+        };
+        let mut machine = PortableMachine::default();
+        let started = startup(&info, &mut machine, &mut ClockSeed::default()).unwrap();
+        let mut remote = Self::start(any_port(), ServerIdentity::generate().unwrap(), "");
+        remote.host.borrow_mut().set_settings(HostSettings {
+            max_players: 4,
+            new_players: true,
+            server_id: started.account.id,
+            server_signature: started.account.keys.signature.clone().unwrap(),
+            ..HostSettings::default()
+        });
+        remote.logic = Some(Box::new(ServerHost::new(
+            started.world,
+            started.logic,
+            started.files,
+            Rc::clone(&remote.host),
+        )));
+        remote
+    }
+
+    fn pump(&mut self) {
+        let _server = track::Server::new();
+        if self.silent {
+            return;
+        }
+        if let Some(logic) = &mut self.logic {
+            logic.frame(1.0 / 30.0, 1.0 / 30.0);
+            return;
+        }
+        let mut host = self.host.borrow_mut();
+        while let Some(event) = host.poll() {
+            let (connection, answer): (_, ServerMessage) = match event {
+                TransportEvent::Connected(c) => {
+                    let motd = MiscObjUpdate {
+                        flags: 0x10,
+                        text: "Fly safe".encode_utf16().collect(),
+                        ..MiscObjUpdate::default()
+                    };
+                    let motd = MultiplayerToClient(ToClient::Server(motd.into()));
+                    let _ = host.send(c, motd);
+                    (c, ConnectResponse { value: 1 }.into())
+                }
+                TransportEvent::Message {
+                    connection,
+                    message:
+                        MultiplayerToServer(ToServer::Client(ClientMessage::RequestCharInfo(_))),
+                } => (connection, self.list()),
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::CreateNewChar(c))),
+                } => {
+                    // A name in use is refused with an empty list.
+                    if self.characters_mode == Characters::CreateUnanswered {
+                        continue;
+                    }
+                    if self.characters_mode == Characters::CreateRefused
+                        || self.characters.iter().any(|o| o.name == c.name)
+                    {
+                        (connection, CharacterInfo::default().into())
+                    } else {
+                        self.characters.push(CharacterRecord {
+                            character_id: String::from_utf16_lossy(&c.name).into_bytes(),
+                            name: c.name,
+                            ..CharacterRecord::default()
+                        });
+                        (connection, self.list())
+                    }
+                }
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::DestroyChar(d))),
+                } => {
+                    if self.characters_mode != Characters::DeleteRefused {
+                        self.characters.retain(|c| c.character_id != d.character_id);
+                    }
+                    (connection, self.list())
+                }
+                TransportEvent::Message {
+                    connection,
+                    message: MultiplayerToServer(ToServer::Client(ClientMessage::Login(login))),
+                } => {
+                    assert_eq!(login.create_flag, 1);
+                    let name = String::from_utf16_lossy(&login.account_name);
+                    self.logins.push(name);
+                    let value = self.status;
+                    (connection, LoginResponse { value }.into())
+                }
+                TransportEvent::Disconnected { .. } => {
+                    self.left += 1;
+                    continue;
+                }
+                TransportEvent::Message { .. } => continue,
+            };
+            let message = MultiplayerToClient(ToClient::Server(answer));
+            let _ = host.send(connection, message);
+        }
+        host.flush();
+    }
+}
+
+struct Plain;
+
+impl Protector for Plain {
+    fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, ProtectError> {
+        Ok(plain.to_vec())
+    }
+    fn unprotect(&self, sealed: &[u8]) -> Result<Vec<u8>, ProtectError> {
+        Ok(sealed.to_vec())
+    }
+}
+
+type Cx<'a> = ClientContext<
+    'a,
+    neuron_client::engine::Engine<neuron_client::render::ff::device::RecordingBackend>,
+    ManualClock,
+>;
+
+struct Game<'g, 'a> {
+    states: &'g mut ClientStates<Cx<'a>>,
+    cx: &'g mut Cx<'a>,
+    frame: FrameState,
+    remote: Rc<RefCell<Option<Remote>>>,
+    /// How many seconds the client's waits count for a second.
+    pace: Rc<Cell<f64>>,
+    /// The seconds they have counted.
+    clock: Rc<Cell<f64>>,
+}
+
+impl Game<'_, '_> {
+    fn ui(&mut self) -> &mut Ui {
+        self.cx.interface.ui_mut().unwrap()
+    }
+
+    /// Frames of 1/30 s until `done`, with the remote server beside them.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < WAIT, "no {what}");
+            if let Some(remote) = &mut *self.remote.borrow_mut() {
+                remote.pump();
+            }
+            self.tick();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The id of the player's ship.
+    fn ship(&self) -> u32 {
+        let link = self.cx.core.link.as_ref().unwrap();
+        link.receiver.player.character_id
+    }
+
+    /// How far the player's ship is from object `id`; `None` while the
+    /// client's world has no such object.
+    fn distance(&self, id: u32) -> Option<f32> {
+        let world = self.cx.core.session.as_ref()?.world_ref();
+        let at = |id: u32| Some(world.get(world.find(id)?)?.engine.position);
+        let (a, b) = (at(self.ship())?, at(id)?);
+        let [x, y, z] = [a.x - b.x, a.y - b.y, a.z - b.z];
+        Some((x * x + y * y + z * z).sqrt())
+    }
+
+    /// What the player's ship does (its behaviour's id).
+    fn behavior(&self) -> Option<i32> {
+        let world = self.cx.core.session.as_ref()?.world_ref();
+        let manager = world.behavior_manager(world.find(self.ship())?)?;
+        Some(manager.state.behavior)
+    }
+
+    /// The object chosen in the contact list, then the command `name`.
+    fn order(&mut self, target: u32, name: &str) {
+        let list = self.ui().find_by_name(contact_list::NAME).unwrap();
+        let list = self.ui().widget_mut::<contact_list::HudContactList>(list);
+        list.unwrap().pending_select = Some(target);
+        self.press(name);
+    }
+
+    /// The key of the command `name`, down and up.
+    fn press(&mut self, name: &str) {
+        let command = game_app::keymap::nickname_id(name.as_bytes());
+        let events = Rc::clone(&self.cx.core.events);
+        for down in [true, false] {
+            events.borrow_mut().record.down = down;
+            assert!(dispatch(self.ui(), &events, command, 1), "{name}");
+        }
+    }
+
+    /// One frame of the client alone.
+    fn tick(&mut self) {
+        drawn::tick(&mut self.frame, self.states, self.cx);
+    }
+
+    fn find<W: Widget>(&mut self) -> Option<NodeId> {
+        let ui = self.ui();
+        let ids: Vec<NodeId> = ui.registered().collect();
+        ids.into_iter().find(|&id| ui.widget::<W>(id).is_some())
+    }
+
+    fn click(&mut self, command: u32) {
+        self.ui().broadcast(server_select::MSG_CLICK, command, 0);
+    }
+
+    /// The prompt that is up answered with the box `which`.
+    fn answer(&mut self, which: prompt::PromptBox) {
+        self.until("prompt", |g| prompt::find(g.ui()).is_some());
+        let id = prompt::find(self.ui()).unwrap();
+        prompt::click(self.ui(), id, which);
+    }
+
+    /// The server page at rest with the server's row; the row pressed.
+    fn choose_server(&mut self) {
+        self.until("row of the server", |g| {
+            g.find::<UiFastTable>().is_some_and(|table| {
+                let t = g.ui().widget_mut::<UiFastTable>(table).unwrap();
+                let row = t.row_mut(1).and_then(|r| r.payload.clone());
+                let row = row.and_then(|r| r.downcast::<ServerRow>().ok());
+                row.is_some_and(|r| r.joinable())
+            })
+        });
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 1);
+        });
+    }
+
+    fn on_server_page(&mut self) -> bool {
+        self.find::<server_select::PageServerSelect>().is_some()
+    }
+
+    /// The character page at rest.
+    fn character_page(&mut self) -> NodeId {
+        self.until("character page", |g| {
+            g.find::<PageCharacterSelect>().is_some_and(|page| {
+                let ui = g.ui();
+                ui.capture().is_none()
+                    && ui.widget::<PageCharacterSelect>(page).unwrap().slide_t == 2.0
+            })
+        });
+        self.find::<PageCharacterSelect>().unwrap()
+    }
+
+    /// The creation page at rest, `name` typed and Enter pressed.
+    fn type_name(&mut self, name: &str) {
+        self.until("creation page", |g| {
+            g.find::<PageCharacterCreate>().is_some_and(|page| {
+                let ui = g.ui();
+                ui.capture().is_none()
+                    && ui.widget::<PageCharacterCreate>(page).unwrap().slide_t == 2.0
+            })
+        });
+        let field = self.find::<UiTextEdit>().unwrap();
+        let name: Vec<u16> = name.encode_utf16().collect();
+        self.ui().with_widget(field, (), |w, ui| {
+            let e = &mut w.as_any_mut().downcast_mut::<UiTextEdit>().unwrap().edit;
+            e.set_text(&name, None);
+            let enter = HudRecord {
+                key: 0x0d,
+                down: true,
+                ..HudRecord::default()
+            };
+            e.on_key_down(ui, field, &enter);
+        });
+    }
+
+    /// New on the character page, and a character `name` made beside the
+    /// others.
+    fn create_character(&mut self, name: &str, all: &[&str]) {
+        self.click(char_select::CMD_NEW);
+        self.type_name(name);
+        let page = self.character_page();
+        assert_eq!(self.characters(page).0, all);
+    }
+
+    /// Back from the character page: the player is logged out.
+    fn leave_character_page(&mut self) {
+        self.character_page();
+        self.click(char_select::CMD_BACK);
+    }
+
+    /// The names in the page's table and the message of the day.
+    fn characters(&mut self, page: NodeId) -> (Vec<String>, String) {
+        let ui = self.ui();
+        let p = ui.widget::<PageCharacterSelect>(page).unwrap();
+        let find = |name: &[u8]| p.master.page.as_ref().unwrap().find(name).unwrap();
+        let (table, motd) = (find(b"CharacterTable"), find(b"MOTD"));
+        let t = ui.widget::<UiFastTable>(table).unwrap();
+        let names = t.cells.chunks(t.column_edges.len()).skip(1);
+        let names = names.map(|row| plain(&row[0].source));
+        let motd = plain(&ui.widget::<UiRichTextWin>(motd).unwrap().win.content);
+        (names.filter(|n| !n.is_empty()).collect(), motd)
+    }
+
+    /// Every ship the client has is near the server's: its own as the
+    /// server follows it, the others as the client follows them, behind
+    /// the network's delay (a frame of the test is far shorter than its
+    /// 1/30 s).
+    fn compare_ships(&mut self) {
+        let remote = Rc::clone(&self.remote);
+        let remote = remote.borrow();
+        let server = &remote.as_ref().unwrap().logic.as_ref().unwrap().world;
+        let core = &mut self.cx.core;
+        let link = core.link.as_ref().unwrap();
+        assert_eq!(
+            link.receiver.unported.get("FLPACKET_COMMON_UPDATEOBJECT"),
+            None
+        );
+        let player = link.receiver.player.character_id;
+        let ships = link.receiver.objects.bucket(ClientObjectKind::Ship);
+        let ids: Vec<u32> = ships.map(|(_, o)| o.id).collect();
+        assert!(ids.len() > 5, "the launch's traffic: {ids:?}");
+        let client = core.session.as_mut().unwrap().world();
+        for id in ids {
+            let at = |w: &World| w.find(id).and_then(|h| w.get(h)).map(|o| o.engine.position);
+            // One that is gone on a side is on its way.
+            let Some((c, s)) = at(client).zip(at(server)) else {
+                assert_ne!(id, player);
+                continue;
+            };
+            let [x, y, z] = [c.x - s.x, c.y - s.y, c.z - s.z];
+            let apart = (x * x + y * y + z * z).sqrt();
+            let most = if id == player { 100.0 } else { 1000.0 };
+            assert!(apart < most, "ship {id}: {c:?} and {s:?}, {apart} m apart");
+        }
+        drop(remote);
+        self.one_random_state();
+    }
+
+    /// The client's generators draw from the thread's one state on a remote
+    /// server too (D1421): a draw of one moves them all.
+    fn one_random_state(&mut self) {
+        let receiver = self.find::<HudReceiver>().expect("the comm window");
+        let core = &mut self.cx.core;
+        let _ = core.location_parts.rand.rand();
+        let state = core.location_parts.rand.clone();
+        let objects = &core.link.as_ref().unwrap().receiver.objects;
+        assert_eq!(objects.rand, state);
+        assert_eq!(*core.session.as_mut().unwrap().world().rng(), state);
+        let ui = self.ui();
+        assert_eq!(ui.widget::<HudReceiver>(receiver).unwrap().rand, state);
+    }
+
+    /// A line in the chat, which comes back from the server with the
+    /// player's name.
+    fn say(&mut self, text: &str) {
+        let chat = Rc::clone(&self.cx.core.chat);
+        let events = Rc::clone(&self.cx.core.events);
+        assert!(dispatch(self.ui(), &events, USER_CHAT, 1), "the line opens");
+        for unit in text.encode_utf16() {
+            events.borrow_mut().record.wparam = u32::from(unit);
+            assert!(dispatch(self.ui(), &events, 2, 1));
+        }
+        {
+            let mut events = events.borrow_mut();
+            events.record.key = 0x0D;
+            events.record.down = true;
+        }
+        assert!(dispatch(self.ui(), &events, 1, 1), "Enter");
+        // The first line is the notice of the player's own arrival.
+        self.until("chat answer", |_| chat.borrow().store.len() == 2);
+        let chat = chat.borrow();
+        let lines = plain(&chat.store.all.display);
+        assert!(lines.ends_with(&format!("Trent: {text}")), "{lines}");
+        assert!(chat.table.name(chat.own()).is_some(), "the player listed");
+    }
+
+    /// What the server keeps of the player's side of a trade.
+    fn offer(&self) -> Option<TradeOffer> {
+        let remote = self.remote.borrow();
+        let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+        let player = logic.players.active_ids().next().unwrap();
+        logic.players.get(player).unwrap().trade_offer.clone()
+    }
+
+    /// The player's money and count of equipment on the server.
+    fn purse(&self) -> (i32, usize) {
+        let remote = self.remote.borrow();
+        let logic = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+        let player = logic.players.active_ids().next().unwrap();
+        let player = logic.players.get(player).unwrap();
+        (player.cash, player.equipment.len())
+    }
+
+    /// The server begins a trade with the ship nearest to the player, which
+    /// becomes the player's target; its id.
+    fn begin_trade(&mut self) -> u32 {
+        let core = &mut self.cx.core;
+        let receiver = &core.link.as_ref().unwrap().receiver;
+        let own = receiver.player.character_id;
+        let ships = receiver.objects.bucket(ClientObjectKind::Ship);
+        let ids: Vec<u32> = ships.map(|(_, o)| o.id).filter(|&id| id != own).collect();
+        let world = core.session.as_mut().unwrap().world();
+        let me = world.find(own).unwrap();
+        let from = world.get(me).unwrap().engine.position;
+        let near = |id: &u32| {
+            let at = world.get(world.find(*id)?)?.engine.position;
+            let [x, y, z] = [at.x - from.x, at.y - from.y, at.z - from.z];
+            Some((x * x + y * y + z * z, *id))
+        };
+        let near = ids.iter().filter_map(near);
+        let (_, other) = near.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let target = world.find(other);
+        let none = game_app::player_target::SUBOBJ_ID_NONE;
+        let _ = game_app::player_target::set_target(world, me, target, none);
+        // A new target would end the trade: the panel has to have it.
+        self.until("target", |g| {
+            let panel = g.find::<HudTarget>().unwrap();
+            let panel = g.ui().widget::<HudTarget>(panel).unwrap();
+            panel.view_id == Some(other)
+        });
+        {
+            let mut remote = self.remote.borrow_mut();
+            let remote = remote.as_mut().unwrap();
+            let logic = &mut remote.logic.as_mut().unwrap().logic;
+            let player = logic.players.active_ids().next().unwrap();
+            logic.players.get_mut(player).unwrap().trade_offer = Some(TradeOffer {
+                source: player,
+                ..TradeOffer::default()
+            });
+            let begin = CommonMessage::PlayerTrade(PlayerTrade {
+                action: 0x01,
+                target_player: other,
+                ..PlayerTrade::default()
+            });
+            let begin = MultiplayerToClient(ToClient::Common(begin));
+            let mut host = remote.host.borrow_mut();
+            host.send(ConnectionId::new(player), begin).unwrap();
+        }
+        self.until("trade", |g| {
+            trade::book(g.ui()).is_some_and(|b| b.my_room.is_some())
+        });
+        other
+    }
+
+    /// A credit offered in the open trade.
+    fn offer_a_credit(&mut self) {
+        let book = trade::book(self.ui()).unwrap();
+        assert!(book.their_room.is_some(), "the other ship is in the world");
+        assert!(book.pick(Side::Mine, (0, 0)), "the credits");
+        book.set_quantity(1);
+        book.accept_quantity();
+        self.until("offer", |g| g.offer().is_some_and(|o| o.money == 1));
+    }
+
+    /// Frames of the client, the server's with them.
+    fn frames(&mut self, count: u32) {
+        let mut left = count;
+        self.until("frames", |_| {
+            left = left.saturating_sub(1);
+            left == 0
+        });
+    }
+
+    /// A trade with a ship nearby: the server begins it, takes the offer of
+    /// a credit and the acceptance, and the closed window ends it.
+    fn trade(&mut self) {
+        self.begin_trade();
+        self.offer_a_credit();
+        trade::book(self.ui()).unwrap().accept();
+        self.until("acceptance", |g| g.offer().is_some_and(|o| o.accepted));
+        let book = trade::book(self.ui()).unwrap();
+        book.outbox.push(trade::book::terminate());
+        self.until("end of the trade", |g| trade::find(g.ui()).is_none());
+        assert!(self.offer().is_none());
+    }
+
+    /// The partner's ship disappears in the middle of a trade: the client
+    /// gives the trade up, the server ends it, and nothing changes hands.
+    /// While the server says nothing the window stays, and an acceptance
+    /// takes nothing.
+    fn lose_the_trade_partner(&mut self) {
+        let before = self.purse();
+        for silent in [false, true] {
+            let other = self.begin_trade();
+            self.offer_a_credit();
+            self.frames(60);
+            assert!(trade::find(self.ui()).is_some(), "the trade goes on");
+            {
+                let mut remote = self.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let mut cx = logic.cx();
+                let ship = cx.world.find(other).expect("the ship on the server");
+                game_logic::world::destroy_object(&mut cx, ship, 0, 0);
+            }
+            if silent {
+                // The ship's end arrives, and no word after it.
+                self.until("the ship's end", |g| {
+                    let link = g.cx.core.link.as_ref().unwrap();
+                    link.receiver.objects.find(other, 1).is_none()
+                });
+                self.remote.borrow_mut().as_mut().unwrap().silent = true;
+                self.frames(60);
+                assert!(trade::find(self.ui()).is_some(), "the window stays");
+                let credits = |g: &Self| {
+                    let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+                    (player.credits, player.equipment.len())
+                };
+                let mine = credits(self);
+                trade::book(self.ui()).unwrap().accept();
+                self.frames(60);
+                assert_eq!(credits(self), mine);
+                self.remote.borrow_mut().as_mut().unwrap().silent = false;
+            }
+            self.until("end of the trade", |g| trade::find(g.ui()).is_none());
+            self.frames(30);
+            assert!(self.offer().is_none(), "silent {silent}");
+            assert_eq!(self.purse(), before, "silent {silent}");
+        }
+    }
+
+    /// The navigation map's best path to a place of another system: the
+    /// server answers with the way there, or that there is none.
+    fn ask_for_the_best_path(&mut self) {
+        let core = &mut self.cx.core;
+        let own = core.link.as_ref().unwrap().receiver.player.character_id;
+        let world = core.session.as_mut().unwrap().world();
+        let ship = world.get(world.find(own).unwrap()).unwrap();
+        let (here, from) = (ship.simple.system.unwrap(), ship.engine.position);
+        for (name, reached) in [(b"he03", true), (b"none", false)] {
+            let there = create_id(name);
+            assert_ne!(here, there);
+            self.ui().request(ClientRequest::NavMapRequestBestPath {
+                from,
+                to: Vector::new(1000.0, 0.0, 2000.0),
+                tag: 7,
+                system: there,
+                player_system: here,
+            });
+            self.until("best path", |g| {
+                let player = &g.cx.core.link.as_ref().unwrap().receiver.player;
+                (player.waypoints.count() != 0) == reached
+                    && (player.nav_map_no_best_path == 0) == reached
+            });
+            let player = &self.cx.core.link.as_ref().unwrap().receiver.player;
+            let ways = (0..).map_while(|i| player.waypoints.get(i));
+            let systems: Vec<u32> = ways.map(|w| w.system_id).collect();
+            if reached {
+                let ends = (systems.first(), systems.last());
+                assert_eq!(ends, (Some(&here), Some(&there)), "{systems:?}");
+            }
+        }
+    }
+
+    /// A panel of the bar opened over a trade ends it.
+    fn open_a_panel_in_a_trade(&mut self) {
+        self.begin_trade();
+        self.offer_a_credit();
+        let events = Rc::clone(&self.cx.core.events);
+        assert!(dispatch(self.ui(), &events, USER_MISSION_LOG, 1));
+        assert_eq!(trade::find(self.ui()), None);
+        self.until("end of the trade", |g| g.offer().is_none());
+    }
+
+    /// The remote server ends while the client is on it: the box, and once
+    /// it is closed the server page.
+    fn lose_the_server(&mut self) {
+        *self.remote.borrow_mut() = None;
+        self.back_to_the_server_page();
+    }
+
+    /// The box of a lost connection, and the server page after it.
+    fn back_to_the_server_page(&mut self) {
+        // (The test's interface has no texts.)
+        self.until("lost connection", |g| {
+            let pending = g.cx.core.pending_error;
+            pending.is_some_and(|p| p.ids == CONNECTION_LOST_IDS && p.opened)
+        });
+        self.dismiss_error("lost connection");
+        self.until("server page", Self::on_server_page);
+        assert_eq!(self.states.current(), Some(EnvironmentKind::IntroFocus));
+        assert!(self.cx.core.link.is_none());
+        self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+    }
+
+    /// The server joined and its first character loaded into its base; one
+    /// is made for a new account.
+    fn load_into_the_base(&mut self) {
+        self.load_into_the_base_as("Juni");
+    }
+
+    /// The base of a character `name`, made when the account has none.
+    fn load_into_the_base_as(&mut self, name: &str) {
+        self.until("page's list", |g| g.find::<UiFastTable>().is_some());
+        self.choose_server();
+        self.click(server_select::CMD_CONNECT);
+        let page = self.character_page();
+        if self.characters(page).0.is_empty() {
+            self.create_character(name, &[name]);
+        }
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 1);
+        });
+        self.click(char_select::CMD_LOAD);
+        self.until("base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+    }
+
+    /// The row of the pause menu clicked, once the menu can open.
+    fn pause_menu(&mut self, row: usize) {
+        let events = Rc::clone(&self.cx.core.events);
+        self.until("pause menu", |g| {
+            let _ = dispatch(g.ui(), &events, USER_PAUSE, 1);
+            neuronet::pause::find(g.ui()).is_some()
+        });
+        let menu = neuronet::pause::find(self.ui()).unwrap();
+        let _ = neuronet::pause::click_row(self.ui(), menu, row);
+    }
+
+    /// The players on the real server.
+    fn players(&self) -> usize {
+        let remote = self.remote.borrow();
+        let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+        logic.logic.players.active_ids().count()
+    }
+
+    /// The first character of the page loaded into its base.
+    fn load_the_first(&mut self) {
+        self.load_row(1);
+    }
+
+    /// The character in the page's table row loaded into its base.
+    fn load_row(&mut self, row: u32) {
+        let table = self.find::<UiFastTable>().unwrap();
+        self.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, row);
+        });
+        self.click(char_select::CMD_LOAD);
+        // The page's request leaves the menu's scene before the character is
+        // asked for.
+        self.until("the scene left", |g| g.cx.core.location.current_base == 0);
+        let page = self.find::<PageCharacterSelect>().unwrap();
+        let page = self.ui().widget::<PageCharacterSelect>(page).unwrap();
+        assert_eq!((page.load_requested, page.result), (true, 0));
+        self.until("base", |g| {
+            g.states.current() == Some(EnvironmentKind::Gameflow)
+        });
+        self.stand_in_the_base();
+    }
+
+    /// The solars of the player's system in the client's own world, and the
+    /// client's records of them.
+    fn solars(&mut self) -> (usize, usize) {
+        let core = &mut self.cx.core;
+        let link = core.link.as_ref().unwrap();
+        let system = link.receiver.login.selected.as_ref().unwrap().system_id;
+        let records = link.receiver.objects.solar_count();
+        let world = core.session.as_mut().unwrap().world();
+        let count = world
+            .objects_in(system)
+            .into_iter()
+            .filter(|&h| world.get(h).is_some_and(|o| o.kind == ObjectKind::Solar))
+            .count();
+        assert!(count > 100, "a populated system: {count}");
+        (count, records)
+    }
+
+    /// The base's own load, which its first frame does, answered.
+    fn stand_in_the_base(&mut self) {
+        self.until("base's room", |g| {
+            let core = &g.cx.core;
+            let intro = create_id(core.intro_config.intro_base().as_bytes());
+            core.location.current_base != intro && core.location.current_room != 0
+        });
+    }
+
+    /// `state` entered while the server says nothing more; the seconds the
+    /// client waited.
+    fn enter_in_silence(&mut self, state: ClientStateId) -> f64 {
+        self.remote.borrow_mut().as_mut().unwrap().silent = true;
+        self.pace.set(20.0);
+        let start = self.clock.get();
+        self.states.set_pending(state.raw());
+        self.until("end of the entry", |g| {
+            let link = g.cx.core.link.as_ref();
+            link.is_none_or(|l| l.receiver.login.server_disconnected)
+        });
+        let waited = self.clock.get() - start;
+        self.pace.set(1.0);
+        waited
+    }
+
+    /// The error box that comes up dismissed, with its text.
+    fn click_error(&mut self, what: &str) -> String {
+        self.until(what, |g| error::find(g.ui()).is_some());
+        let ui = self.ui();
+        let id = error::find(ui).unwrap();
+        let text = ui.widget::<error::NnError>(id).unwrap().text.unwrap();
+        let text = ui.widget::<TextControlWidget>(text).unwrap();
+        let text = String::from_utf16_lossy(text.text.text.text().unwrap_or_default());
+        assert!(error::click_okay(ui, id));
+        text
+    }
+
+    /// The error box of a connection's end dismissed.
+    fn dismiss_error(&mut self, what: &str) -> String {
+        let text = self.click_error(what);
+        self.until("end of the connection", |g| g.cx.core.link.is_none());
+        text
+    }
+
+    fn saved_logins(&self, paths: &UserPaths) -> LoginHistory {
+        load(&paths.file(login_history::FILE_NAME))
+            .unwrap()
+            .map(|t| LoginHistory::from_toml(&t, &Plain).unwrap())
+            .unwrap_or_default()
+    }
+}
+
+/// The client at its main menu with a new player's files in a folder of
+/// its own and `remote` in the address book.
+fn run(name: &str, remote: Remote, test: impl FnOnce(&mut Game<'_, '_>, &UserPaths)) {
+    run_on(name, Rc::new(RefCell::new(Some(remote))), test);
+}
+
+/// A client beside the others of `shared`, the server.
+fn run_on(
+    name: &str,
+    shared: Rc<RefCell<Option<Remote>>>,
+    test: impl FnOnce(&mut Game<'_, '_>, &UserPaths),
+) {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("outpost-remote-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let paths = UserPaths::at(dir);
+    let ui = drawn::engine();
+
+    // The client's game data is its in-process server's.
+    let (data, address) = {
+        let remote = shared.borrow();
+        let remote = remote.as_ref().unwrap();
+        let data = remote.logic.as_ref().map(|l| l.world.data_arc());
+        (data, remote.host.borrow().local_address())
+    };
+    let data: Arc<GameData> = data.unwrap_or_default();
+    let mut start = |_: &LocalServerRequest| {
+        let (client, end) = loopback();
+        let world = World::new(Arc::clone(&data), WorldConfig::default())
+            .with_assets(Assets::new(data_dir()));
+        Some((
+            Box::new(LocalServer { world, end }) as Box<dyn Session>,
+            client,
+        ))
+    };
+    let request = LocalServerRequest {
+        install_dir: data_dir().join(".."),
+        user_data: ".".into(),
+        seed: 0,
+        oracle: false,
+    };
+    let pace = Rc::new(Cell::new(1.0));
+    let token = format!("-s{address}");
+    let server = Rc::clone(&shared);
+    let clock = Rc::new(Cell::new(0.0));
+    let (mut last, seconds, at) = (Instant::now(), Rc::clone(&clock), Rc::clone(&pace));
+    let mut cx = ClientContext::new(
+        ui,
+        ClientTiming::new(ManualClock::new(Some(1000))),
+        ORACLE.with(|o| o.borrow_mut().take()),
+        &mut start,
+        request,
+        Box::new(move || {
+            // The client's waits inside a frame, with the server beside
+            // them.
+            if let Ok(mut remote) = server.try_borrow_mut()
+                && let Some(remote) = &mut *remote
+            {
+                remote.pump();
+            }
+            seconds.set(seconds.get() + last.elapsed().as_secs_f64() * at.get());
+            last = Instant::now();
+            seconds.get()
+        }),
+    );
+    let source = NetStatusSource::new(GAME_BUILD, neuron_client::net::ClientTiming::default());
+    let (servers, notices) = ClientServers::<NetStatusSource>::open(
+        paths.clone(),
+        &[token],
+        (LoginHistory::default(), Box::new(Plain)),
+        TableLayouts::default(),
+        source,
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+    cx.core.servers = Some(Rc::new(RefCell::new(servers)));
+    let account = ClientAccount::new(AccountKeys::default(), paths.clone());
+    cx.core.account = Some(Rc::new(RefCell::new(account)));
+    let ini = fs::read(data_dir().join("../OutpostFrontier.ini")).unwrap();
+    cx.core.hud_ini = game_app::hud::hud_ini(&ini, b".\\data");
+    assert!(cx.core.hud_ini.is_some(), "the HUD's file");
+    let mut states = client_states();
+    states.enter(&mut cx, 6);
+    let mut game = Game {
+        states: &mut states,
+        cx: &mut cx,
+        frame: FrameState::default(),
+        remote: shared,
+        pace,
+        clock,
+    };
+    test(&mut game, &paths);
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+/// Multiplayer from the main menu: the notice, a new player's account
+/// page, then the server page.
+fn to_the_server_page(game: &mut Game<'_, '_>) {
+    game.until("main menu", |g| {
+        g.find::<game_app::intro::type_select::TypeSelect>()
+            .is_some()
+    });
+    game.click(4);
+    if !game_app::intro::type_select::notice_accepted() {
+        game.answer(prompt::PromptBox::Yes);
+    }
+    game.until("account page", |g| {
+        g.find::<account_select::PageAccountSelect>().is_some()
+    });
+    game.click(account_select::CMD_SELECT_SERVER);
+    game.until("server page", Game::on_server_page);
+}
+
+/// The text of a list, its references followed.
+fn plain(list: &RenderDisplayList) -> String {
+    list.nodes
+        .iter()
+        .map(|n| match n {
+            RdlNode::Text(t) | RdlNode::TextPtr(t) => String::from_utf16_lossy(t),
+            RdlNode::Ref(l) => plain(l),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn any_port() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+#[allow(dead_code)]
+fn a_new_player_joins_a_server_and_the_client_remembers_it() {
+    let identity = ServerIdentity::generate().unwrap();
+    let remote = Remote::start(any_port(), identity.clone(), "");
+    run("join", remote, |game, paths| {
+        to_the_server_page(game);
+        assert!(game.cx.core.link.is_none(), "no connection yet");
+        // The intro's scene goes on behind the page.
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        game.cx.core.cinema.fade.set_target(1.0, 1.0);
+        game.until("scene's fade", |g| g.cx.core.cinema.fade.level > 0.1);
+        game.cx.core.cinema.fade.set_immediate(0.0);
+        assert!(game.cx.core.link.is_none() && game.cx.core.session.is_none());
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        game.until("login", |g| {
+            g.remote
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.logins.len() == 1)
+        });
+        game.leave_character_page();
+        game.until("logout", |g| {
+            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+        });
+        game.until("server page", Game::on_server_page);
+        let name = game.remote.borrow().as_ref().unwrap().logins[0].clone();
+        assert_eq!(name.len(), RAW_KEY_LEN);
+        let account = game.cx.core.account.clone().unwrap();
+        let bound = account.borrow().login_name();
+        assert_eq!(name, bound.for_server(identity.fingerprint()));
+        let logins = game.saved_logins(paths);
+        let record = logins.records.get(&7).expect("the login is kept");
+        assert_eq!(String::from_utf16_lossy(&record.account), name);
+        assert!(record.time > 0);
+        let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
+        assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
+
+        // Back in the main menu single player runs again.
+        game.until("page at rest", |g| g.find::<UiFastTable>().is_some());
+        game.click(server_select::CMD_MAIN_MENU);
+        game.until("main menu", |g| {
+            g.find::<game_app::intro::type_select::TypeSelect>()
+                .is_some()
+        });
+        let session = game.cx.core.session.as_ref().expect("a server");
+        assert!(session.single_player());
+    });
+}
+
+#[allow(dead_code)]
+fn the_character_page_lists_sorts_and_deletes_the_players_characters() {
+    let mut remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    remote.characters = [("Juni", 9), ("trent", 3), ("King", 5)]
+        .map(|(name, rank)| CharacterRecord {
+            character_id: name.as_bytes().to_vec(),
+            name: name.encode_utf16().collect(),
+            rank,
+            ..CharacterRecord::default()
+        })
+        .to_vec();
+    run("characters", remote, |game, _| {
+        // The boxes' texts, by their ids.
+        let mut texts = TextCatalog::new();
+        for id in [0x738, 0x73b, 0x73c] {
+            texts.add_string(id, wide(&format!("{id:x}"))).unwrap();
+        }
+        let mut catalogs = TextCatalogs::new();
+        catalogs.register(Some(texts));
+        game.ui().catalogs = Some(Rc::new(catalogs));
+        to_the_server_page(game);
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        let page = game.character_page();
+        let (names, motd) = game.characters(page);
+        assert_eq!(names, ["Juni", "King", "trent"]);
+        assert!(motd.ends_with("Fly safe"), "{motd:?}");
+
+        // By rank, then turned round.
+        let table = game.find::<UiFastTable>().unwrap();
+        for order in [["trent", "King", "Juni"], ["Juni", "King", "trent"]] {
+            let cell = 1;
+            let press = ChildMessage::TableCellPress { from: table, cell };
+            game.ui().send_child_message(page, &press);
+            assert_eq!(game.characters(page).0, order);
+        }
+
+        // King selected and deleted: no first, then yes.
+        game.ui().with_widget(table, (), |w, ui| {
+            let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+            t.select_row(ui, table, 2);
+        });
+        for (answer, left) in [(0, 3), (1, 2)] {
+            game.click(char_select::CMD_DELETE);
+            let confirm = neuronet::confirm::find(game.ui()).expect("the question");
+            assert_eq!(game.ui().parent(confirm), Some(page));
+            neuronet::confirm::click(game.ui(), confirm, answer == 1);
+            game.until("answer", |g| {
+                g.remote.borrow().as_ref().unwrap().characters.len() == left
+                    && g.ui().capture().is_none()
+            });
+            let shown = game.characters(page).0;
+            assert_eq!(shown.len(), left, "{shown:?}");
+        }
+        assert_eq!(game.characters(page).0, ["Juni", "trent"]);
+        let p = game.ui().widget::<PageCharacterSelect>(page).unwrap();
+        assert_eq!(p.selected, None);
+
+        // A new one: a name the server refuses keeps the page.
+        let mode = |game: &mut Game, mode| {
+            game.remote.borrow_mut().as_mut().unwrap().characters_mode = mode;
+        };
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateRefused);
+        game.type_name("Nova");
+        let text = game.click_error("refused name");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
+        game.type_name("Nova");
+        let page = game.character_page();
+        // Still by rank.
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
+        // Juni replaced (D1315). The old one that stays leaves nothing
+        // created and leads back to the character page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::DeleteRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused delete");
+        assert_eq!(text, "73b", "the character was not destroyed");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent", "Juni"]);
+
+        // A new one refused after the delete: the player is told and still
+        // on the page, where Juni is no name of his any more.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateRefused);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        let text = game.click_error("refused name after the delete");
+        assert_eq!(text, "738", "the name is in use");
+        mode(game, Characters::Served);
+        game.type_name("Juni");
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "Juni", "trent"]);
+
+        // No answer after the delete: the player is told before the server
+        // page.
+        game.click(char_select::CMD_NEW);
+        mode(game, Characters::CreateUnanswered);
+        game.type_name("Juni");
+        game.answer(prompt::PromptBox::Yes);
+        game.pace.set(20.0);
+        let text = game.click_error("no answer after the delete");
+        assert_eq!(text, "73c", "no list of the characters");
+        game.pace.set(1.0);
+        game.until("server page after it", Game::on_server_page);
+        mode(game, Characters::Served);
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        let page = game.character_page();
+        assert_eq!(game.characters(page).0, ["Nova", "trent"]);
+
+        // Escape leaves the server at once.
+        let left = game.remote.borrow().as_ref().unwrap().left;
+        game.ui()
+            .widget_mut::<PageCharacterSelect>(page)
+            .unwrap()
+            .on_event(0xf);
+        game.until("logout", |g| {
+            g.remote
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.left == left + 1)
+        });
+        game.until("server page", Game::on_server_page);
+
+        // On the page again, and the server goes away.
+        game.choose_server();
+        game.click(server_select::CMD_CONNECT);
+        game.character_page();
+        game.lose_the_server();
+    });
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// The save files of characters named `name` in the server's accounts.
+fn saves_of(server: &Path, name: &str) -> Vec<(PathBuf, Vec<u8>)> {
+    let file = format!("{}.fl", neuron_server::account::hashed_name(&wide(name)));
+    let accounts = fs::read_dir(server.join("Accts/MultiPlayer")).unwrap();
+    accounts
+        .map(|a| a.unwrap().path().join(&file))
+        .filter_map(|p| fs::read(&p).ok().map(|bytes| (p, bytes)))
+        .collect()
+}
+
+#[allow(dead_code)]
+fn the_real_server_takes_the_clients_login() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-server-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let remote = Remote::real(server.clone());
+    run("real", remote, |game, paths| {
+        to_the_server_page(game);
+        for join in 0..2 {
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+            game.until("player on the server", |g| {
+                let remote = g.remote.borrow();
+                let logic = &remote.as_ref().unwrap().logic;
+                logic.as_ref().unwrap().logic.players.active_ids().count() == 1
+            });
+            game.until("saved login", |g| !g.saved_logins(paths).records.is_empty());
+            let page = game.character_page();
+            if join == 0 {
+                assert!(game.characters(page).0.is_empty(), "a new account");
+                game.create_character("Trent", &["Trent"]);
+                game.create_character("Juni", &["Juni", "Trent"]);
+                // The name of one there is already: No stays on the page,
+                // Yes puts the new character in its place, through a
+                // delete, as the server refuses a name in use.
+                let saves = || saves_of(&server, "Juni");
+                let old = saves();
+                let [(file, bytes)] = old.as_slice() else {
+                    panic!("one Juni: {old:?}");
+                };
+                let mut played = bytes.clone();
+                played.extend_from_slice(b"; played\n");
+                fs::write(file, &played).unwrap();
+                game.click(char_select::CMD_NEW);
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::No);
+                let page = game.find::<PageCharacterCreate>();
+                assert!(page.is_some(), "still on the page");
+                assert_eq!(saves()[0].1, played, "No keeps the old one");
+                game.type_name("juni");
+                game.answer(prompt::PromptBox::Yes);
+                let page = game.character_page();
+                assert_eq!(game.characters(page).0, ["juni", "Trent"]);
+                let new = saves();
+                assert_eq!(new.len(), 1);
+                assert!(!new[0].1.ends_with(b"; played\n"), "a new one");
+                let remote = game.remote.borrow();
+                let accounts = &remote.as_ref().unwrap().logic.as_ref().unwrap().logic;
+                let id = accounts.accounts.find_by_character_name(&wide("JUNI"));
+                assert!(id.is_some(), "found by its name");
+            }
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["juni", "Trent"], "join {join}");
+            if join == 1 {
+                let table = game.find::<UiFastTable>().unwrap();
+                game.ui().with_widget(table, (), |w, ui| {
+                    let t = w.as_any_mut().downcast_mut::<UiFastTable>().unwrap();
+                    t.select_row(ui, table, 2);
+                });
+                game.click(char_select::CMD_LOAD);
+                game.until("base", |g| {
+                    g.states.current() == Some(EnvironmentKind::Gameflow)
+                });
+                let mut frames = 0;
+                game.until("base frames", |_| {
+                    frames += 1;
+                    frames > 100
+                });
+                let core = &game.cx.core;
+                let link = core.link.as_ref().expect("still connected");
+                assert_eq!(link.dropped, None);
+                let base = link.receiver.login.selected.as_ref().unwrap().base_id;
+                assert_eq!(core.location.current_base, base);
+                assert_ne!(core.location.current_room, 0, "a room of the base");
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                game.say("hello");
+                // Into space.
+                game.states.set_pending(ClientStateId::Space.raw());
+                game.until("space", |g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+                {
+                    let core = &mut game.cx.core;
+                    let link = core.link.as_ref().unwrap();
+                    assert_eq!(link.dropped, None);
+                    let player = link.receiver.player.character_id;
+                    let world = core.session.as_mut().unwrap().world();
+                    let ship = world.find(player).and_then(|h| world.get(h));
+                    let ship = ship.expect("the player's ship in the client's world");
+                    assert_eq!(ship.kind, ObjectKind::Ship);
+                }
+                let mut frames = 0;
+                game.until("space frames", |_| {
+                    frames += 1;
+                    frames > 100
+                });
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Space));
+                game.compare_ships();
+                game.ask_for_the_best_path();
+                game.trade();
+                game.lose_the_trade_partner();
+                game.open_a_panel_in_a_trade();
+                // The server goes away: the player is told, and goes back
+                // to the server page.
+                game.lose_the_server();
+                let core = &game.cx.core;
+                let intro = create_id(core.intro_config.intro_base().as_bytes());
+                assert_eq!(core.location.current_base, intro, "the base left");
+                return;
+            }
+            game.leave_character_page();
+            game.until("logout", |g| {
+                g.remote
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .host
+                    .borrow()
+                    .connection_count()
+                    == 0
+            });
+            game.until("server page", Game::on_server_page);
+            assert_eq!(error::find(game.ui()), None, "join {join}");
+            game.until("page's list", |g| g.find::<UiFastTable>().is_some());
+            game.click(server_select::CMD_REFRESH);
+        }
+        assert_eq!(game.saved_logins(paths).records.len(), 1, "one account");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// A pump of the window that finds these keys pressed at every look.
+fn pressing(keys: &'static [u32]) -> game_app::entry_wait::WaitPump {
+    use neuron_client::input::keyboard::{KeyEvent, KeyEventKind, Modifiers, WM_KEYDOWN, WM_KEYUP};
+    Box::new(move |wait| {
+        for &key in keys {
+            for message in [WM_KEYDOWN, WM_KEYUP] {
+                assert!(wait.key(&KeyEvent {
+                    kind: KeyEventKind::Key,
+                    key,
+                    down: message == WM_KEYDOWN,
+                    repeat: false,
+                    modifiers: Modifiers(0),
+                    message,
+                    wparam: key,
+                    lparam: 0,
+                }));
+            }
+        }
+        game_app::entry_wait::Pumped::default()
+    })
+}
+
+/// D1312: a server that stops answering while a base or space is entered.
+/// Escape after five seconds, the end of the 60 and the server's own end
+/// each lead back to the server page.
+#[allow(dead_code)]
+fn an_entry_on_a_silent_server_leads_back_to_the_server_page() {
+    const ESCAPE: u32 = 0x1b;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-silent-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("entry", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        for (state, cancelled) in [
+            (ClientStateId::Base, true),
+            (ClientStateId::Space, true),
+            (ClientStateId::Base, false),
+            (ClientStateId::Space, false),
+        ] {
+            game.load_into_the_base();
+            if state == ClientStateId::Space {
+                game.stand_in_the_base();
+            }
+            // Any other key does nothing.
+            let keys: &[u32] = if cancelled { &[ESCAPE] } else { &[0x41, 0x0d] };
+            game.cx.core.entry_wait.pump = Some(pressing(keys));
+            let waited = game.enter_in_silence(state);
+            println!("{state:?}, cancelled {cancelled}: {waited:.1} s");
+            let expected = if cancelled { 5.0..15.0 } else { 60.0..80.0 };
+            assert!(expected.contains(&waited), "{state:?}: {waited} s");
+            let current = match state {
+                ClientStateId::Space => EnvironmentKind::Space,
+                _ => EnvironmentKind::Gameflow,
+            };
+            assert_eq!(game.states.current(), Some(current));
+            assert!(!game.cx.core.quit_posted);
+            game.remote.borrow_mut().as_mut().unwrap().silent = false;
+            game.back_to_the_server_page();
+        }
+        // The server ends in the middle of the wait.
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        let (remote, mut looks) = (Rc::clone(&game.remote), 0);
+        game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
+            looks += 1;
+            if looks == 5 {
+                *remote.borrow_mut() = None;
+            }
+            game_app::entry_wait::Pumped::default()
+        }));
+        let waited = game.enter_in_silence(ClientStateId::Space);
+        println!("lost: {waited:.1} s");
+        assert!(waited < 60.0, "{waited} s");
+        game.back_to_the_server_page();
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// Leaving a base on a server: the address book row goes to the character
+/// page of the same server, the disconnect asks first, then leaves it.
+#[allow(dead_code)]
+fn the_pause_menu_leaves_a_server() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-leave-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("leave", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        for _ in 0..2 {
+            game.pause_menu(1);
+            let page = game.character_page();
+            assert_eq!(game.characters(page).0, ["Juni"]);
+            assert_eq!(game.players(), 1, "still on the server");
+            game.load_the_first();
+        }
+        for yes in [false, true] {
+            game.pause_menu(2);
+            let question = neuronet::confirm::find(game.ui()).expect("the question");
+            neuronet::confirm::click(game.ui(), question, yes);
+            if !yes {
+                let mut frames = 0;
+                game.until("frames", |_| {
+                    frames += 1;
+                    frames > 30
+                });
+                assert_eq!(game.states.current(), Some(EnvironmentKind::Gameflow));
+                assert_eq!(game.players(), 1);
+                let menu = neuronet::pause::find(game.ui()).expect("the menu stays");
+                neuronet::pause::click_row(game.ui(), menu, 0);
+            }
+        }
+        game.until("server page", Game::on_server_page);
+        assert!(game.cx.core.link.is_none());
+        assert_eq!(error::find(game.ui()), None, "no box");
+
+        // Back at once with the same character, in the frame the page comes:
+        // the server has let it go.
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        assert_eq!(error::find(game.ui()), None, "not in use any more");
+        assert_eq!(game.players(), 1, "the old login is gone");
+        game.pause_menu(2);
+        let question = neuronet::confirm::find(game.ui()).expect("the question");
+        neuronet::confirm::click(game.ui(), question, true);
+        game.until("logout", |g| g.players() == 0);
+        game.until("server page", Game::on_server_page);
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// PT188: another character through the address book starts with its own
+/// map, and what it discovers reaches the server and its own file.
+#[allow(dead_code)]
+fn another_character_does_not_keep_the_firsts_map() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-visits-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("visits", Remote::real(server.clone()), |game, _| {
+        // The client's flags and the server's know the system.
+        fn known(game: &Game, system: u32) -> (bool, bool) {
+            let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+            let remote = game.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let players = &logic.logic.players;
+            let slot = players.get(players.active_ids().next().unwrap()).unwrap();
+            let pending = slot.pending_visits.iter().any(|(id, _)| *id == system);
+            (
+                player.visited.contains_key(&system),
+                pending || slot.visits.contains_key(&system),
+            )
+        }
+        fn discover(game: &mut Game, system: u32) {
+            assert_eq!(known(game, system), (false, false));
+            let core = &mut game.cx.core;
+            let world = core.session.as_mut().unwrap().world();
+            let link = core.link.as_mut().unwrap();
+            ();
+            game.until("the visit at the server", |g| known(g, system).1);
+            assert_eq!(known(game, system), (true, true));
+        }
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        // A system the game's data does not mark, which nobody was in.
+        let world = game.cx.core.session.as_mut().unwrap().world();
+        let systems = &world.data().universe.systems;
+        let open: Vec<u32> = systems
+            .iter()
+            .filter(|(_, s)| s.visit & 0x81 == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        let new = open
+            .into_iter()
+            .find(|&id| known(game, id) == (false, false));
+        let system = new.expect("a system to discover");
+        let marked = format!("visit = {system}, ");
+        discover(game, system);
+        let waypoints = &mut game
+            .cx
+            .core
+            .link
+            .as_mut()
+            .unwrap()
+            .receiver
+            .player
+            .waypoints;
+        assert!(waypoints.add(neuron_core::math::Vector::default(), system, 0));
+
+        game.pause_menu(1);
+        game.character_page();
+        let player = &game.cx.core.link.as_ref().unwrap().receiver.player;
+        assert!(player.visited.is_empty(), "{:?}", player.visited);
+        assert!(player.equipment.is_empty() && player.best_paths.paths.is_empty());
+        assert_eq!((player.ship_arch, player.waypoints.count()), (0, 0));
+
+        game.create_character("Trent", &["Juni", "Trent"]);
+        game.load_row(2);
+        discover(game, system);
+        // Its own server's file, once it has left.
+        game.pause_menu(1);
+        game.character_page();
+        game.leave_character_page();
+        game.until("logout", |g| g.players() == 0);
+        let mut files = 0;
+        let accounts = server.join("Accts").join("MultiPlayer");
+        for account in fs::read_dir(&accounts).unwrap().flatten() {
+            for file in fs::read_dir(account.path()).into_iter().flatten().flatten() {
+                if file.path().extension().is_some_and(|e| e == "fl") {
+                    let text = fs::read(file.path()).unwrap();
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    assert_eq!(text.matches(&marked).count(), 1, "{text}");
+                    files += 1;
+                }
+            }
+        }
+        assert_eq!(files, 2, "both characters' files");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// The player's death in space on a server: the mission log's three ways
+/// on, of which the respawn leads back into the base.
+#[allow(dead_code)]
+fn a_dead_player_respawns_on_the_server() {
+    use game_app::neuronet::story_star::{self, NeuroNetStoryStar};
+    use neuron_client::ui::tree::Property;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-respawn-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("respawn", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        let mut solars = Vec::new();
+        for (life, button) in [0, 0, 1, 2].into_iter().enumerate() {
+            game.stand_in_the_base();
+            let base = game.cx.core.location.current_base;
+            game.states.set_pending(ClientStateId::Space.raw());
+            game.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            let mut frames = 0;
+            game.until("flight", |_| {
+                frames += 1;
+                frames > 60
+            });
+            // PT130: the client's own world left the system with the life
+            // before, so its solars are there once.
+            solars.push(game.solars());
+            assert_eq!(solars[life], solars[0], "life {life}");
+            let id = game
+                .cx
+                .core
+                .link
+                .as_ref()
+                .unwrap()
+                .receiver
+                .player
+                .character_id;
+            {
+                let mut remote = game.remote.borrow_mut();
+                let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+                let mut cx = logic.cx();
+                let ship = cx.world.find(id).expect("the ship on the server");
+                game_logic::world::destroy_object(&mut cx, ship, 1, 0);
+            }
+            game.until("the mission log", |g| {
+                let log = g.ui().find_by_name(story_star::CLASS);
+                log.and_then(|l| g.ui().widget::<NeuroNetStoryStar>(l))
+                    .is_some_and(|l| l.main_menu_button.is_some())
+            });
+            let log = game.ui().find_by_name(story_star::CLASS).unwrap();
+            let window = game.ui().widget::<NeuroNetStoryStar>(log).unwrap();
+            assert!(window.load_autosave_button.is_none(), "single player's");
+            let from = window.multiplayer_buttons[button].expect("the button");
+            let click = Property::FromChild {
+                msg: 0x26,
+                from,
+                value: 0,
+            };
+            game.ui().property(log, click);
+            match button {
+                0 => {
+                    game.until("base again", |g| {
+                        g.states.current() == Some(EnvironmentKind::Gameflow)
+                    });
+                    game.stand_in_the_base();
+                    assert_eq!(game.cx.core.location.current_base, base, "life {life}");
+                    assert_eq!(game.players(), 1);
+                }
+                1 => {
+                    let page = game.character_page();
+                    assert_eq!(game.characters(page).0, ["Juni"]);
+                    game.load_the_first();
+                }
+                _ => {
+                    game.until("server page", Game::on_server_page);
+                    game.until("logout", |g| g.players() == 0);
+                }
+            }
+        }
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+/// D1312: the window closed during an entry's wait ends the game.
+/// A ship's shield: its hit points and whether it is up.
+fn shield_of(world: &World, id: u32) -> (SubObjId, f32, bool) {
+    let ship = world.find(id).expect("the ship");
+    let equipped = world.get(ship).unwrap().equipped.as_deref().unwrap();
+    let mut shields = equipped.equipment.iter().filter_map(|e| match &e.kind {
+        EquipKind::Shield(s) => Some((e.id, s.hit_pts, s.online)),
+        _ => None,
+    });
+    shields.next().expect("a shield")
+}
+
+/// PT131: the client's own world has the frame's time in multiplayer too
+/// (`Timing::UpdateGlobalTime`, one clock per process), which the shield's
+/// generator and its rebuild time read. A shield that was hit fills again on
+/// the client as on the server, and one that went down comes back. Hits on
+/// the hull meanwhile show on the client too.
+#[allow(dead_code)]
+fn a_clients_shield_recovers_as_the_servers_does() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-shield-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("shield", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        game.states.set_pending(ClientStateId::Space.raw());
+        game.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        // Out of the ring, where nothing hits the ship.
+        game.frames(200);
+        let link = game.cx.core.link.as_ref().unwrap();
+        let id = link.receiver.player.character_id;
+        let client = |g: &Game<'_, '_>| {
+            let session = g.cx.core.session.as_ref().unwrap();
+            let (_, hit_pts, online) = shield_of(session.world_ref(), id);
+            (hit_pts, online)
+        };
+        let server = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            let logic = remote.as_ref().unwrap().logic.as_ref().unwrap();
+            let (_, hit_pts, online) = shield_of(&logic.world, id);
+            (hit_pts, online)
+        };
+        // Shots at the shield, or at the hull (sub-object 1).
+        let hit = |g: &Game<'_, '_>, count: usize, at_hull: bool| {
+            let mut remote = g.remote.borrow_mut();
+            let logic = remote.as_mut().unwrap().logic.as_mut().unwrap();
+            let (shield, _, _) = shield_of(&logic.world, id);
+            let mut cx = logic.cx();
+            let ship = cx.world.get(cx.world.find(id).unwrap()).unwrap();
+            let (system, position) = (ship.physical.system, ship.engine.position);
+            for _ in 0..count {
+                let hit = MunitionHit {
+                    munition: create_id(b"li_gun01_mark01_ammo"),
+                    shooter: 0,
+                    object: id,
+                    sub_obj: if at_hull { 1 } else { shield },
+                    position,
+                };
+                munition_collision(&mut cx, system, &hit);
+            }
+        };
+        let full = client(game);
+        assert_eq!((full, full.1), (server(game), true));
+
+        hit(game, 6, false);
+        game.until("the hit", |g| client(g).0 < full.0);
+        assert!(client(game).1, "the shield holds");
+        game.until("the server's full shield", |g| server(g) == full);
+        game.until("the client's full shield", |g| client(g) == full);
+
+        hit(game, 100, false);
+        assert!(!server(game).1, "the server's shield is down");
+        game.until("the client's shield down", |g| !client(g).1);
+        // The hull takes the next shots, on both sides.
+        let hull = |world: &World| {
+            let ship = world.find(id).expect("the ship");
+            world.get(ship).unwrap().simple.relative_health()
+        };
+        let own = |g: &Game<'_, '_>| hull(g.cx.core.session.as_ref().unwrap().world_ref());
+        let booked = |g: &Game<'_, '_>| {
+            let remote = g.remote.borrow();
+            hull(&remote.as_ref().unwrap().logic.as_ref().unwrap().world)
+        };
+        assert_eq!((own(game), booked(game)), (1.0, 1.0));
+        hit(game, 10, true);
+        assert!((0.5..0.95).contains(&booked(game)), "{}", booked(game));
+        game.until("the client's hull hit", |g| own(g) == booked(g));
+        game.until("the server's shield up", |g| server(g).1);
+        game.until("the client's shield up", |g| client(g).1);
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+#[allow(dead_code)]
+fn a_window_closed_during_an_entry_ends_the_game() {
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-closed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    run("closed", Remote::real(server.clone()), |game, _| {
+        to_the_server_page(game);
+        game.load_into_the_base();
+        game.stand_in_the_base();
+        assert!(!game.cx.core.quit_posted);
+        let looks = Rc::new(Cell::new(0));
+        let count = Rc::clone(&looks);
+        game.cx.core.entry_wait.pump = Some(Box::new(move |_| {
+            count.set(count.get() + 1);
+            game_app::entry_wait::Pumped {
+                events: vec![neuron_client::window::WindowEvent::CloseRequested],
+                quit: false,
+            }
+        }));
+        game.enter_in_silence(ClientStateId::Space);
+        assert_eq!(looks.get(), 1, "the wait ends at once");
+        assert!(game.cx.core.quit_posted, "the client's loop ends");
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+#[allow(dead_code)]
+fn a_wrong_password_and_a_refused_login_leave_the_player_at_the_server_page() {
+    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "s3cret");
+    run("password", remote, |game, paths| {
+        to_the_server_page(game);
+        let connect = |game: &mut Game<'_, '_>, password: &str| {
+            game.choose_server();
+            game.click(server_select::CMD_CONNECT);
+            game.until("password prompt", |g| prompt::find(g.ui()).is_some());
+            let id = prompt::find(game.ui()).unwrap();
+            let edit = game.ui().widget::<prompt::NnPrompt>(id).unwrap().edit;
+            let text: Vec<u16> = password.encode_utf16().collect();
+            game.ui()
+                .widget_mut::<RichTextEditWin>(edit.unwrap())
+                .unwrap()
+                .set_text(&text, None);
+            prompt::click(game.ui(), id, prompt::PromptBox::Yes);
+        };
+        connect(game, "wrong");
+        game.dismiss_error("box for the wrong password");
+        assert!(game.on_server_page());
+        assert!(game.remote.borrow().as_ref().unwrap().logins.is_empty());
+
+        // The right one, but the server does not take the login.
+        game.remote.borrow_mut().as_mut().unwrap().status = 1;
+        connect(game, "s3cret");
+        game.dismiss_error("box for the refused login");
+        game.until("server page", Game::on_server_page);
+        assert_eq!(game.remote.borrow().as_ref().unwrap().logins.len(), 1);
+        assert!(game.saved_logins(paths).records.is_empty());
+    });
+}
+
+#[allow(dead_code)]
+fn the_wait_for_a_silent_server_shows_its_window_and_can_be_cancelled() {
+    let remote = Remote::start(any_port(), ServerIdentity::generate().unwrap(), "");
+    let address = remote.host.borrow().local_address();
+    run("silent", remote, |game, _| {
+        to_the_server_page(game);
+        game.choose_server();
+        *game.remote.borrow_mut() = None;
+        // Something is at the address and says nothing.
+        let silent = std::net::UdpSocket::bind(address).unwrap();
+        game.pace.set(20.0);
+        game.click(server_select::CMD_CONNECT);
+        game.until("blocked interface", |g| {
+            let blocking = network_operation::BLOCKING_CLASS;
+            g.ui().find_by_class_name(blocking).is_some()
+        });
+        assert_eq!(network_operation::find(game.ui()), None);
+        game.until("window of the wait", |g| {
+            network_operation::find(g.ui()).is_some()
+        });
+        let window = network_operation::find(game.ui()).unwrap();
+        assert_eq!(game.ui().capture(), Some(window));
+        assert!(network_operation::on_event(game.ui(), window, 0xf));
+        game.dismiss_error("box for the failed connect");
+        assert!(game.on_server_page());
+        assert_eq!(game.ui().capture(), None);
+        drop(silent);
+    });
+}
+
+#[allow(dead_code)]
+fn a_server_that_goes_away_or_changes_its_certificate_is_not_joined() {
+    let identity = ServerIdentity::generate().unwrap();
+    let remote = Remote::start(any_port(), identity.clone(), "");
+    let address = remote.host.borrow().local_address();
+    run("certificate", remote, |game, paths| {
+        to_the_server_page(game);
+        game.choose_server();
+        // Another server at the address once the status is known; the first
+        // join would take it, so join the first one before.
+        game.click(server_select::CMD_CONNECT);
+        game.leave_character_page();
+        game.until("logout", |g| {
+            g.remote.borrow().as_ref().is_some_and(|r| r.left == 1)
+        });
+        game.until("server page", Game::on_server_page);
+        game.choose_server();
+        *game.remote.borrow_mut() = None;
+        let again = Some(Remote::start(
+            address,
+            ServerIdentity::generate().unwrap(),
+            "",
+        ));
+        *game.remote.borrow_mut() = again;
+        game.click(server_select::CMD_CONNECT);
+        let warning = game.dismiss_error("warning");
+        assert_eq!(warning, game_app::remote::CERTIFICATE_CHANGED);
+        // The first certificate stays the one the client accepts, and the
+        // new server heard of no player.
+        let book = fs::read_to_string(paths.file("servers.toml")).unwrap();
+        assert!(book.contains(&identity.fingerprint().to_string()), "{book}");
+        let remote = Rc::clone(&game.remote);
+        let remote = remote.borrow();
+        let remote = remote.as_ref().unwrap();
+        assert_eq!(remote.host.borrow().connection_count(), 0);
+        assert_eq!(remote.left, 0, "nobody was admitted");
+        assert!(game.on_server_page());
+        assert!(game.remote.borrow().as_ref().unwrap().logins.is_empty());
+    });
+}
+
+/// Frames of two clients, their server's between them, until `done`; at
+/// most `limit` of them.
+fn both(
+    a: &mut Game<'_, '_>,
+    b: &mut Game<'_, '_>,
+    what: &str,
+    limit: u32,
+    mut done: impl FnMut(&Game<'_, '_>, &Game<'_, '_>) -> bool,
+) {
+    for _ in 0..limit {
+        if done(a, b) {
+            return;
+        }
+        a.remote.borrow_mut().as_mut().unwrap().pump();
+        a.tick();
+        b.tick();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let does = (a.behavior(), b.behavior());
+    panic!("no {what} in {limit} frames: {does:?}");
+}
+
+/// Two players on the server: Ann comes to Bob's ship and invites him to a
+/// group, flies in formation with him to the trade lane, and both go through
+/// it, at whose end each sees the other. (The jump to another system is in
+/// Gate G6.2's second session, `g6_real_clients_together.rs`.)
+#[allow(dead_code)]
+fn two_players_fly_together_through_a_lane() {
+    const GO: &str = "USER_MANEUVER_GOTO";
+    const DOCK: &str = "USER_MANEUVER_DOCK";
+    /// `BEHAVIOR_FORMATION`.
+    const FORMATION: i32 = 10;
+    if !data_dir().join("INTERFACE").is_dir() {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    }
+    let server = std::env::temp_dir().join(format!("outpost-together-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        g.states.set_pending(ClientStateId::Space.raw());
+        g.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+    };
+    // The lane beside the base, and a ring near its other end.
+    let entrance = create_id(b"he01_Trade_Lane_Ring_146");
+    let beyond = create_id(b"he01_Trade_Lane_Ring_16");
+    // No traffic and no pirates: a lane whose ring they shoot puts its ships
+    // out half way (`LaneAction::do_simulation_controller`).
+    let install = real_clients::install_dir(&server, false);
+    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            // Out of the ring, then to a stop: a ship that moves refuses
+            // the way to it (`GotoBehavior::evaluate`).
+            let wait = |ann: &mut Game<'_, '_>, bob: &mut Game<'_, '_>, count: u32| {
+                let mut left = count;
+                both(ann, bob, "wait", count + 1, |_, _| {
+                    left = left.wrapping_sub(1);
+                    left == 0
+                });
+            };
+            wait(ann, bob, 300);
+            let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
+            for down in [true, false] {
+                let events = [&ann.cx.core.events, &bob.cx.core.events].map(Rc::clone);
+                for (g, events) in [ann.ui(), bob.ui()].into_iter().zip(events) {
+                    events.borrow_mut().record.down = down;
+                    assert!(dispatch(g, &events, throttle, 1));
+                }
+                wait(ann, bob, 100);
+            }
+            let (a, b) = (ann.ship(), bob.ship());
+            ann.order(b, GO);
+            wait(ann, bob, 2);
+            both(ann, bob, "way to Bob", 900, |ann, bob| {
+                let near = |d: Option<f32>| d.is_some_and(|d| d < 150.0);
+                near(ann.distance(b)) && near(bob.distance(a))
+            });
+
+            ann.press("USER_GROUP_INVITE");
+            let chat = Rc::clone(&bob.cx.core.chat);
+            both(ann, bob, "invitation", 90, |_, _| {
+                !chat.borrow().requests.is_empty()
+            });
+            assert!(chat.borrow_mut().answer_request(true));
+            both(ann, bob, "group", 90, |ann, bob| {
+                let in_group = |g: &Game<'_, '_>| !g.cx.core.chat.borrow().group.is_empty();
+                in_group(ann) && in_group(bob)
+            });
+            ann.press("USER_MANEUVER_FORMATION");
+            both(ann, bob, "formation", 90, |ann, _| {
+                ann.behavior() == Some(FORMATION)
+            });
+            bob.order(entrance, GO);
+            both(ann, bob, "lane's ring", 1200, |ann, bob| {
+                let near = |g: &Game<'_, '_>| g.distance(entrance).is_some_and(|d| d < 1500.0);
+                near(ann) && near(bob)
+            });
+            assert_eq!(ann.behavior(), Some(FORMATION));
+            assert!(ann.distance(b).unwrap() < 250.0, "{:?}", ann.distance(b));
+
+            ann.order(entrance, DOCK);
+            bob.order(entrance, DOCK);
+            both(ann, bob, "end of the lane", 1500, |ann, bob| {
+                let there = |g: &Game<'_, '_>| g.distance(beyond).is_some_and(|d| d < 2700.0);
+                there(ann) && there(bob)
+            });
+            both(ann, bob, "sight of each other", 150, |ann, bob| {
+                let near = |d: Option<f32>| d.is_some_and(|d| d < 1000.0);
+                near(ann.distance(b)) && near(bob.distance(a))
+            });
+        });
+    });
+    let _ = fs::remove_dir_all(server);
+}
+
+mod drawn {
+    use super::*;
+    use neuron_client::engine::{Engine, EngineConfig};
+    use neuron_client::render::appearance::Camera;
+    use neuron_client::render::ff::device::RecordingBackend;
+    use neuron_client::text::font::fake::FakeBackend;
+    use neuron_client::window::DisplayMode;
+    use neuron_core::catalog::CLIENT_MODULES;
+    const CARD_BOM: [u8; 2] = [0xFF, 0xFE];
+    fn outdir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+    }
+    struct DataFiles(PathBuf);
+
+    impl UiServices for DataFiles {
+        fn data_file(&mut self, path: &[u8]) -> Option<Vec<u8>> {
+            let rel: Vec<u8> = path
+                .iter()
+                .map(|&b| if b == b'\\' { b'/' } else { b })
+                .collect();
+            let found = Host::new(self.0.clone()).locate(&rel).ok().flatten()?;
+            fs::read(found.path).ok()
+        }
+    }
+
+    /// A module's catalog built from its TOML source as `cargo xtask catalog`
+    /// builds it.
+    fn catalog(text: &str) -> TextCatalog {
+        let module: toml::Table = text.parse().expect("the module's TOML");
+        let mut catalog = TextCatalog::new();
+        let table = |name: &str| {
+            module
+                .get(name)
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default()
+        };
+        for (id, value) in table("strings") {
+            let units = value.as_str().unwrap_or_default().encode_utf16().collect();
+            catalog.add_string(id.parse().unwrap(), units).unwrap();
+        }
+        for (id, value) in table("cards") {
+            let mut bytes = CARD_BOM.to_vec();
+            bytes.extend(
+                value
+                    .as_str()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            );
+            catalog.add_card(id.parse().unwrap(), bytes).unwrap();
+        }
+        catalog
+    }
+    pub fn engine() -> Engine<RecordingBackend> {
+        let mode = DisplayMode {
+            width: 1024,
+            height: 768,
+            fullscreen: false,
+        };
+        let mut config = EngineConfig::new(outdir().join("data"), mode);
+        config.engine_ini = fs::read(outdir().join("NeuronComponents.ini")).ok();
+        config.client_ini = fs::read(outdir().join("OutpostFrontier.ini")).ok();
+        config.font_backend = Some(Box::new(FakeBackend::default()));
+        let mut engine = Engine::new(config, RecordingBackend::default()).expect("the engine");
+        setup_ui(engine.ui_mut().expect("the engine's interface"));
+        let t = engine.load_sound_tables();
+        println!("TABLES {}", t.sounds);
+        engine
+    }
+
+    fn setup_ui(ui: &mut Ui) {
+        let dir = outdir().join("data/text");
+        let mut catalogs = TextCatalogs::new();
+        for module in CLIENT_MODULES {
+            let text = fs::read_to_string(dir.join(format!("{module}.toml"))).ok();
+            catalogs.register(text.as_deref().map(catalog));
+        }
+        ui.catalogs = Some(Rc::new(catalogs));
+        ui.services = Box::new(DataFiles(outdir().join("data")));
+        game_app::boot_interface::register(&mut ui.factory);
+        game_app::neuronet::register(&mut ui.factory);
+        // `WINFACTORY<NavBar>`, as the executable's start-up registers it.
+        game_app::base::nav_bar::register(&mut ui.factory);
+        game_app::base::base_walk::register(&mut ui.factory);
+        game_app::boot_interface::create(ui);
+    }
+
+    /// The camera the engine's frame draws its empty scene with; the interface
+    /// is drawn over it.
+    struct Viewer;
+
+    impl Camera for Viewer {
+        fn position(&mut self) -> [f32; 3] {
+            [0.0; 3]
+        }
+        fn orientation(&mut self) -> [f32; 9] {
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        }
+        fn viewport(&mut self) -> [i32; 4] {
+            [0, 0, 1023, 767]
+        }
+        fn half_fov_x_deg(&mut self) -> f32 {
+            35.0
+        }
+        fn fov_y_deg(&mut self) -> f32 {
+            50.0
+        }
+        fn z_near(&mut self) -> f32 {
+            1.0
+        }
+        fn z_far(&mut self) -> f32 {
+            10_000.0
+        }
+        fn aspect(&mut self) -> f32 {
+            4.0 / 3.0
+        }
+        fn x_scale_over_near(&mut self) -> f64 {
+            1.0
+        }
+        fn y_scale_over_near(&mut self) -> f64 {
+            1.0
+        }
+        fn project(&mut self, _: [f32; 3], _: &mut [f32; 3]) -> i32 {
+            0
+        }
+        fn unproject(&mut self, _: &mut [f32; 3], _: f32, _: f32) {}
+        fn classify_sphere(&mut self, _: [f32; 3], _: f32) -> i32 {
+            4
+        }
+        fn view_transform(&mut self) -> [f32; 12] {
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        }
+    }
+
+    pub fn tick<'a>(frame: &mut FrameState, states: &mut ClientStates<Cx<'a>>, cx: &mut Cx<'a>) {
+        const S: f64 = 1.0 / 30.0;
+        game_app::frame::update_client_frame(frame, states, cx, S as _);
+        let mut scene_camera = states.scene_camera();
+        let objects = cx.core.link.as_ref().map(|l| &l.receiver.objects);
+        let view = cx
+            .core
+            .session
+            .as_deref()
+            .map(|s| s.world_ref() as &dyn game_app::objects::ObjectView);
+        let mut space = states.scene_effects().map(|effects| match (objects, view) {
+            (Some(objects), Some(view)) => {
+                game_app::space_effects::Frame::Objects(game_app::space_effects::SpaceScene {
+                    effects,
+                    objects,
+                    view,
+                    tunnel: None,
+                    in_tunnel: false,
+                })
+            }
+            _ => game_app::space_effects::Frame::Free(effects),
+        });
+        let input = neuron_client::engine::FrameInput {
+            ui_updated: true,
+            sounds_ticked: std::mem::take(&mut cx.core.sounds_ticked),
+            materials_ticked_by_states: true,
+            ..neuron_client::engine::FrameInput::idle(S as _)
+        };
+        match scene_camera.as_mut() {
+            Some(c) => cx.interface.frame_scene(input, c, None, space.as_mut()),
+            None => cx
+                .interface
+                .frame_scene(input, &mut Viewer, None, space.as_mut()),
+        };
+        drop(space);
+        states.after_draw_current(cx);
+        game_app::frame::enter_next_state(frame, states, cx);
+        let mut d = cx.interface.device();
+        d.backend.draws = Vec::new();
+        d.backend.resources = Vec::new();
+        d.backend.clears = Vec::new();
+        d.backend.ex = Default::default();
+    }
+}
+
+fn pages(g: &mut Game, what: &str) {
+    println!(
+        "HEAP {what}: client {} KiB, server {} KiB, windows {}",
+        track::CLIENT.load(std::sync::atomic::Ordering::Relaxed) / 1024,
+        track::SERVER.load(std::sync::atomic::Ordering::Relaxed) / 1024,
+        g.ui().live_count()
+    );
+    let fonts = g
+        .ui()
+        .fonts
+        .as_ref()
+        .map_or((0, 0), |f| f.atlas.page_counts());
+    println!("PAGES {what}: atlas {fonts:?}");
+    let c = g.cx.interface.client_sound();
+    println!("SOUNDS {what}: {} {:?}", c.alive(), g.cx.interface.kept());
+    for (n, p, w) in c.zz_tally().into_iter().take(14) {
+        println!("   {n:5} playing {p:4} {w}");
+    }
+}
+mod track {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    pub struct A;
+    thread_local! { static IN: Cell<bool> = const { Cell::new(false) }; static SRV: Cell<bool> = const { Cell::new(false) }; }
+    pub static CLIENT: AtomicUsize = AtomicUsize::new(0);
+    pub static SERVER: AtomicUsize = AtomicUsize::new(0);
+    pub static ON: AtomicBool = AtomicBool::new(false);
+    pub static BIG: AtomicBool = AtomicBool::new(false);
+    struct Rec {
+        size: usize,
+        server: bool,
+        trace: Option<std::sync::Arc<std::backtrace::Backtrace>>,
+    }
+    static MAP: Mutex<Option<HashMap<usize, Rec>>> = Mutex::new(None);
+    pub struct Server(bool);
+    impl Server {
+        pub fn new() -> Self {
+            Self(SRV.with(|s| s.replace(true)))
+        }
+    }
+    impl Drop for Server {
+        fn drop(&mut self) {
+            SRV.with(|s| s.set(self.0));
+        }
+    }
+
+    fn add(p: *mut u8, size: usize) {
+        if p.is_null() {
+            return;
+        }
+        let Ok(false) = IN.try_with(|i| i.replace(true)) else {
+            return;
+        };
+        let server = SRV.try_with(Cell::get).unwrap_or(false);
+        let trace = ((ON.load(Relaxed) && !server) || (BIG.load(Relaxed) && size >= 16384))
+            .then(|| std::sync::Arc::new(std::backtrace::Backtrace::force_capture()));
+        if server { &SERVER } else { &CLIENT }.fetch_add(size, Relaxed);
+        MAP.lock().unwrap().get_or_insert_with(HashMap::new).insert(
+            p as usize,
+            Rec {
+                size,
+                server,
+                trace,
+            },
+        );
+        IN.with(|i| i.set(false));
+    }
+    fn del(p: *mut u8) {
+        let Ok(false) = IN.try_with(|i| i.replace(true)) else {
+            return;
+        };
+        let r = MAP
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|m| m.remove(&(p as usize)));
+        if let Some(r) = r {
+            if r.server { &SERVER } else { &CLIENT }.fetch_sub(r.size, Relaxed);
+        }
+        IN.with(|i| i.set(false));
+    }
+    unsafe impl GlobalAlloc for A {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(l) };
+            add(p, l.size());
+            p
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            del(p);
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            del(p);
+            let q = unsafe { System.realloc(p, l, n) };
+            add(q, n);
+            q
+        }
+    }
+    pub fn report(top: usize) {
+        IN.with(|i| i.set(true));
+        let mut by: HashMap<String, (usize, usize)> = HashMap::new();
+        for r in MAP.lock().unwrap().as_ref().unwrap().values() {
+            let Some(t) = &r.trace else { continue };
+            let text = t.to_string();
+            let names: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with("at "))
+                .map(|l| l.split_once(": ").map_or(l, |x| x.1))
+                .filter(|l| {
+                    [
+                        "game_app",
+                        "game_sim",
+                        "neuron_",
+                        "game_logic",
+                        "quinn",
+                        "rustls",
+                        "tokio",
+                    ]
+                    .iter()
+                    .any(|k| l.contains(k))
+                        && !l.contains("zz_leak")
+                })
+                .take(12)
+                .collect();
+            let e = by.entry(names.join(" < ")).or_default();
+            e.0 += r.size;
+            e.1 += 1;
+        }
+        let mut v: Vec<_> = by.into_iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+        println!(
+            "== {} bytes in {} sites",
+            v.iter().map(|x| x.1.0).sum::<usize>(),
+            v.len()
+        );
+        for (n, (b, c)) in v.into_iter().take(top) {
+            println!("{b:9} {c:6} {n}\n");
+        }
+        IN.with(|i| i.set(false));
+    }
+}
+#[global_allocator]
+static ALLOC: track::A = track::A;
+
+#[test]
+fn zz_remote_leak() {
+    let server = std::env::temp_dir().join(format!("outpost-rleak-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let traffic = std::env::var_os("TRAFFIC").is_some();
+    let install = real_clients::install_dir(&server, traffic);
+    let cycles: u32 = std::env::var("CYCLES").map_or(4, |c| c.parse().unwrap());
+    let fly: u32 = std::env::var("FLY").map_or(600, |c| c.parse().unwrap());
+    let dock = create_id(b"Dock_Ring_he01_01");
+    run("rleak", Remote::real_in(install, server.clone()), |g, _| {
+        to_the_server_page(g);
+        g.load_into_the_base();
+        g.stand_in_the_base();
+        let wait = |g: &mut Game<'_, '_>, n: u32| {
+            let mut i = 0;
+            g.until("frames", |_| {
+                i += 1;
+                i > n
+            });
+        };
+        for c in 0..cycles {
+            wait(g, 90);
+            pages(g, &format!("base {c}"));
+            let traced: u32 = std::env::var("TRACED").map_or(3, |c| c.parse().unwrap());
+            track::ON.store(c == traced, std::sync::atomic::Ordering::Relaxed);
+            g.states.set_pending(ClientStateId::Space.raw());
+            g.until("space", |g| {
+                g.states.current() == Some(EnvironmentKind::Space)
+            });
+            wait(g, 210);
+            let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
+            for down in [true, false] {
+                let events = Rc::clone(&g.cx.core.events);
+                events.borrow_mut().record.down = down;
+                dispatch(g.ui(), &events, throttle, 1);
+                wait(g, 60);
+            }
+            if std::env::var_os("SOAK").is_some() {
+                for name in [
+                    "USER_NEXT_TARGET",
+                    "USER_SWITCH_TO_TARGET",
+                    "USER_NEXT_SUBTARGET",
+                    "USER_CLEAR_TARGET",
+                    "USER_SCAN_CARGO",
+                    "USER_SCAN_CARGO",
+                    "USER_TARGET",
+                    "USER_TARGET",
+                    "USER_STATUS",
+                    "USER_STATUS",
+                    "USER_INVENTORY",
+                    "USER_CANCEL",
+                    "USER_NAV_MAP",
+                    "USER_CANCEL",
+                ] {
+                    let command = game_app::keymap::nickname_id(name.as_bytes());
+                    let events = Rc::clone(&g.cx.core.events);
+                    for down in [true, false] {
+                        events.borrow_mut().record.down = down;
+                        dispatch(g.ui(), &events, command, 1);
+                    }
+                    wait(g, 60);
+                }
+            }
+            wait(g, fly);
+            pages(g, &format!("space {c}"));
+            g.order(dock, "USER_MANEUVER_DOCK");
+            g.until("base", |g| {
+                g.states.current() == Some(EnvironmentKind::Gameflow)
+            });
+            g.stand_in_the_base();
+        }
+        wait(g, 90);
+        pages(g, "end");
+        track::report(40);
+    });
+}
+
+fn zz_say(g: &mut Game<'_, '_>, text: &str) {
+    let events = Rc::clone(&g.cx.core.events);
+    dispatch(g.ui(), &events, USER_CHAT, 1);
+    for unit in text.encode_utf16() {
+        events.borrow_mut().record.wparam = u32::from(unit);
+        dispatch(g.ui(), &events, 2, 1);
+    }
+    {
+        let mut e = events.borrow_mut();
+        e.record.key = 0x0D;
+        e.record.down = true;
+    }
+    dispatch(g.ui(), &events, 1, 1);
+}
+
+#[test]
+fn zz_two() {
+    let server = std::env::temp_dir().join(format!("outpost-rleak2-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let install = real_clients::install_dir(&server, std::env::var_os("TRAFFIC").is_some());
+    let cycles: u32 = std::env::var("CYCLES").map_or(4, |c| c.parse().unwrap());
+    let fly: u32 = std::env::var("FLY").map_or(600, |c| c.parse().unwrap());
+    let dock = create_id(b"Dock_Ring_he01_01");
+    let enter = |g: &mut Game<'_, '_>, name: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+    };
+    run("ann", Remote::real_in(install, server.clone()), |ann, _| {
+        enter(ann, "Ann");
+        ann.states.set_pending(ClientStateId::Space.raw());
+        ann.until("space", |g| {
+            g.states.current() == Some(EnvironmentKind::Space)
+        });
+        let shared = Rc::clone(&ann.remote);
+        run_on("bob", shared, |bob, _| {
+            enter(bob, "Bob");
+            let wait = |a: &mut Game<'_, '_>, b: &mut Game<'_, '_>, n: u32| {
+                let mut i = 0;
+                both(a, b, "wait", n + 2, |_, _| {
+                    i += 1;
+                    i > n
+                });
+            };
+            for c in 0..cycles {
+                wait(ann, bob, 90);
+                pages(bob, &format!("base {c}"));
+                bob.states.set_pending(ClientStateId::Space.raw());
+                both(ann, bob, "space", 3000, |_, g| {
+                    g.states.current() == Some(EnvironmentKind::Space)
+                });
+                wait(ann, bob, 210);
+                let throttle = game_app::keymap::nickname_id(b"USER_DEC_THROTTLE");
+                for down in [true, false] {
+                    let events = Rc::clone(&bob.cx.core.events);
+                    events.borrow_mut().record.down = down;
+                    dispatch(bob.ui(), &events, throttle, 1);
+                    wait(ann, bob, 60);
+                }
+                zz_say(ann, &format!("still here {c}"));
+                wait(ann, bob, 30);
+                zz_say(bob, &format!("me too {c}"));
+                for name in [
+                    "USER_NEXT_TARGET",
+                    "USER_SWITCH_TO_TARGET",
+                    "USER_NEXT_SUBTARGET",
+                    "USER_CLEAR_TARGET",
+                    "USER_SCAN_CARGO",
+                    "USER_SCAN_CARGO",
+                    "USER_TARGET",
+                    "USER_TARGET",
+                    "USER_STATUS",
+                    "USER_STATUS",
+                    "USER_INVENTORY",
+                    "USER_CANCEL",
+                    "USER_NAV_MAP",
+                    "USER_CANCEL",
+                ] {
+                    let command = game_app::keymap::nickname_id(name.as_bytes());
+                    let events = Rc::clone(&bob.cx.core.events);
+                    for down in [true, false] {
+                        events.borrow_mut().record.down = down;
+                        dispatch(bob.ui(), &events, command, 1);
+                    }
+                    wait(ann, bob, 40);
+                }
+                wait(ann, bob, fly);
+                pages(bob, &format!("space {c}"));
+                bob.order(dock, "USER_MANEUVER_DOCK");
+                both(ann, bob, "base", 9000, |_, g| {
+                    g.states.current() == Some(EnvironmentKind::Gameflow)
+                });
+            }
+            wait(ann, bob, 90);
+            pages(bob, "end");
+            pages(ann, "ann");
+        });
+    });
+}
+
+thread_local! { static ORACLE: RefCell<Option<game_app::oracle::OracleRun>> = const { RefCell::new(None) }; }
+fn zz_oracle(script: &str) {
+    use game_app::oracle::script::{OracleScript, RAND_SEED};
+    let mut o = game_app::oracle::OracleRun {
+        script: OracleScript::start(script, "zz", "out"),
+        out: "out".into(),
+        keymap: Vec::new(),
+        layout: Vec::new(),
+        audio: game_app::oracle::audio::AudioLog::new(),
+        sources: Vec::new(),
+        effects: Vec::new(),
+        rand: Vec::new(),
+        mission: Vec::new(),
+        spill: None,
+    };
+    o.script.note_seed(RAND_SEED, 1000.0);
+    ORACLE.with(|x| *x.borrow_mut() = Some(o));
+}
+fn zz_clean(g: &mut Game<'_, '_>) {
+    if let Some(o) = g.cx.core.oracle.as_mut() {
+        o.keymap = vec![];
+        o.layout = vec![];
+        o.effects = vec![];
+        o.rand = vec![];
+        o.mission = vec![];
+        o.audio = game_app::oracle::audio::AudioLog::new();
+    }
+}
+#[test]
+fn zz_script() {
+    const STOP: &str =
+        "wait 210\ncommand USER_DEC_THROTTLE down\nwait 60\ncommand USER_DEC_THROTTLE up\n";
+    let server = std::env::temp_dir().join(format!("outpost-rleak3-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&server);
+    let install = real_clients::install_dir(&server, std::env::var_os("TRAFFIC").is_some());
+    let cycles: u32 = std::env::var("CYCLES").map_or(4, |c| c.parse().unwrap());
+    let soak = include_str!("../../../CppSource/OutpostFrontier/oracle/soak.txt");
+    let cycle: Vec<&str> = soak
+        .lines()
+        .skip_while(|l| *l != "# cycle")
+        .skip(1)
+        .take_while(|l| *l != "# cycle")
+        .collect();
+    let cycle = cycle.join("\n") + "\n";
+    let start = |_name| format!("wait 60\n{}{STOP}wait 90\n", real_clients::LAUNCH);
+    let (mut a, mut b) = (start("Ann"), start("Bob"));
+    for m in 1..=40 {
+        a += &cycle;
+        b += &cycle;
+        if m % 5 == 0 {
+            a += &format!(
+                "command USER_CHAT\nwait 10\n{}key 13\nwait 30\n",
+                real_clients::typed("still here")
+            );
+        }
+        b += &format!(
+            "{}waitscreen client 3 5400\nwait 300\n{}{}{STOP}",
+            real_clients::DOCK,
+            "clickat ButtonControl1\nwait 150\nclickat RoomControl2\nwait 200\n",
+            real_clients::LAUNCH
+        );
+    }
+    let two = std::env::var_os("ALONE").is_none();
+    let enter = |g: &mut Game<'_, '_>, name: &str, script: &str| {
+        to_the_server_page(g);
+        g.load_into_the_base_as(name);
+        g.stand_in_the_base();
+        zz_oracle(script);
+        g.cx.core.oracle = ORACLE.with(|o| o.borrow_mut().take());
+    };
+    let go = |ann: Option<&mut Game<'_, '_>>, bob: &mut Game<'_, '_>| {
+        let mut ann = ann;
+        let (mut was, mut since, mut n, mut frame) = (0u32, 0u32, 0u32, 0u32);
+        while n < cycles {
+            bob.remote.borrow_mut().as_mut().unwrap().pump();
+            if let Some(a) = ann.as_mut() {
+                a.tick();
+                zz_clean(a);
+            }
+            bob.tick();
+            zz_clean(bob);
+            std::thread::sleep(Duration::from_millis(1));
+            frame += 1;
+            if frame % 3000 == 0 {
+                println!(
+                    "frame {frame} {:?} {:?}",
+                    bob.states.current(),
+                    ann.as_ref().map(|a| a.states.current())
+                );
+            }
+            let now = match bob.states.current() {
+                Some(EnvironmentKind::Space) => 2,
+                Some(EnvironmentKind::Gameflow) => 3,
+                _ => 0,
+            };
+            if now != was {
+                was = now;
+                since = frame;
+                if now == 3 {
+                    n += 1;
+                }
+            }
+            if now != 0 && frame == since + 100 {
+                pages(
+                    bob,
+                    &format!("{} {n}", if now == 3 { "base" } else { "space" }),
+                );
+                if let Some(a) = ann.as_mut() {
+                    pages(a, "ann");
+                }
+            }
+            assert!(!bob.cx.core.quit_posted, "quit");
+            assert!(frame < since + 9000, "stuck in {now}");
+        }
+        for _ in 0..100 {
+            bob.remote.borrow_mut().as_mut().unwrap().pump();
+            if let Some(a) = ann.as_mut() {
+                a.tick();
+            }
+            bob.tick();
+        }
+        pages(bob, "end");
+    };
+    let remote = Remote::real_in(install, server.clone());
+    if two {
+        run("ann", remote, |ann, _| {
+            let shared = Rc::clone(&ann.remote);
+            enter(ann, "Ann", &a);
+            run_on("bob", shared, |bob, _| {
+                enter(bob, "Bob", &b);
+                go(Some(ann), bob)
+            });
+        });
+    } else {
+        run("bob", remote, |bob, _| {
+            enter(bob, "Bob", &b);
+            go(None, bob)
+        });
+    }
+}

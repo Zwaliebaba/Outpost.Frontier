@@ -1,0 +1,68 @@
+import os,re,struct,sys,collections
+R=sys.argv[1]
+files={}
+for d,_,fs in os.walk(R):
+    for f in fs:
+        p=os.path.join(d,f); files[os.path.relpath(p,R).replace('/','\\').lower()]=p
+def ini(p):
+    raw=open(p,'rb').read()
+    if raw[:4]==b'BINI': raise SystemExit('BINI '+p)
+    sec=None; out=[]
+    for n,l in enumerate(raw.decode('latin-1').splitlines(),1):
+        l=l.split(';')[0].strip()
+        if not l: continue
+        if l[0]=='[': sec=(l[1:l.index(']')].strip().lower() if ']' in l else l[1:].lower(),n,[]); out.append(sec)
+        elif '=' in l and sec:
+            k,v=l.split('=',1); sec[2].append((k.strip().lower(),[x.strip() for x in v.split(',')],n))
+    return out
+class Utf:
+    def __init__(s,b):
+        s.b=b; h=struct.unpack_from('<4s13I',b,0)
+        s.ok=h[0]==b'UTF '
+        if not s.ok: return
+        # sig ver nodeoff nodesize _ entsize stroff stralloc strsize dataoff
+        s.no,s.so,s.do=h[2],h[6],h[9]
+    def name(s,o):
+        a=s.so+o; return s.b[a:s.b.index(b'\0',a)].decode('latin-1')
+    def kids(s,off):
+        # off: node offset; returns (name,offset,flags)
+        out=[]
+        while True:
+            peer,nm,fl,_,child,al,sz,usz=struct.unpack_from('<8I',s.b,s.no+off)
+            out.append((s.name(nm),off,fl,child,sz))
+            if peer==0: break
+            off=peer
+        return out
+    def tree(s):
+        def walk(off):
+            r=[]
+            for nm,o,fl,child,sz in s.kids(off):
+                if fl&0x10: r.append((nm,walk(child) if child else []))
+                else: r.append((nm,s.b[s.do+child:s.do+child+sz]))
+            return r
+        nm,o,fl,child,sz=s.kids(0)[0]
+        return walk(child)
+models={}
+def model(path):
+    path=path.lower().replace('/','\\')
+    if path in models: return models[path]
+    p=files.get(path); m=None
+    if p:
+        u=Utf(open(p,'rb').read())
+        if u.ok:
+            t=u.tree(); parts=set(); hps=set(); anims=set()
+            def get(l,n): return [v for k,v in l if k.lower()==n]
+            def scan(l):
+                for k,v in l:
+                    if isinstance(v,list):
+                        if k.lower() in('fixed','revolute','prismatic'): hps.update(a.lower() for a,_ in v)
+                        scan(v)
+            scan(t)
+            for c in get(t,'cmpnd'):
+                for k,v in c:
+                    if isinstance(v,list):
+                        for on in get(v,'object name'): parts.add(on.split(b'\0')[0].decode('latin-1').lower())
+            for a in get(t,'animation'):
+                for sc in get(a,'script'): anims.update(k.lower() for k,_ in sc)
+            m=(parts,hps,anims)
+    models[path]=m; return m

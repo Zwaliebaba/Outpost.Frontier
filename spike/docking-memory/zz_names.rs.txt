@@ -1,0 +1,126 @@
+//! Work package P3.11b (decision O52, amended 2026-11-26) over the original
+//! data (`outdir/`), on a multiplayer server: an item destroyed with a
+//! loot fate drops its container (`EqObj::destroy_equip` and
+//! `build_equip_loot`, `Server/server_gameobject.cpp:3365-3488`,
+//! `4058-4153`), which `EquipDropLoot` lets Content take away, and the
+//! destroyed item leaves its ship at once (`CEqObj::destroy_sub_objs` and
+//! `CEquipManager::CleanUp`, `:1433-1441`).
+//!
+//! Expected values follow the C++ logic.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use game_logic::events::ControllerMessage;
+use game_logic::server::{ClientSink, Cx, Logic};
+use game_logic::{objects, world};
+use game_sim::data::config::{DataConfig, GameData};
+use game_sim::equip::{Fate, SubObjId, types};
+use game_sim::object::damage::{self, DamageList};
+use game_sim::object::world::{Assets, WorldConfig};
+use game_sim::object::{KindData, ObjHandle, ObjectKind, World};
+use game_sim::protocol::ToClient;
+use neuron_core::id::create_id;
+use neuron_core::math::{Matrix, Vector};
+use neuron_core::vfs::Host;
+
+struct Sink;
+
+impl ClientSink for Sink {
+    fn send(&mut self, _client: u32, _message: ToClient) {}
+}
+
+thread_local! {
+    static HEARD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn heard() -> Vec<String> {
+    HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()))
+}
+
+fn outdir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outdir")
+}
+
+fn setup(name: &str) -> Option<(World, Logic)> {
+    let Some(config) = DataConfig::read(&Host::new(outdir()), b"OutpostFrontier.ini") else {
+        println!("outdir/ is missing: no {name}");
+        return None;
+    };
+    let mut data = GameData::new();
+    data.load(&Host::new(outdir().join("data")), &config, None);
+    let world = World::new(Arc::new(data), WorldConfig::default())
+        .with_assets(Assets::new(outdir().join("data")));
+    let mut logic = Logic::new(Box::new(Sink), 3, true);
+    logic.deliver_hook = Some(|_, _, _, message| {
+        let line = match message {
+            ControllerMessage::EquipDropLoot(e) => format!(
+                "EquipDropLoot object {:x} inflictor {:x} cause {} count {} health {}",
+                e.object, e.inflictor, e.cause, e.desc.count, e.desc.health
+            ),
+            ControllerMessage::LootSpawned { good, count, .. } => {
+                format!("LootSpawned good {good:x} count {count}")
+            }
+            _ => return,
+        };
+        HEARD.with(|h| h.borrow_mut().push(line));
+    });
+    Some((world, logic))
+}
+
+fn items(cx: &Cx<'_>, h: ObjHandle) -> Vec<String> {
+    let Some(eq) = cx.world.get(h).and_then(|o| o.equipped.as_deref()) else { return vec!["gone".into()] };
+    eq.equipment.iter().filter(|e| !e.destroyed && e.type_bits & (types::GUN | types::MINE_DROPPER | types::CM_DROPPER) != 0)
+        .map(|e| e.arch.nickname.to_string()).collect()
+}
+fn loot(cx: &Cx<'_>, s: u32) -> Vec<String> {
+    cx.world.objects_in(s).into_iter().filter_map(|h| cx.world.get(h)).filter_map(|o| match &o.data {
+        KindData::Loot(l) => Some(cx.world.data().archetypes.equipment.get(&l.contents_arch).map_or("?".into(), |a| format!("{}x{}", a.root.nickname, l.units))), _ => None }).collect()
+}
+fn health(cx: &mut Cx<'_>, h: ObjHandle, id: SubObjId, to: f32) {
+    let mut list = DamageList::new(0x2, 0, 0);
+    list.add_damage_entry(id, to, Fate::None);
+    let mut hooks = world::Hooks { logic: &mut *cx.logic };
+    cx.world.apply_damage_list_hooked(h, &list, &mut hooks);
+}
+fn tear(cx: &mut Cx<'_>, h: ObjHandle, id: SubObjId) {
+    let mut list = DamageList::new(0x2, 0, 0);
+    let state = objects::damage_state(&cx.logic.objects, cx.world, &cx.logic.players, h, 0);
+    cx.world.with_damage_target_state(h, state, |t, in_group, mount_of| {
+        damage::destroy_group(t, id, Fate::Separated, &mut list, true, in_group, mount_of);
+    });
+    let mut hooks = world::Hooks { logic: &mut *cx.logic };
+    cx.world.apply_damage_list_hooked(h, &list, &mut hooks);
+}
+#[test]
+fn names() {
+    let (mut world, mut logic) = setup("x").unwrap();
+    let mut cx = Cx { world: &mut world, logic: &mut logic };
+    for (sys, nick) in [(&b"oe01"[..], &b"oe01_suprise_ve_freighter_1"[..]), (b"oe03", b"oe03_suprise_ve_freighter_1"), (b"oe04", b"oe04_suprise_ve_freighter_1")] {
+        let s = create_id(sys);
+        world::load(&mut cx, s);
+        let h = cx.world.find(create_id(nick)).expect("the wreck");
+        println!("{} start {:?}", String::from_utf8_lossy(nick), items(&cx, h));
+        for _ in 0..10 { game_logic::fuses::burn_fuses(&mut cx, h, 0.05); }
+        println!("   after 0.5 s {:?}; loot {:?}", items(&cx, h), loot(&cx, s));
+        health(&mut cx, h, game_sim::equip::SUBOBJ_ID_ROOT, 3500.0);
+        for _ in 0..10 { game_logic::fuses::burn_fuses(&mut cx, h, 0.05); }
+        println!("   shot {:?}; loot {:?}", items(&cx, h), loot(&cx, s));
+    }
+    let controller = neuron_server::controller::create(&mut cx, b"Content.dll", b"GameSupport",
+        &game_logic::server::CreateParams::None, neuron_server::controller::Priority::Highest).0;
+    let he01 = create_id(b"he01"); world::load(&mut cx, he01);
+    let mut z = -25000.0;
+    for (ship, lo) in [(&b"ve_fighter"[..], &b"br_p_ve_fighter_loadout01"[..]), (b"ve_freighter", b"MSN05_Sinclair"), (b"ve_freighter", b"gd_im_ve_freighter_loadout01"), (b"dm_freighter", b"")] {
+        z -= 3000.0;
+        let info = game_logic::api::space_obj::ShipInfo::new(controller, he01, create_id(ship), if lo.is_empty() {0} else {create_id(lo)}, Vector::new(15000.0, 3000.0, z), Matrix::IDENTITY);
+        let id = game_logic::api::space_obj::create(&mut cx, &info).expect("ship");
+        let h = cx.world.find(id).unwrap();
+        let g: Vec<_> = cx.world.get(h).unwrap().equipped.as_deref().unwrap().arch_groups.iter().map(|g| (g.id, String::from_utf8_lossy(&g.name).into_owned(), g.root_instance.is_some(), g.hit_pts)).collect();
+        println!("{} {:?}\n   before {:?}", String::from_utf8_lossy(ship), g, items(&cx, h));
+        for (id, ..) in &g { tear(&mut cx, h, *id); println!("   {} left; loot {:?}", items(&cx, h).join(" "), loot(&cx, he01).len()); }
+        let t = cx.world.open_bay(h);
+        println!("   bay {:?} {:?}", t, cx.world.get(h).unwrap().as_ship().map(|s| (s.bay_state, s.bay_anim.map(|a| a.duration))));
+    }
+}

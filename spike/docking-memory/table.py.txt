@@ -1,0 +1,117 @@
+from names import *
+arch={} # nickname -> dict(model, file, groups, fuses, loadout)
+simple={}; missing=collections.OrderedDict()
+def miss(kind,who,name,where): missing.setdefault((kind,who.lower(),name.lower()),[]).append(where)
+checked=collections.Counter()
+for f in ['ships\\shiparch.ini','solar\\solararch.ini']:
+    cur=None
+    S=ini(files[f])
+    for sec,n,kv in S:
+        if sec=='simple':
+            d={k:v for k,v,_ in kv}; simple[d['nickname'][0].lower()]=d.get('da_archetype',[''])[0]
+    for sec,n,kv in S:
+        g=lambda k:[(v,l) for kk,v,l in kv if kk==k]
+        if sec in('ship','solar'):
+            nick=g('nickname')[0][0][0]; da=(g('da_archetype') or [([''],0)])[0][0][0]
+            cur=dict(nick=nick,da=da,file=f,kind=sec,groups=[],fuses=[],loadout=[v[0] for v,_ in g('loadout')]); arch.setdefault((sec,nick.lower()),cur)
+            m=model(da) if da else None
+            if da and m is None: miss('model',nick,da,f'{f}:{n}'); continue
+            if not m: continue
+            P,H,A=m
+            for k,v,l in kv:
+                w=f'{f}:{l}'
+                hp=[]
+                if k in('hp_bay_external','hp_bay_surface','hp_tractor_source','shield_hp','hp_fx','hp_cockpit'): hp=v[:1]
+                elif k.startswith('hp_') and k!='hp_type' and v[0].lower().startswith(('hp','dp')): hp=v[:1]
+                elif k=='hp_type': hp=v[1:]
+                elif k=='shield_link': hp=v[1:]
+                elif k=='docking_sphere': hp=v[1:2]
+                elif k=='docking_camera': hp=[]
+                for h in hp:
+                    checked['hp in arch']+=1
+                    if h.lower() not in H: miss('hardpoint ('+k+')',nick,h,w)
+                an=[]
+                if k=='docking_sphere' and len(v)>3: an=v[3:4]
+                if k in('bay_door_anim','open_anim','open_sound_anim'): an=v[:1]
+                for a in an:
+                    checked['anim']+=1
+                    if a.lower() not in A: miss('animation ('+k+')',nick,a,w)
+                if k=='fuse': cur['fuses'].append(v[0])
+        elif sec=='collisiongroup' and cur:
+            m=model(cur['da']); 
+            for k,v,l in kv:
+                w=f'{f}:{l}'
+                if k=='obj':
+                    cur['groups'].append(v[0].lower()); checked['group']+=1
+                    if m and v[0].lower() not in m[0]: miss('group part',cur['nick'],v[0],w)
+                if k in('dmg_hp','group_dmg_hp'):
+                    checked['dmg hp']+=1
+                    if m and v[0].lower() not in m[1]: miss('hardpoint ('+k+')',cur['nick'],v[0],w)
+                if k in('dmg_obj','group_dmg_obj'):
+                    checked['dmg obj']+=1
+                    if v[0].lower() not in simple: miss('[Simple] ('+k+')',cur['nick'],v[0],w)
+                    elif model(simple[v[0].lower()]) and 'dpconnect' not in model(simple[v[0].lower()])[1]: miss('DpConnect of cap',cur['nick'],v[0],w)
+                if k=='fuse': cur['fuses'].append(v[0])
+for s,da in simple.items():
+    if da and model(da) is None: miss('model',s,da,'[Simple]')
+# fuses
+fuses={}
+for f in files:
+    if f.startswith('fx\\') and 'fuse' in f and f.endswith('.ini'):
+        cur=None
+        for sec,n,kv in ini(files[f]):
+            d={k:(v,l) for k,v,l in kv}
+            if sec=='fuse': cur=d['name'][0][0].lower(); fuses.setdefault(cur,[])
+            else:
+                for k,v,l in kv:
+                    if k=='group_name': fuses[cur].append(('g',v[0],f'{f}:{l}'))
+                    if k in('hardpoint','origin_hardpoint'):
+                        for h in v: fuses[cur].append(('h',h,f'{f}:{l}'))
+users=collections.defaultdict(set)
+for a in arch.values():
+    for fu in a['fuses']:
+        if fu.lower() not in fuses: miss('fuse',a['nick'],fu,a['file']); continue
+        users[fu.lower()].add(a['nick'])
+        m=model(a['da'])
+        if not m: continue
+        for t,name,w in fuses[fu.lower()]:
+            checked['fuse '+t]+=1
+            if name.lower()=='random': continue
+            if t=='g' and name.lower() not in a['groups']: miss('group (fuse '+fu+')',a['nick'],name,w)
+            if t=='h' and name.lower() not in m[1]: miss('hardpoint (fuse)',a['nick'],name,w+' '+fu)
+unused=[f for f in fuses if f not in users]
+# loadouts
+loads={}
+for f in files:
+    if f.endswith('.ini') and not f.startswith('fx\\'):
+        for sec,n,kv in ini(files[f]):
+            if sec=='loadout':
+                d=[(v,l) for k,v,l in kv if k in('equip','cargo','addon')]
+                nick=[v[0] for k,v,l in kv if k=='nickname']
+                ar=[v[0] for k,v,l in kv if k=='archetype']
+                if nick: loads[nick[0].lower()]=(d,ar,f)
+pairs=collections.defaultdict(set)
+for l,(d,ar,f) in loads.items():
+    for a in ar: pairs[l].add(a.lower())
+for a in arch.values():
+    for l in a['loadout']: pairs[l.lower()].add(a['nick'].lower())
+for f in files:
+    if f.endswith('.ini'):
+        for sec,n,kv in ini(files[f]):
+            ls=[v[0] for k,v,l in kv if k=='loadout']; ars=[v[0] for k,v,l in kv if k in('archetype','ship_archetype','ship')]
+            for l in ls:
+                for a in ars: pairs[l.lower()].add(a.lower())
+for l,(d,ar,f) in loads.items():
+    for a in pairs[l]:
+        o=arch.get(('ship',a)) or arch.get(('solar',a))
+        if not o: miss('archetype (loadout '+l+')',a,a,f); continue
+        m=model(o['da'])
+        if not m: continue
+        for v,ln in d:
+            if len(v)>1 and v[1].lower().startswith(('hp','dp')):
+                checked['loadout hp']+=1
+                if v[1].lower() not in m[1]: miss('hardpoint (loadout '+l+')',a,v[1],f'{f}:{ln}')
+print(dict(checked)); print(len(arch),'archetypes',len(fuses),'fuses',len(unused),'without a user',len(loads),'loadouts',sum(1 for l in loads if not pairs[l]),'without an archetype')
+import pickle; pickle.dump((missing,arch,pairs,loads),open('t.pkl','wb'))
+c=collections.Counter(re.sub(r' .*','',k[0]) for k in missing); print(c)
+for (kind,who,name),w in missing.items(): print(kind,'|',who,'|',name,'|',w[0],len(w))
