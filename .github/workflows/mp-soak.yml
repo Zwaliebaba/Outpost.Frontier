@@ -8,6 +8,20 @@ on:
       minutes:
         description: Minutes to play
         default: "60"
+      # The next three ask what a docking leaves in memory; the limits are for
+      # a run with their defaults.
+      dock_minutes:
+        description: Minutes between two dockings
+        default: "5"
+      both:
+        description: Both clients dock and chat (else Bob docks and Ann chats)
+        type: boolean
+        default: false
+      segment_heap:
+        description: The client whose copy of the program uses Windows' segment heap
+        type: choice
+        options: [none, Ann, Bob]
+        default: none
 
 permissions:
   contents: read
@@ -20,7 +34,7 @@ jobs:
   hour:
     name: Two clients and the server for an hour
     runs-on: windows-2025-vs2026
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,6 +54,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The interface's texts, beside the client (decision T21).
           cargo xtask catalog --out target\x86_64-pc-windows-msvc\release
+      - name: Copy the client for the segment heap
+        if: inputs.segment_heap == 'Ann' || inputs.segment_heap == 'Bob'
+        shell: pwsh
+        run: |
+          $dir = 'target\x86_64-pc-windows-msvc\release'
+          $copy = "$dir\OutpostFrontierSegment.exe"
+          Copy-Item "$dir\OutpostFrontier.exe" $copy
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe"
+          $mt = (Get-ChildItem $kits | Sort-Object FullName | Select-Object -Last 1).FullName
+          if (-not $mt) { throw 'no mt.exe' }
+          $segment = "$env:RUNNER_TEMP\segment.manifest"
+          @'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <application xmlns="urn:schemas-microsoft-com:asm.v3">
+              <windowsSettings>
+                <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+              </windowsSettings>
+            </application>
+          </assembly>
+          '@ | Set-Content -Encoding utf8NoBOM $segment
+          # Beside what the program's own manifest says, where it has one.
+          $own = "$env:RUNNER_TEMP\own.manifest"
+          & $mt -nologo "-inputresource:$copy;#1" "-out:$own"
+          $manifests = if ($LASTEXITCODE -eq 0) { $own, $segment } else { , $segment }
+          & $mt -nologo -manifest $manifests "-outputresource:$copy;#1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $made = "$env:RUNNER_TEMP\made.manifest"
+          & $mt -nologo "-inputresource:$copy;#1" "-out:$made"
+          Get-Content $made
+          if (-not (Select-String -Quiet SegmentHeap $made)) { throw 'the copy does not ask for the segment heap' }
       - name: Prepare the display
         shell: pwsh
         run: |
@@ -50,6 +95,9 @@ jobs:
           OUTPOST_MP_SOAK: ${{ github.workspace }}\target\x86_64-pc-windows-msvc\release
           OUTPOST_MP_SOAK_OUT: ${{ runner.temp }}\mp-soak
           OUTPOST_MP_SOAK_MINUTES: ${{ inputs.minutes || '60' }}
+          OUTPOST_MP_SOAK_DOCK_MINUTES: ${{ inputs.dock_minutes || '5' }}
+          OUTPOST_MP_SOAK_BOTH: ${{ inputs.both }}
+          OUTPOST_MP_SOAK_SEGMENT: ${{ inputs.segment_heap }}
         run: cargo test --locked --release -p outpost-frontier --test mp_soak -- --nocapture
       - name: Upload the records
         # The programs' records and logs; the copied INI files are left out.

@@ -877,6 +877,18 @@ pub trait AiWorld {
         let _ = (h, handle, event);
     }
 
+    /// Whether the attack runs' ticks are asked for
+    /// ([`AiWorld::note_buzz`]).
+    fn notes_buzz(&self) -> bool {
+        false
+    }
+
+    /// A tick of an attack run for the oracle's `buzz` record. The default
+    /// drops it.
+    fn note_buzz(&mut self, note: super::buzz::BuzzNote) {
+        let _ = note;
+    }
+
     /// The directives `h`'s directive callbacks submit while the manager
     /// notifies them inside its behaviour tick (`NotifyDirectiveCallbacks`:
     /// Content's `OnDirectiveComplete` advances the ship's `[ObjList]`
