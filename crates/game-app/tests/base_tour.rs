@@ -12,6 +12,9 @@
 //! - `every_run_enters_its_rooms`: the list against the scripts and the
 //!   bases' files.
 //!
+//! The job runs the C++ client with Direct3D's software vertex pipeline: the
+//! runner's display driver computes spot lights by a formula of its own (D1732).
+//!
 //! `OUTPOST_TOUR_ROOT` names the folder of the job `tour`, with each run's
 //! output in `cpp/<run>` and `port/<run>`; without it the first test prints
 //! a notice and returns.

@@ -2074,11 +2074,11 @@ jobs:
         id: cpp-tour
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-${{ env.TOUR }}-v2-${{ hashFiles('CppSource/**', format('crates/game-app/tests/fixtures/{0}_tour.txt', env.TOUR), format('crates/game-app/tests/fixtures/{0}_tour/**', env.TOUR), 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-${{ env.TOUR }}-${{ inputs.sky && 'v2' || 'v3' }}-${{ hashFiles('CppSource/**', format('crates/game-app/tests/fixtures/{0}_tour.txt', env.TOUR), format('crates/game-app/tests/fixtures/{0}_tour/**', env.TOUR), 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/${{ env.TOUR }}/cpp
       - name: Run the C++ client's tour
         # A warm-up first (menu_walk.txt from a fresh per-user state), as in the save-interchange
-        # job. A run that has not ended after 90 seconds (a base's: 180) is killed and the tour goes on:
+        # job. A run that has not ended after 90 seconds (a base's: 240) is killed and the tour goes on:
         # the report names the pictures it did not take.
         if: ${{ steps.cpp-tour.outputs.cache-hit != 'true' }}
         timeout-minutes: 60
@@ -2087,6 +2087,15 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           . "$PWD\.github\scripts\cpp_window.ps1"
           $run = "$env:RUNNER_TEMP\run"; $root = "$env:RUNNER_TEMP\$env:TOUR"
+          if ($env:TOUR -eq 'base') {
+            # Direct3D's own software vertex pipeline for the rooms: the runner's display driver computes
+            # spot lights by a formula of its own, too bright inside the inner cone and black where the
+            # two cones are equal, which the rooms' scripts have (D1732).
+            $engine = "$run\NeuronComponents.ini"
+            (Get-Content $engine) -replace '^HARDWARE_VERTEXPROCESSING', ';HARDWARE_VERTEXPROCESSING' -replace '^;SOFTWARE_VERTEXPROCESSING', 'SOFTWARE_VERTEXPROCESSING' | Set-Content $engine
+            Select-String -Path $engine -Pattern 'VERTEXPROCESSING' | ForEach-Object { Write-Host $_.Line }
+            if (-not (Select-String -Path $engine -Pattern '^SOFTWARE_VERTEXPROCESSING= true' -Quiet)) { throw 'not the software vertex pipeline' }
+          }
           $spew = "$env:LOCALAPPDATA\OutpostFrontier\FLSpew.txt"
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           function RunC($name, $script, $from, $out, $limit) {
@@ -2115,7 +2124,7 @@ jobs:
           }
           RunC 'warm-up' "$PWD\CppSource\OutpostFrontier\oracle\menu_walk.txt" $null "$env:RUNNER_TEMP\tour-warmup" 300
           if ($code -ne '0') { throw 'the C++ client does not run here' }
-          $count = 0; $failed = @(); $limit = if ($env:TOUR -eq 'sky') { 90 } else { 180 }
+          $count = 0; $failed = @(); $limit = if ($env:TOUR -eq 'sky') { 90 } else { 240 }
           foreach ($l in Get-Content "crates\game-app\tests\fixtures\$($env:TOUR)_tour.txt") {
             if ($l.Trim() -eq '' -or $l.TrimStart().StartsWith('#')) { continue }
             $f = $l.Trim() -split '\s+'

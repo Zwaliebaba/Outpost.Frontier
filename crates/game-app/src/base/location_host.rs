@@ -1024,16 +1024,18 @@ impl ClientLocationHost<'_> {
             let object = runtime
                 .props
                 .iter_mut()
-                .chain(runtime.ships.iter_mut().map(|s| &mut s.object))
-                .find(|p| p.instance() == Some(write.instance));
-            if let Some(p) = object {
+                .map(|p| (p, false))
+                .chain(runtime.ships.iter_mut().map(|s| (&mut s.object, true)))
+                .find(|(p, _)| p.instance() == Some(write.instance));
+            if let Some((p, ship)) = object {
                 use super::scene_components::RoomObjectChange;
                 match write.change {
                     RoomObjectChange::Flags(f) => {
                         p.light_group = f.light_group;
                         p.layer = f.layer;
                         p.render = f.render;
-                        p.visible = f.visible;
+                        // A ship's `IsVisible` doesn't read the flag.
+                        p.visible = f.visible && !ship;
                         p.lit = f.lit;
                         p.fog = f.fog;
                         p.running_lights = f.running_lights;
@@ -4033,6 +4035,73 @@ mod tests {
         assert!(!apply(true, true).unlit && !apply(false, true).unlit);
         assert_eq!(apply(true, false).ambient, apply(false, false).ambient);
         assert_ne!(apply(true, false).ambient, apply(true, true).ambient);
+    }
+
+    /// `FObjectShip::IsVisible` and `FDealerShipObject::IsVisible` answer
+    /// false whatever `bVisible` holds, so the room's ambient never reaches
+    /// a ship, not even one whose script sets the flag; its other flags
+    /// follow the script (PT309).
+    #[test]
+    fn a_rooms_ship_takes_no_ambient_light() {
+        use super::super::room_runtime::{RoomShip, load_ship_model};
+        use super::super::scene_components::{RoomObjectChange, RoomObjectFlags, RoomObjectWrite};
+        let source = Nothing;
+        let game = GameData::default();
+        let mut parts = LocationParts::default();
+        let mut sound = Silent::default();
+        let mut reports = Reports::default();
+        let instance = InstanceId::from_index(7);
+        let mut object = load_ship_model(0, b"X/Shipcentre/01", &game, None, &mut reports);
+        object.loaded = Some(crate::engine_instance::LoadedInstance {
+            instance: Some(instance),
+            archetype: None,
+            found: true,
+            missing: false,
+            materials: None,
+        });
+        let mut host = parts.host(&source, &mut sound, None, None, true);
+        host.game = Some(&game);
+        host.create_room_runtime(5, 1, &RoomData::default(), None);
+        let runtime = host.runtimes.get_mut(&5).expect("the room");
+        runtime.ships.push(RoomShip {
+            pad: 0,
+            player: true,
+            archetype: 0,
+            shadow_height: 0.0,
+            frame: Frame::IDENTITY,
+            loadout: Vec::new(),
+            object,
+            equipment: super::super::equip_visuals::EquipVisuals::default(),
+            flames: Vec::new(),
+        });
+        // `st01_01_equip.ini`'s room: ambient 117, 155, 164.
+        let room = [117.0f32, 155.0, 164.0].map(|c| c / 255.0);
+        let ambient = |runtime: &RoomRuntime| {
+            let ship = &runtime.ships[0].object;
+            room_lights::object_ambient(&room_lights::prop_lit_object(ship), room)
+        };
+        assert_eq!(ambient(&host.runtimes[&5]), [0.0; 3]);
+        host.sequences
+            .room_props
+            .borrow_mut()
+            .writes
+            .push(RoomObjectWrite {
+                room: 5,
+                instance,
+                change: RoomObjectChange::Flags(RoomObjectFlags {
+                    light_group: 2,
+                    layer: 1,
+                    render: 0,
+                    visible: true,
+                    lit: true,
+                    fog: false,
+                    running_lights: true,
+                }),
+            });
+        host.apply_room_changes();
+        let ship = &host.runtimes[&5].ships[0].object;
+        assert_eq!((ship.light_group, ship.running_lights), (2, true));
+        assert_eq!(ambient(&host.runtimes[&5]), [0.0; 3]);
     }
 
     /// `GfFogSetOn` asks the "fog" slider: the host answers it anew before
