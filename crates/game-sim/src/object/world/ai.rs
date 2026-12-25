@@ -1108,6 +1108,7 @@ impl AiWorld for World {
             handle,
             event,
         });
+        self.serve_tick_requests();
     }
 
     fn content_answer(&self, h: ObjHandle) -> Option<crate::ai::content::FleeAnswer> {
@@ -1835,6 +1836,10 @@ impl World {
     pub fn ensure_behavior_manager(&mut self, h: ObjHandle) -> bool {
         if self.behavior_managers.contains_key(&h) {
             return true;
+        }
+        // It has one, which is in its tick.
+        if self.ticking == Some(h) {
+            return false;
         }
         self.create_behavior_interface(h, 0)
     }

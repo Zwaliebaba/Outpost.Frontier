@@ -364,6 +364,10 @@ pub fn submit_state(cx: &mut Cx<'_>, flid: u32, op: &BaseOp) -> OpRType {
     let Some(h) = lookup_live(cx, flid) else {
         return OpRType::FOUR;
     };
+    if cx.world.ticking() == Some(h) {
+        cx.logic.own_orders.push(OwnOrder::State(flid, op.clone()));
+        return OpRType::SUCCESS;
+    }
     let data = cx.world.data_arc();
     // `set_content_callback` asks the callback its creation type (record
     // 0008 point 4): Content's object answers by its handle.
@@ -503,6 +507,27 @@ pub fn player_directive(op: &Op) -> Option<Directive> {
     Some(out)
 }
 
+/// An order Content gives a ship from one of its reports, inside the ship's
+/// own behaviour tick: the manager is in its tick, so the order is given
+/// right after it (D852). The answer said that it was taken.
+#[derive(Clone, Debug)]
+pub enum OwnOrder {
+    /// [`submit_state`].
+    State(u32, BaseOp),
+    /// [`submit_directive`].
+    Directive(u32, BaseOp),
+}
+
+/// Gives the [`OwnOrder`]s of the behaviour tick that has just ended.
+pub fn give_own_orders(cx: &mut Cx<'_>) {
+    for order in std::mem::take(&mut cx.logic.own_orders) {
+        match order {
+            OwnOrder::State(ship, op) => submit_state(cx, ship, &op),
+            OwnOrder::Directive(ship, op) => submit_directive(cx, ship, &op),
+        };
+    }
+}
+
 /// `SubmitDirective(Flid, Op)`: a directive for the object.
 ///
 /// 4 for a zero id; 5 for an op that fails [`validate`], a missing object
@@ -533,6 +558,12 @@ pub fn submit_directive(cx: &mut Cx<'_>, flid: u32, op: &BaseOp) -> OpRType {
             return OpRType::INVALID;
         };
         client::set_directive(cx, owner, directive);
+        return OpRType::ACCEPTED;
+    }
+    if cx.world.ticking() == Some(h) {
+        cx.logic
+            .own_orders
+            .push(OwnOrder::Directive(flid, op.clone()));
         return OpRType::ACCEPTED;
     }
     let priority = i32::from_ne_bytes(op.priority.to_ne_bytes());

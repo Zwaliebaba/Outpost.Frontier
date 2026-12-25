@@ -362,6 +362,12 @@ pub struct Logic {
     /// The client oracle's `affect` notes, while it records them
     /// ([`crate::affect_trace`]).
     pub affect_trace: Option<Vec<crate::affect_trace::AffectNote>>,
+    /// The orders Content gave a ship while its behaviour ticked, for the
+    /// tick's end ([`crate::api::ai::OwnOrder`]).
+    pub own_orders: Vec<crate::api::ai::OwnOrder>,
+    /// What stands here while a ship's behaviour tick has the server's
+    /// state ([`crate::world::Hooks`]).
+    pub(crate) stand_in: Option<Box<Logic>>,
 }
 
 /// The 4096-bit map of player vibe ids (`g_VibeBitmap`, `g_VibeBitmapHint`,
@@ -466,6 +472,8 @@ impl Logic {
             motd: Vec::new(),
             stats: ServerStats::default(),
             affect_trace: None,
+            own_orders: Vec::new(),
+            stand_in: None,
         }
     }
 }
