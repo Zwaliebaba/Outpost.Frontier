@@ -42,6 +42,7 @@ console program.
 | `neuron-core` | NeuronCore provides shared engine facilities. |
 | `neuron-client` | NeuronClient provides the client engine. |
 | `neuron-server` | NeuronServer provides the server engine. |
+| `lua32-compiler` | Compiles the Lua 3.2 subset of the scene scripts, for `xtask` and tests. |
 | `xtask` | Workspace tooling, run as `cargo xtask`. |
 
 ```text
@@ -53,19 +54,23 @@ OutpostServer.exe ─────> GameLogic
 ```
 
 The executable links GameLogic to host the server in-process for single
-player. Edges appear in the manifests as the code that needs them is ported;
-`cargo xtask check-policy` rejects any edge outside this graph.
+player. `cargo xtask check-policy` rejects any edge outside this graph.
+`lua32-compiler` stands beside it: only `xtask` and NeuronClient's tests use
+it.
 
-NeuronCore already holds the ported Phase 1 modules: `hash`, `id`, `num`,
-`msvcrt`, `rng`, `ini`, `utf`, `vfs`, `math`, `diag`, `time`, `util`,
-`catalog` and `net`. `cargo xtask` offers `check-policy` (crate graph,
-legacy APIs, unsafe placement, comparisons no workflow runs), `ini` (list INI files through the ported
-reader) and `catalog` (build the text catalogs from `outdir/data/text/`).
+`cargo xtask` offers `check-policy` (crate graph, legacy APIs, unsafe
+placement, comparisons no workflow runs), `check-imports` (the libraries the
+release executables import), `ini` (list INI files through the ported
+reader), `catalog` (build the text catalogs from `outdir/data/text/`),
+`shaders` (compile the renderer's shaders) and `thn-decompile` (a scene
+script as text).
 
 ## Migration from C++
 
 `CppSource/` holds the C++ code base being migrated. The plan, decisions and
-per-library status are in [design/](design/README.md). To build the C++ as
+per-library status are in [design/](design/README.md). Single player and
+playing with others both run in the port; the work is in Phase 6 of 7 and
+paused by the owner since 2026-12-25. To build the C++ as
 the reference, follow [design/reference-build.md](design/reference-build.md).
 
 The [port map](design/port-map.md) assigns the C++ subsystems to their Rust
