@@ -5596,13 +5596,19 @@ fn two_players_reach_for_a_destroyed_ships_loot() {
                     game_logic::api::player::adjust_cash(cx, id, 2_000_000).unwrap();
                 }
             }
-            // The containers with their contents, the same everywhere.
+            // The ships the two destroyed. Others fight in the system too, and
+            // what those drop is no part of this: a client hears of a
+            // container only from 2500 m on.
+            let targets = std::cell::RefCell::new(Vec::new());
+            // Their containers with the contents, the same everywhere.
             let floating = |ann: &Game<'_, '_>, bob: &Game<'_, '_>| {
                 let look = |w: &World| {
                     let objects = w.objects_in(create_id(b"he01")).into_iter();
                     let objects = objects.filter_map(|h| w.get(h));
                     let loot = objects.filter_map(|o| match &o.data {
-                        KindData::Loot(l) => Some((o.simple.id, l.contents_arch, l.units)),
+                        KindData::Loot(l) if targets.borrow().contains(&l.owner_id) => {
+                            Some((o.simple.id, l.contents_arch, l.units))
+                        }
                         _ => None,
                     });
                     loot.collect::<Vec<_>>()
@@ -5614,7 +5620,7 @@ fn two_players_reach_for_a_destroyed_ships_loot() {
                 (own[0] == served && own[1] == served).then_some(served)
             };
             let mut loot = Vec::new();
-            for _ in 0..6 {
+            for _ in 0..20 {
                 let players = [ann.ship(), bob.ship()];
                 let objects = &ann.cx.core.link.as_ref().unwrap().receiver.objects;
                 let ids = objects.bucket(ClientObjectKind::Ship).map(|(_, o)| o.id);
@@ -5623,6 +5629,7 @@ fn two_players_reach_for_a_destroyed_ships_loot() {
                     .filter(|id| !players.contains(id))
                     .min_by(|a, b| far(a).total_cmp(&far(b)));
                 let target = nearest.expect("traffic at the base");
+                targets.borrow_mut().push(target);
                 for shots in 0..200 {
                     let world = ann.cx.core.session.as_ref().unwrap().world_ref();
                     let Some(ship) = world.find(target).and_then(|h| world.get(h)) else {
