@@ -59,16 +59,17 @@ oracle job then shows whether the C++ agrees.
 | --- | --- | --- |
 | Vectors from synthetic input (no game content) | Committed under each crate's `tests/vectors/` | Yes |
 | Small synthetic fixtures written for the tests (hand-made UTF archives, INI files, meshes) | Committed under `tests/fixtures/` | Yes |
-| The original `DATA` and `EXE` trees | Committed in `outdir/` (decision O15); tests take the folder from `OUTPOST_DATA_DIR` | Not yet |
-| Dumps and vectors made from the original data | Produced when the test runs, never committed; the oracle's dumps in `OUTPOST_ORACLE_DIR` | Not yet |
+| The original `DATA` and `EXE` trees | Committed in `outdir/` (decision O15); tests take the folder from `OUTPOST_DATA_DIR` | Yes, in the workflows "Data dumps" and "Client oracle trial" |
+| Dumps and vectors made from the original data | Produced when the test runs, never committed; the oracle's dumps in `OUTPOST_ORACLE_DIR` | Yes, in the same workflows; they stay on the runner |
 
 Tests that need the last two are skipped with a printed notice when the
 variables are unset. They run a package's full set and write a short result
 file that is attached to the pull request closing the package; for P1.2
 this is the `data_dump` test after `Oracle.exe dump`
-([reference-build.md](reference-build.md) section 7). Since decision O15 the data is in the
-repository, so CI's oracle job can run these dumps itself; until it does,
-they run on the owner's machine.
+([reference-build.md](reference-build.md) section 7). CI makes the dumps and
+the runs itself since decision O15 put the data in the repository;
+[oracle-coverage.md](oracle-coverage.md) lists every comparison and where it
+runs.
 
 ## Test kinds
 
@@ -85,6 +86,9 @@ they run on the owner's machine.
 
 ## CI
 
+State of 2026-12-25; the load test's workflow (`load.yml`) is described in
+P6.2's row of the [README](README.md).
+
 | Job | Target | Steps |
 | --- | --- | --- |
 | Windows (existing) | `x86_64-pc-windows-msvc` | format check, clippy with warnings denied, tests, release build of both executables |
@@ -92,6 +96,11 @@ they run on the owner's machine.
 | Policy (added in P0.1) | — | `cargo-deny`; a scan that fails on legacy API names, `asm!`, or `unsafe` outside the permitted modules |
 | Oracle (added in P0.4) | `Win32` C++ build | builds `CppSource/Oracle`, runs it on the committed inputs and fails unless its output equals the committed vectors byte for byte (`neuron-core`'s, and from P2.2 `game-sim`'s, which the harness writes to a `game-sim` subdirectory; the protocol suites encode every packet and decode the bytes again with the C++ decoder, `protocol_decode_*.jsonl`); runs the `game-sim` mode on `crates/game-sim/tests/fixtures/oracle` (P2.1) and compares game-sim's vectors once both have written; runs the `neuron-client` mode on `crates/neuron-client/tests/fixtures/oracle` (P4.14: the Lua state after scene-script buffers, through the reference's Lua 3.2) and compares neuron-client's vectors; runs the data-dump mode on a synthetic installation; builds the eight resource DLLs and compares every string and card with the catalogs `cargo xtask catalog` builds (P1.6; that dump is game text and is not uploaded); removed in P7.3 |
 | Data dumps (added for Gate G1) | `Win32` C++ build, original data | `.github/workflows/data.yml`, nightly, on pushes to `main` and on demand: `Oracle.exe dump` over `outdir/` (decision O15), then every `data_dump_<kind>` test compares the port with it. Kinds: `ini`, `utf`, `sur`, `anim`, `fx`, `texture`, `material`, `mesh`, `dfm`, `scene`, `scene_eval`; and for the game databases of P2.1, loaded from the `[Data]` list of `EXE/OutpostFrontier.ini` (`crates/game-sim/tests/data_dump.rs`): `constants`, `goods`, `loadouts`, `reputation`, `archetypes`, `universe`, `bases`, `fuses`, `characters`, `vibes`, `asteroid_fields`; for the scene scripts of P4.14 (`crates/neuron-client/tests/data_dump.rs`): `thn`. Then every scenario in `CppSource/Oracle/scenarios` through `Oracle.exe sim --runs 3` (P2.3, [reference-build.md](reference-build.md) section 10) and the replay of their PSIs (`sim_replay`). The dumps and records stay on the runner; only the summaries are kept |
+| Client oracle (`client-oracle.yml`, added in Phase 5) | `Win32` C++ client, the port's executable, original data | on pushes that change the client or the simulation and on demand: both clients run the same scripts, then every record, window tree, sound call and picture is compared ([reference-build.md](reference-build.md) section 8). A branch leaves out the runs its list does not name; main takes all. On Sundays the port's two-hour soak alone (P6.6); on a dispatch with `sky` or `bases` the sky tour or the base tour alone |
+| Features (`build.yml`; `features.yml`) | the runner's native target | lints and tests with the port-only features all off and all on in every pull request, the other combinations every night when main changed (Gate G6.4) |
+| Real clients (`g62.yml`) | Windows | two `OutpostFrontier.exe` on one `OutpostServer.exe` (Gate G6.2), every night when main changed and on pull requests that touch it |
+| Multiplayer soak (`mp-soak.yml`) | Windows | by hand: two real clients for an hour or longer on a real server, and the memory of all three (P6.6) |
+| Legacy scan of the executables (in the Windows job) | the release build | `cargo xtask check-imports` (P6.7) |
 
 ## Definition of done for a work package
 
@@ -122,6 +131,10 @@ difference:
 The owner reviews the register at every gate and signs it off at P7.1.
 
 ## Gates
+
+G0 to G4 are passed. G5 and G6 are open: what is left of each is in the
+[README](README.md)'s rows "Phase 5", "Phase 6" and "Gate G6.1" to "G6.7"
+(Phase 6, paused by the owner 2026-12-25).
 
 | Gate | Evidence |
 | --- | --- |
