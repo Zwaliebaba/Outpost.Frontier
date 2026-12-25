@@ -1467,6 +1467,7 @@ where
         numbered_buffers: engine.numbered_buffers as u64,
         animations: engine.animations as u64,
         sounds: engine.sounds as u64,
+        effects: engine.effects as u64,
         ..Default::default()
     }
 }

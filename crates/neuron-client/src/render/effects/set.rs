@@ -410,6 +410,19 @@ impl<K: SpaceEffect> EffectSet<K> {
         left
     }
 
+    /// Every effect destroyed, whoever still holds a reference: the space
+    /// state's end, after which no holder is left (`EffectTypeListKillAll`
+    /// and the objects' destructors before it).
+    pub fn destroy_all(&mut self, fx: &mut dyn ParticleHost) {
+        for mut effect in std::mem::take(&mut self.effects).into_iter().flatten() {
+            effect.destroy(fx);
+        }
+        self.free.clear();
+        for bucket in &mut self.buckets {
+            bucket.clear();
+        }
+    }
+
     /// `EffectTypeListLink`: a live, unlinked effect goes to the front of
     /// its type's bucket with a reference.
     ///

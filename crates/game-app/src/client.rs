@@ -7544,8 +7544,8 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // (`space_state.cpp:1248`).
         cx.core.nn_screen_up = false;
         cx.core.services.borrow_mut().nn_screen_up = false;
-        let system = self.app.as_ref().map(|app| app.system);
-        self.app = None;
+        let app = self.app.take();
+        let system = app.as_ref().map(|app| app.system);
         // `GateTunnelsClear`: the tunnels go with the space state.
         cx.core.gate_tunnels.tunnels.clear();
         if let Some(link) = cx.core.link.as_mut() {
@@ -7572,6 +7572,27 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
         // under the same id among them) are the only ones (PT59).
         if let Some(link) = cx.core.link.as_mut() {
             link.receiver.objects.clear_except(&[]);
+        }
+        // What the objects' destructors stop and release, and the effects'
+        // lists after them (PT316).
+        if let (Some(mut app), Some(link), Some(session)) =
+            (app, cx.core.link.as_mut(), cx.core.session.as_deref_mut())
+        {
+            let options = crate::effect_spawn::SpawnOptions {
+                effects: cx.interface.game_option(crate::space_effects::OPT_EFFECTS) != 0,
+                particles: cx
+                    .interface
+                    .game_option(crate::space_effects::OPT_PARTICLES)
+                    != 0,
+            };
+            cx.interface.with_fx(&mut |fx| {
+                space_state::end_effects(
+                    &mut app,
+                    link,
+                    session.world(),
+                    space_state::WeaponsFrame { options, fx },
+                );
+            });
         }
         if let Some(session) = cx.core.session.as_deref_mut() {
             session.world().keep_client_lights(None);
@@ -7609,6 +7630,14 @@ impl<I: Interface, C: Clock> Environment<ClientContext<'_, I, C>> for SpaceEnvir
             &cx.core.events,
         );
         sync_turret_face(&mut self.turret_face_active, None, &cx.core.events);
+        // `~HUD_Receiver`: its channels' lines and their ducking.
+        if let Some(mut slots) = cx.interface.ui().and_then(|ui| {
+            let node = crate::hud::receiver::find(ui)?;
+            let r = ui.widget_mut::<crate::hud::receiver::HudReceiver>(node)?;
+            Some(std::mem::take(&mut r.slots))
+        }) {
+            with_client_sounds(cx, &mut |s| slots.end(s));
+        }
         // `HudElementListShutdown`: every element and its windows deleted.
         if let Some(mut hud) = self.hud.take()
             && let Some(ui) = cx.interface.ui()

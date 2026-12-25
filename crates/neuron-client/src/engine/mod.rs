@@ -646,6 +646,8 @@ pub struct Kept {
     pub animations: usize,
     /// The sound sources.
     pub sounds: usize,
+    /// The particle systems.
+    pub effects: usize,
 }
 
 /// The client engine. `B` is the render backend.
@@ -1336,6 +1338,7 @@ impl<B: Backend + 'static> Engine<B> {
             numbered_buffers: vertex + index,
             animations: shading.animations.as_ref().map_or(0, |a| a.live()),
             sounds: usize::try_from(self.sound.client.alive()).unwrap_or(0),
+            effects: self.effects.iter().count(),
         }
     }
 
