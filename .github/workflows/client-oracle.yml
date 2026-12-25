@@ -38,7 +38,12 @@ on:
         default: false
       sky:
         # Alone: the usual port runs and comparisons are skipped.
-        description: Only the sky tour, one place in every system (job sky-tour)
+        description: Only the sky tour, one place in every system (job tour)
+        type: boolean
+        default: false
+      bases:
+        # Alone, as the sky tour; asked for with it, the sky tour runs.
+        description: Only the base tour, the rooms of 14 bases (job tour)
         type: boolean
         default: false
   push:
@@ -62,8 +67,8 @@ on:
 
 concurrency:
   # The weekly soak has a queue of its own: a queue keeps one waiting run, so in main's a merge
-  # would drop the soak, or two hours of soak the merges' runs. The sky tour the same.
-  group: client-oracle-${{ github.event_name == 'schedule' && 'weekly-soak' || inputs.sky && format('sky-{0}', github.ref) || github.ref }}
+  # would drop the soak, or two hours of soak the merges' runs. Each of the tours the same.
+  group: client-oracle-${{ github.event_name == 'schedule' && 'weekly-soak' || inputs.sky && format('sky-{0}', github.ref) || inputs.bases && format('bases-{0}', github.ref) || github.ref }}
   # A branch's newer push replaces its run. A run on main finishes, queued behind the
   # one before it (as Rust CI and the data run do): with merges every few minutes and a
   # run of 45 minutes, cancelling on main left no merge commit judged (O60, 2026-11-30).
@@ -156,8 +161,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The weekly soak needs group 1 only, which runs n1, and so does the sky tour (sun1).
-        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.sky) && '[1]' || '[1, 2, 3, 4]') }}
+        # The weekly soak needs group 1 only, which runs n1, and so do the tours (sun1, nb1).
+        group: ${{ fromJSON((github.event_name == 'schedule' || inputs.sky || inputs.bases) && '[1]' || '[1, 2, 3, 4]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1239,7 +1244,7 @@ jobs:
       - name: Compare the port's client with the C++ client
         # Run port against run w (both on a fresh user folder): keymap.jsonl whole, the IClient
         # lines of frame 0 (the single-player login), and session.jsonl's display and seed records.
-        if: ${{ always() && github.event_name != 'schedule' && !inputs.sky }}
+        if: ${{ always() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases }}
         shell: pwsh
         run: |
           $root = "$env:RUNNER_TEMP\oracle-out"
@@ -1271,7 +1276,7 @@ jobs:
         # mask names its divergence row and the step prints the fields it hid per row (decision
         # O53 (4)). The text windows' font-dependent heights are compared exactly: both clients
         # draw Agency FB in Arial on the runner (O29, O59), and compare::PORT_RUN_TOLERANCES is empty.
-        if: ${{ always() && github.event_name != 'schedule' && !inputs.sky }}
+        if: ${{ always() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases }}
         shell: pwsh
         env:
           OUTPOST_CLIENT_ORACLE_FRESH_DIR: ${{ runner.temp }}\oracle-out\w
@@ -1287,7 +1292,7 @@ jobs:
     # the build job before the shards could start).
     name: Compare the port's data with the C++ runs
     needs: client
-    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -1518,7 +1523,7 @@ jobs:
     # focus or the CPUs. The five-minute limit a run and the per-run log are the step's own.
     name: Port runs, shard ${{ matrix.shard }}
     needs: client
-    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky && needs.client.outputs.shards != '' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases && needs.client.outputs.shards != '' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 115
     strategy:
@@ -1947,17 +1952,21 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  sky-tour:
-    # The sky of every system (game-app's tests/fixtures/sky_tour.txt), on a dispatch that asks for
-    # it: one short run a place in both clients, one after another on one runner, from run sun1's
-    # user folder with the system, the position and the turn of its newest save rewritten (no save is
-    # committed, decision O15). game-app's tests/sky_tour.rs compares the pictures; its report goes to
-    # the run's summary. About 17 seconds a run, some 35 minutes for both clients' runs without a cache.
-    name: Sky tour
+  tour:
+    # The sky of every system (game-app's tests/fixtures/sky_tour.txt) or the rooms of a part of the
+    # bases (base_tour.txt), on a dispatch that asks for it: one short run a place in both clients, one
+    # after another on one runner, from the user folder of run sun1 or nb1 with the place in its newest
+    # save rewritten (no save is committed, decision O15). game-app's tests/sky_tour.rs or base_tour.rs
+    # compares the pictures; its report goes to the run's summary. The sky takes about 17 seconds a run,
+    # some 50 minutes for both clients' runs without a cache; a base is estimated at 50 seconds a run.
+    name: ${{ inputs.sky && 'Sky tour' || 'Base tour' }}
     needs: client
-    if: ${{ !cancelled() && inputs.sky && needs.client.outputs.shards != '' }}
+    if: ${{ !cancelled() && (inputs.sky || inputs.bases) && needs.client.outputs.shards != '' }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 150
+    env:
+      # The tour's list, scripts, test and folder all go by this name.
+      TOUR: ${{ inputs.sky && 'sky' || 'base' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -2001,27 +2010,37 @@ jobs:
           (Get-Content $intro) -replace '^bDrawScripts\s*=\s*true', 'bDrawScripts = false' | Set-Content $intro
       - name: Download the port's run folder
         # The port runs' stage: the build job's run folder with the port's executable
-        # (OutpostFrontierPort.exe), run sun1's starting user folder and the registry key the C++
+        # (OutpostFrontierPort.exe), the starting user folders of the C++ runs and the registry key those
         # runs left.
         uses: ./.github/actions/download-runs
         with:
           artifact: client-oracle-stage
           path: ${{ runner.temp }}/stage
       - name: Write each place's user folder
-        # sky\start\<run>: sun1's starting folder with its save moved to the place and without its
-        # story mission, as FreeSave leaves it out: Mission 1A's four ships would come along and
-        # stand at their old coordinates in every system. Both clients' runs start from it.
+        # <tour>\start\<run>. The sky: sun1's starting folder with its save moved to the place and
+        # without its story mission, as FreeSave leaves it out: Mission 1A's four ships would come along
+        # and stand at their old coordinates in every system. The bases: nb1's, whose save lies in the
+        # first base, docked at the line's base with the new player's ship and without the story, as
+        # BaseFreeSave does it, at the owner's options. Both clients' runs start from it.
         shell: pwsh
         run: |
-          $sky = "$env:RUNNER_TEMP\sky"
-          $from = "$env:RUNNER_TEMP\stage\oracle-out\sun1\user-start"
-          if (-not (Test-Path $from)) { throw 'no user folder of run sun1' }
-          foreach ($l in Get-Content crates\game-app\tests\fixtures\sky_tour.txt) {
+          $root = "$env:RUNNER_TEMP\$env:TOUR"
+          $source = if ($env:TOUR -eq 'sky') { 'sun1' } else { 'nb1' }
+          $from = "$env:RUNNER_TEMP\stage\oracle-out\$source\user-start"
+          if (-not (Test-Path $from)) { throw "no user folder of run $source" }
+          $ship = @(); $template = ''
+          foreach ($line in Get-Content "$env:RUNNER_TEMP\run\newplayer.fl") {
+            if ($line -match '^\s*\[(.+)\]') { $template = $Matches[1] }
+            if ($template -eq 'Player' -and $line -match '^\s*(ship_archetype|equip|cargo)\s*=') { $ship += $line.Trim() }
+          }
+          foreach ($l in Get-Content "crates\game-app\tests\fixtures\$($env:TOUR)_tour.txt") {
             if ($l.Trim() -eq '' -or $l.TrimStart().StartsWith('#')) { continue }
+            # The third field is the position in space or the base; the fourth the turn or the rooms' number.
             $name, $system, $pos, $turn = ($l.Trim() -split '\s+')[0..3]
-            $user = "$sky\start\$name"
+            $user = "$root\start\$name"
             New-Item -ItemType Directory -Force (Split-Path $user) | Out-Null
             Copy-Item $from $user -Recurse -Force
+            if ($env:TOUR -eq 'base') { Copy-Item crates\game-app\tests\fixtures\owner_perf_options.ini "$user\PerfOptions.ini" -Force }
             $save = Get-ChildItem $user -Recurse -Filter 'AutoSave.fl' | Select-Object -First 1
             if (-not $save) { throw "${name}: no AutoSave.fl" }
             $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnRandEncSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
@@ -2030,37 +2049,44 @@ jobs:
               if ($line -match '^\s*\[(.+)\]') { $section = $Matches[1] }
               if ($section -match $drop) { continue }
               if ($section -ne 'Player') { $line }
+              elseif ($env:TOUR -eq 'base') {
+                if ($line -match '^\s*system\s*=') { "system = $system"; $ship; $set++ }
+                elseif ($line -match '^\s*base\s*=') { "base = $pos"; $set++ }
+                elseif ($line -match '^\s*last_base\s*=') { "last_base = $pos" }
+                elseif ($line -notmatch '^\s*(ship_archetype|equip|cargo)\s*=') { $line }
+              }
               elseif ($line -match '^\s*system\s*=') { "system = $system"; $set++ }
               elseif ($line -match '^\s*pos\s*=') { "pos = $pos"; $set++ }
               elseif ($line -match '^\s*rotate\s*=') { "rotate = $turn"; $set++ }
               else { $line }
             }
-            if ($set -ne 3) { throw "${name}: $set of system, pos and rotate in the save's [Player]" }
+            $need = if ($env:TOUR -eq 'sky') { 3 } else { 2 }
+            if ($set -ne $need) { throw "${name}: $set of the place's $need lines in the save's [Player]" }
             $lines += '[StoryInfo]', 'ship_bought = false', 'Mission = No_Mission', 'MissionNum = 4', 'delta_worth = 100000000.000000', 'debug = 0', ''
             $lines | Set-Content -Encoding ascii $save.FullName
             # The newest save is the one the script loads.
             $save.LastWriteTime = Get-Date
           }
-          Write-Host "$(@(Get-ChildItem "$sky\start" -Directory).Count) places"
+          Write-Host "$(@(Get-ChildItem "$root\start" -Directory).Count) places"
       - name: Restore the C++ client's tour
         # A cache of its own: a change of the tour leaves the four groups' runs alone. Raise the
         # v-number when the steps above or the next one change what a run does.
-        id: cpp-sky
+        id: cpp-tour
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-sky-v2-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/sky_tour.txt', 'crates/game-app/tests/fixtures/sky_tour/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
-          path: ${{ runner.temp }}/sky/cpp
+          key: client-oracle-${{ env.TOUR }}-v2-${{ hashFiles('CppSource/**', format('crates/game-app/tests/fixtures/{0}_tour.txt', env.TOUR), format('crates/game-app/tests/fixtures/{0}_tour/**', env.TOUR), 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          path: ${{ runner.temp }}/${{ env.TOUR }}/cpp
       - name: Run the C++ client's tour
         # A warm-up first (menu_walk.txt from a fresh per-user state), as in the save-interchange
-        # job. A run that has not ended after 90 seconds is killed and the tour goes on: the report
-        # names the pictures it did not take.
-        if: ${{ steps.cpp-sky.outputs.cache-hit != 'true' }}
+        # job. A run that has not ended after 90 seconds (a base's: 180) is killed and the tour goes on:
+        # the report names the pictures it did not take.
+        if: ${{ steps.cpp-tour.outputs.cache-hit != 'true' }}
         timeout-minutes: 60
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           . "$PWD\.github\scripts\cpp_window.ps1"
-          $run = "$env:RUNNER_TEMP\run"; $sky = "$env:RUNNER_TEMP\sky"
+          $run = "$env:RUNNER_TEMP\run"; $root = "$env:RUNNER_TEMP\$env:TOUR"
           $spew = "$env:LOCALAPPDATA\OutpostFrontier\FLSpew.txt"
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           function RunC($name, $script, $from, $out, $limit) {
@@ -2087,14 +2113,14 @@ jobs:
             if ("$code" -ne '0' -and (Test-Path $spew)) { Get-Content $spew -Tail 20 | Write-Host }
             $script:code = "$code"
           }
-          RunC 'warm-up' "$PWD\CppSource\OutpostFrontier\oracle\menu_walk.txt" $null "$env:RUNNER_TEMP\sky-warmup" 300
+          RunC 'warm-up' "$PWD\CppSource\OutpostFrontier\oracle\menu_walk.txt" $null "$env:RUNNER_TEMP\tour-warmup" 300
           if ($code -ne '0') { throw 'the C++ client does not run here' }
-          $count = 0; $failed = @()
-          foreach ($l in Get-Content crates\game-app\tests\fixtures\sky_tour.txt) {
+          $count = 0; $failed = @(); $limit = if ($env:TOUR -eq 'sky') { 90 } else { 180 }
+          foreach ($l in Get-Content "crates\game-app\tests\fixtures\$($env:TOUR)_tour.txt") {
             if ($l.Trim() -eq '' -or $l.TrimStart().StartsWith('#')) { continue }
             $f = $l.Trim() -split '\s+'
-            $script = "$PWD\crates\game-app\tests\fixtures\sky_tour\$($f[4])"
-            RunC $f[0] $script "$sky\start\$($f[0])" "$sky\cpp\$($f[0])" 90
+            $script = "$PWD\crates\game-app\tests\fixtures\$($env:TOUR)_tour\$($f[4])"
+            RunC $f[0] $script "$root\start\$($f[0])" "$root\cpp\$($f[0])" $limit
             $count++
             if ($code -ne '0') { $failed += "$($f[0]) ($code)" }
           }
@@ -2104,11 +2130,11 @@ jobs:
           if ($failed.Count -gt 10) { exit 1 }
           $global:LASTEXITCODE = 0
       - name: Save the C++ client's tour
-        if: ${{ success() && steps.cpp-sky.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.cpp-tour.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          key: ${{ steps.cpp-sky.outputs.cache-primary-key }}
-          path: ${{ runner.temp }}/sky/cpp
+          key: ${{ steps.cpp-tour.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/${{ env.TOUR }}/cpp
       - name: Run the port's tour
         # As the port runs' shards run it: the stage's run folder with the data junction and the
         # stage's registry key; three minutes a run.
@@ -2121,20 +2147,20 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           . "$PWD\.github\scripts\port_window.ps1"
-          $run = "$env:RUNNER_TEMP\stage\run"; $sky = "$env:RUNNER_TEMP\sky"
+          $run = "$env:RUNNER_TEMP\stage\run"; $root = "$env:RUNNER_TEMP\$env:TOUR"
           $exe = "$run\OutpostFrontierPort.exe"
           if (-not (Test-Path $exe)) { throw 'no port executable' }
           if (-not (Test-Path "$run\data")) { New-Item -ItemType Junction -Path "$run\data" -Target "$PWD\outdir\data" | Out-Null }
           if (Test-Path "$env:RUNNER_TEMP\stage\registry.reg") { reg import "$env:RUNNER_TEMP\stage\registry.reg"; Write-Host "registry key imported: exit $LASTEXITCODE" }
           $user = "$env:USERPROFILE\Documents\My Games\OutpostFrontier"
           $count = 0; $failed = @()
-          foreach ($l in Get-Content crates\game-app\tests\fixtures\sky_tour.txt) {
+          foreach ($l in Get-Content "crates\game-app\tests\fixtures\$($env:TOUR)_tour.txt") {
             if ($l.Trim() -eq '' -or $l.TrimStart().StartsWith('#')) { continue }
             $f = $l.Trim() -split '\s+'; $name = $f[0]
-            $script = "$PWD\crates\game-app\tests\fixtures\sky_tour\$($f[4])"; $out = "$sky\port\$name"
+            $script = "$PWD\crates\game-app\tests\fixtures\$($env:TOUR)_tour\$($f[4])"; $out = "$root\port\$name"
             Remove-Item $user -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force (Split-Path $user), $out | Out-Null
-            Copy-Item "$sky\start\$name" $user -Recurse -Force
+            Copy-Item "$root\start\$name" $user -Recurse -Force
             [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(0, 0)
             $start = Get-Date
             $p = Start-Process -FilePath $exe -ArgumentList '+oracle', "`"$script`"", "`"$out`"" -WorkingDirectory $run -PassThru -RedirectStandardOutput "$out\stdout.txt" -RedirectStandardError "$out\stderr.txt"
@@ -2161,26 +2187,26 @@ jobs:
       - name: Guard the comparisons
         if: ${{ !cancelled() }}
         uses: ./.github/actions/compare-guard
-      - name: Compare the skies
+      - name: Compare the pictures
         if: ${{ !cancelled() }}
         shell: pwsh
         env:
-          OUTPOST_SKY_TOUR_ROOT: ${{ runner.temp }}\sky
+          OUTPOST_TOUR_ROOT: ${{ runner.temp }}\${{ env.TOUR }}
         run: |
-          cargo test --locked -p game-app --test sky_tour -- --nocapture
+          cargo test --locked -p game-app --test "$($env:TOUR)_tour" -- --nocapture
           $code = $LASTEXITCODE
-          $report = "$env:RUNNER_TEMP\sky\report\report.md"
+          $report = "$env:RUNNER_TEMP\$env:TOUR\report\report.md"
           if (Test-Path $report) { Get-Content $report | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
           if ($code -ne 0) { exit $code }
       - name: Upload the pictures and the records
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: client-oracle-sky-tour
+          name: client-oracle-${{ env.TOUR }}-tour
           path: |
-            ${{ runner.temp }}/sky/report
-            ${{ runner.temp }}/sky/*/*/*.jsonl
-            ${{ runner.temp }}/sky/*/*/*.txt
+            ${{ runner.temp }}/${{ env.TOUR }}/report
+            ${{ runner.temp }}/${{ env.TOUR }}/*/*/*.jsonl
+            ${{ runner.temp }}/${{ env.TOUR }}/*/*/*.txt
           retention-days: 14
           if-no-files-found: warn
 
@@ -2197,7 +2223,7 @@ jobs:
     # beside the port runs' shards.
     name: Save interchange, the C++ client on the port's saves
     needs: client
-    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 90
     steps:
@@ -2453,7 +2479,7 @@ jobs:
     # every shard's runs added; then the summary and the trial's artifact.
     name: Compare the port runs with the C++ client
     needs: [client, port-runs, save-interchange]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && !inputs.sky && !inputs.bases }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
     steps:
