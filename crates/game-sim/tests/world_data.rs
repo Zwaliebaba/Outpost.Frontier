@@ -2494,6 +2494,53 @@ fn a_marked_ship_and_dock_are_handed_over_at_the_unload() {
     assert!(world.physics(system).is_none(), "gone with the last");
 }
 
+/// PT324: the client hears of an item shot off a ship after the server has
+/// unloaded the system (the shot fell in the tick the player landed in).
+/// The piece comes off the ship the client still holds; the system stays
+/// unloaded, so that the next entry starts it whole and a ship can launch.
+#[test]
+fn a_piece_that_comes_off_after_the_unload_leaves_the_system_unloaded() {
+    let config = WorldConfig {
+        single_player: true,
+        client_hand_over: true,
+        ..WorldConfig::default()
+    };
+    let Some(mut world) = support::world::world(config) else {
+        println!("outdir/ is missing: nothing to unload");
+        return;
+    };
+    let system = create_id(b"he01");
+    world.load_system(system);
+    let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    let id = world.get(ship).expect("the ship").simple.id;
+    let gun = world.unguided_guns(ship)[0];
+    world.hold_for_client(ship);
+    world.unload_system(system);
+    let held = world.held_handle(id).expect("the ship is held");
+
+    let mut list = game_sim::object::damage::DamageList::default();
+    list.add_damage_entry(gun, 0.0, game_sim::equip::Fate::Separated);
+    let (separations, _) = world.client_destroy_equipment(held, &list);
+    assert_eq!(separations.len(), 1, "the gun comes off");
+    let piece = separations[0].piece;
+    assert!(world.body(piece).is_some(), "a piece that drifts");
+    assert!(!world.system_loaded(system), "the system stays unloaded");
+
+    // The space state's end: its pieces, then what it held.
+    world.retire_client_object(piece);
+    world.reap();
+    assert!(world.get(piece).is_none(), "the piece goes");
+    world.release_all_held();
+    assert!(world.physics(system).is_none(), "gone with the last");
+
+    // The next entry.
+    world.load_system(system);
+    assert!(world.physics(system).is_some(), "started again");
+    let next = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
+    assert!(world.body(next).is_some(), "a ship launches");
+    assert_eq!(world.objects_in(system), vec![next]);
+}
+
 /// PT200: a ship whose landing the server announced is gone for the server
 /// and its NPCs at the server's destroy, but stays in the client's list,
 /// which the player's ship scans: that ship keeps it as contact and as

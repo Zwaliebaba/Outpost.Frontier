@@ -1219,13 +1219,12 @@ impl World {
         if let Some(i) = instance {
             self.instances.insert(i, h);
         }
-        self.systems
-            .entry(system)
-            .or_default()
-            .lists
-            .entry(TickList::of(kind))
-            .or_default()
-            .push(h);
+        // After the unload only the client makes objects there, pieces of the
+        // ships it still holds, and frees them itself. The system stays
+        // unloaded: its next load starts the physics world (PT324).
+        if let Some(sys) = self.systems.get_mut(&system) {
+            sys.lists.entry(TickList::of(kind)).or_default().push(h);
+        }
         h
     }
 
