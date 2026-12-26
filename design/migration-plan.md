@@ -524,6 +524,10 @@ as their Phase 5 work and G5 items are done; stream D finishes Phase 5's
 carry-over (the rows G5.5 moves, the owner's play-test findings) before
 P6.6 and P6.7. Each stream keeps its divergence range.
 
+**Paused by the owner 2026-12-25**, with most packages on main and Gate G6
+open; the [README](README.md)'s progress table has each package's and each
+gate item's state, [resume.md](resume.md) the order after the pause.
+
 | ID | Work | Size | Stream |
 | --- | --- | --- | --- |
 | P6.0 | Multiplayer oracle spike, first: can the C++ client and the C++ server (`OutpostServer` with `RemoteServer` over DirectPlay on loopback, which the runner already enables for the login manager) play a scripted multiplayer session on the Windows runner, with each client's tree dumps and IClient log recorded? The answer decides G6.2's comparison | S | A |
@@ -600,8 +604,10 @@ runs P7.0's live-only comparisons.
 - `CppSource/` is frozen. The only permitted changes are build fixes and
   oracle instrumentation from Phase 0. The recorded exceptions are the
   plain-text save writer (decision O12) the directory `FindFirst` fix
-  (decision O14), the costume hash in `SetRellan` (decision O17) and the
-  zero-filled `BuildOrientationBasis` result (decision O24).
+  (decision O14), the costume hash in `SetRellan` (decision O17), the
+  zero-filled `BuildOrientationBasis` result (decision O24), the three data
+  names in code literals (decision O30), the voice archive path (decision
+  O31) and the windowed reference client (decision O72).
 - One work package is one or more pull requests against the owning crate.
   Each updates the ledger.
 - Unknown fields in the reconstruction (about 11,000) are carried as

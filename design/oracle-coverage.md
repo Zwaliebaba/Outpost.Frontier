@@ -1,14 +1,14 @@
 # What the oracle comparisons rest on
 
 Draft of the coverage statement of P7.0 (decision O65 (3)), taken from main
-on 2026-12-23 and checked against the tests on 2026-12-24 (stream D). It
-lists every comparison of the port with the C++ and says whether committed
-vectors pin it, or whether only a run of the C++ on the data checks it; then
-what is tested in the port alone, what was compared by reading only, and
-what by nothing. It is the input to
-P7.4: what is pinned stays as it is when `CppSource/` goes; what is live only
-moves to the job that builds the C++ from the tag `cpp-reference-final`.
-Nothing of phase 7 starts with this page.
+on 2026-12-23 and last checked against the tests on 2026-12-25, with main
+12eec8d92 (stream D; Phase 6 is paused since that day). It lists every comparison of the port with the C++ and
+says whether committed vectors pin it, or whether only a run of the C++ on
+the data checks it; then what is tested in the port alone, what was compared
+by reading only, and what by nothing. It is the input to P7.4: what is pinned
+stays as it is when `CppSource/` goes; what is live only moves to the job
+that builds the C++ from the tag `cpp-reference-final`. Nothing of phase 7
+starts with this page.
 
 - **Pinned**: the C++'s output is in the repository. `cargo test` compares
   the port with it on every pull request, on any host, without the C++.
@@ -33,8 +33,8 @@ Nothing of phase 7 starts with this page.
 | The same code on the original data | - | the data dumps | - | - | - |
 | The simulation and the server over time | the physics and AI steps they consist of | every whole run | load, two hours of play | what only a multiplayer server does | - |
 | The story | - | each mission's start, Mission 1A to its end, one point each of Missions 3, 5, 7 and 13 | all 14 mission files from start to success, every save on the way | - | the rest of the missions beside the original |
-| The client: screens, HUD, scenes, frames, sounds asked for, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches | - | commands no script gives | full screen, surfaces other than 1024x768 and 1600x900 |
-| Two players together | the wire format | what the server sends each client | logins, chat, groups, trade, lanes, gates, fights, deaths, reconnecting | the multiplayer branches | a session of the original |
+| The client: screens, HUD, scenes, frames, sounds asked for, saves, pictures | `account`, `effect_arch`, `perf_options` | everything else that a script reaches; the sky of every system | - | commands no script gives | full screen, surfaces other than 1024x768 and 1600x900 |
+| Two players together | the wire format | what the server sends each client | logins, chat, groups, trade, lanes, gates, fights, deaths, reconnecting, an hour of play | the multiplayer branches | a session of the original |
 | What a player hears and how it feels | - | - | - | the sound code | sound out of the speakers, real mice, keyboards and graphics cards |
 
 So without the C++, the parts stay checked, and their work together does
@@ -81,9 +81,10 @@ against DirectWrite's (`gdi_glyphs`).
 
 ## Live only: the workflow "Client oracle trial" (`client-oracle.yml`)
 
-It runs weekly and on pushes that change the client or the simulation. It
-needs the whole C++ client, built with the DirectX 8.1 SDK and run in a
-window with `+oracle`.
+It runs on pushes that change the client or the simulation. On a branch it
+leaves out the runs its list does not name; main and a manual run take all.
+Every week it runs the two-hour soak alone. It needs the whole C++ client,
+built with the DirectX 8.1 SDK and run in a window with `+oracle`.
 
 | Comparison | Test |
 | --- | --- |
@@ -96,6 +97,10 @@ window with `+oracle`.
 | The story missions' runs (Gate G5.3) | `mission_runs_data` |
 | Saves in both directions between the two clients (Gate G5.2) | `save_interchange_port`, `save_interchange_data` |
 | The screenshot set (Gate G5.4) | `screenshot_set` |
+| The jumps: a gate and a hole to another system. The hole to another place of its own system (jh1) is in pull request #1134, recorded in run 51686652569 and not judged | `port_runs_data`, `screenshot_set` |
+| The dealers in the states a player meets them in, over 40 steps (ds1) | `port_runs_data`, `screenshot_set` |
+| The sky of every system, ahead and behind, and the edge of each nebula: 90 places, 77 judged (the sky tour) | `sky_tour`, **only by hand** (dispatch with `sky`) |
+| The rooms of 14 bases, 61 of the data's 139 room scripts, two pictures of each (the base tour) | `base_tour`, **only by hand** (dispatch with `bases`) |
 
 Pinned beside these are only the suites of the parts (interface controls,
 rich text, materials, particles, sound), none for a screen or a run.
@@ -129,6 +134,9 @@ hand.
 | Two and four scripted clients on the real server: login, launch, chat, group, trade, dock, fight, death, lost connection | `g3_client`, `g6_session` | every pull request |
 | Two real clients on the real server (Gate G6.2) | `g6_real_clients`, `g6_real_clients_together` (`g62.yml`) | every night when main changed |
 | Up to 128 scripted pilots on one server (P6.2) | `load` (`load.yml`) | when the driver changes, and by hand |
+| Every window two players use on a server, in pictures that somebody has to look at | `g6_real_clients_windows` (`g62.yml`) | every night when main changed |
+| An hour of two real clients on a real server: memory (no limit set yet) | `mp_soak` (`mp-soak.yml`) | by hand |
+| Each system of a server runs the same with players in others | `system_rates` | every pull request |
 | Two hours of single player: memory, textures, errors in the log | `soak_data` on `port-soak-long` (`client-oracle.yml`) | every week |
 | The frame times on the owner's machine | `frame_times` ([frame-times.md](frame-times.md)) | by hand |
 | The port's own features in the combinations no pull request builds | `features.yml` | every night when main changed |
@@ -148,7 +156,36 @@ the ship near the next place and removes enemies, and the ship cannot be shot
 down. So the tests show that no mission waits for what cannot come, not that
 a fight or a flight feels as in the original. They found what no comparison
 could, because no run gets that far: the story stopped at Mission 11's jump
-hole (PT293).
+hole (PT293; both clients jump through it in the run jh1, which is in pull request #1134 and not judged), and at a
+launch after a landing in the middle of a fight in Mission 9 (PT324). Played
+again on 2026-12-24 with the NPC's mines (PT332), all missions pass; the last
+line of a run counts the mines and names who dropped them.
+
+### The jobs of the bars' boards
+
+Tests that play them to their end, by hand like the story's, are on the
+branch `claude/p6-stream-d-job-play` and not on main yet: 397 jobs of every
+kind and every faction that offers one, and 50 with the feelings a new game
+begins with, came out right on 2026-12-25. On main the offers are compared
+with the C++'s (`random_missions`, `rm_session`), one job is given up and
+another taken (`hud_flight`), and groups fly some on a server
+(`remote_login`).
+
+### Names of the data that no model holds
+
+Names in the original's data that no model holds are gaps of the original:
+both clients pass them by in the same way. Checked on 2026-12-24 by a program
+over all archetype, fuse, loadout and dealer files (stream A); the loadouts
+and the dealers' goods have none.
+
+- `freeport7`: `dock1` to `dock8`, and `glass01` to `glass03` of its dome
+  (`SOLAR/solararch.ini`).
+- Eight groups that a fuse destroys on an object without them: four of
+  `ge_liner` with the prison ship's fuse, `clamp02` of `ge_lifter`,
+  `trans_mid` of `mission02_burning_transport`, and `li_engine01` of
+  `suprise_transport` and `suprise_transport_large`.
+- 65 pairs of a fuse and a hardpoint, mostly fuses that several ships share
+  and one of them lacks the hardpoint.
 
 ## Compared by reading: the commands each window takes
 
@@ -295,7 +332,7 @@ What the statement cannot claim, so that nobody reads it into the tables:
   move a mouse or press a key on hardware. The pictures come from the
   runner's video adapter, not from a player's graphics card.
 - **Time.** The longest runs beside the original last minutes. The two-hour
-  soak runs the port alone.
+  soak and the hour of two players run the port alone.
 
 ## What P7.4 has to settle
 

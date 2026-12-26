@@ -634,19 +634,23 @@ question), l2, ng1t (PT9, fixed) and o2 and o3 with port-o2 and port-o3 (PT2,
 closed by the owner).
 
 **The sky tour** (2026-12-24) looks at every system of `universe.ini` once in both
-clients: 53 places and three more with a sun behind an asteroid or debris field
-(PT216), in game-app's `tests/fixtures/sky_tour.txt`. It runs only on a dispatch with
-the input `sky`, alone: the usual port runs and comparisons are skipped, and of the
-C++ runs only group 1 is needed, whose `sun1` leaves the user folder the tour starts
-from (the owner's options). The job `tour` writes each place into that folder's
-save, runs the line's script (`tests/fixtures/sky_tour/`) in the C++ client and then in
-the port, and compares a picture ahead and one behind (`tests/sky_tour.rs`) by record
+clients: 90 places, one in each of the 53 systems, three with a sun behind an asteroid
+or debris field (PT216) and 34 at the edges of nebulae and fields, in game-app's
+`tests/fixtures/sky_tour.txt`. It runs only on a dispatch with the input `sky`, alone:
+the usual port runs and comparisons are skipped, and of the C++ runs only group 1 is
+needed, whose `sun1` leaves the user folder the tour starts from (the owner's options).
+The job `tour` writes each place into that folder's save, runs the line's script
+(`tests/fixtures/sky_tour/`) in the C++ client and then in the port, and compares a
+picture ahead and one behind (`tests/sky_tour.rs`) by record
 0004's metric. Both the whole picture's number and the one without the HUD's windows
 are printed; the second is judged, as the other space runs judge the HUD and its small
 text alone (D1731) can pass the metric. The scripts are not in
 `CppSource/OutpostFrontier/oracle/`, and the C++ client's tour has a cache of its own, so
-a change of the tour does not run the four groups again. The estimate is about 17
-seconds a run, 35 minutes for both clients; no tour has run yet.
+a change of the tour does not run the four groups again. That cache's key takes
+`CppSource/`, the list, the scripts and the owner's options; raise its v-number when the
+job's steps change what a run does. The C++ client took 23 minutes and the port 23 in
+run 51685535914 (2026-12-25), the last one: all 77 judged places pass. The other 13
+are only reported; what still differs among them is named in the README's P5.8 row.
 
 **The base tour** (2026-12-24) does the same for rooms: a dispatch with the input
 `bases`, alone, runs the job `tour` over game-app's `tests/fixtures/base_tour.txt`, 14
@@ -655,8 +659,12 @@ bases that have 61 of the data's 139 room scripts between them. The job docks ru
 (`tests/fixtures/base_tour/`) goes through the rooms by the navigation bar, seeds
 `rand` before each and takes it 6 and 17 seconds after the click. `tests/base_tour.rs`
 compares the pictures without the windows and prints the first sound call and the
-first room record that differ. Estimated at 50 seconds a run in either client; no tour
-has run yet.
+first room record that differ. Its cache is made as the sky tour's; asked for together,
+the sky tour runs. The first run, 51691476535 (2026-12-25), took 21 minutes in the C++
+client and 22 in the port, about 90 seconds a base. Every base is only reported so far:
+94 of the 138 pictures are within 0.5 %, the other 44 differ by light alone, because the
+runner's driver computes spot lights by a formula of its own (D1732; the README's P5.9
+row says what comes next).
 
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
@@ -704,6 +712,15 @@ help either; whether such moves reach DirectInput on the runner is not
 known. The way left is a script line that selects a row of a `UiFastTable`
 as the press itself does (`SelectRow`, which tells the page as well);
 `row` does that for a `ListBox` only.
+
+**A fifth run is prepared and has not run; it waits for the owner's yes.** It
+adds that line to the C++ client by a patch the job applies before it builds:
+`row <table> <index>` looks for a `UIFastTable` too and calls `SelectRow`.
+Then the script goes on to CONNECT, a new character, the base and the launch.
+Its limits: one Windows job in a workflow of its own on the branch, at most 40
+minutes, read-only rights; the firewall refuses every address but this
+machine's own, and the rule is printed before the server starts; no file with
+original game data beyond what the client oracle keeps; never merged.
 
 **What a comparison could judge**, once a session runs: two
 processes on a real network never repeat, so whole logs cannot be equal.
@@ -778,6 +795,46 @@ the owner's place, which was (-32964.35, -337.31, -27205.75) at 20.14 s.
 
 The test's bounds on positions count a ship from 5 s after it appeared, and
 Ann stops hers before Bob's view of it counts.
+
+### The multiplayer soak (P6.6)
+
+`apps/outpost-frontier/tests/mp_soak.rs`, run by hand by the workflow
+"Multiplayer soak" (`.github/workflows/mp-soak.yml`): two
+`OutpostFrontier.exe +oracle` on one `OutpostServer.exe` for an hour. By
+default Ann flies and chats and Bob docks and launches every five minutes.
+Three inputs ask what a docking leaves in memory: `dock_minutes`, `both` (both
+clients dock and chat) and `segment_heap` (one client runs as a copy of the
+program whose manifest asks for Windows' segment heap). The test prints, for
+each client, the private bytes, the heap's allocated and free parts and the
+run's own records, their rise an hour in space and in the base, and the counts
+of what the client holds. The runner has no audio device.
+
+Private bytes in MiB. The last column is the slope over the hour after the
+warm-up.
+
+| Run | Main | What played | Who | From, to | Peak | MiB a minute |
+| --- | --- | --- | --- | --- | --- | --- |
+| 51678144493 | 0ff22bab2 | the defaults, after PT311 | server | 110.4, 110.6 | 110.6 | 0.007 |
+| | | | Ann, in space | 495.3, 495.5 | 499.5 | 0.017 |
+| | | | Bob, a docking every 5 min | 497.2, 495.6 | 508.5 | 0.165 (0.309 before PT311) |
+| 51691572022 | 853c1151e | both dock every 2 min | server | 110.2, 111.1 | 111.1 | 0.012 |
+| | | | Ann, segment heap | 482.9, 497.0 | 510.2 | 0.193 |
+| | | | Bob, normal heap | 500.1, 511.9 | 524.2 | 0.263 |
+
+- **The server does not grow.**
+- **The segment heap gains nothing.** Fitted in space, Ann rose 15.0 MiB an
+  hour and Bob 14.8, the allocated part 12.4 and 11.8. Ann lies about 15 MiB
+  lower. The game keeps the normal heap.
+- **What is left belongs to dockings, about 0.3 MiB each.** Of the rise, about
+  6 MiB an hour are the oracle run's own records. Without them it is about 6
+  at 20 dockings an hour, and was 3.5 at 12. The client that never docks does
+  not grow.
+- **Sound sources and particle systems stay behind** (PT316, open): the sources
+  went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
+  the original too (PT311).
+
+No limits are in the test yet. Proposed to the owner: the server 160 MiB and
+0.1 MiB a minute, a client 640 MiB and 0.5 (flying) or 0.6 (docking).
 
 ### Owner check (decision O53 (5))
 
