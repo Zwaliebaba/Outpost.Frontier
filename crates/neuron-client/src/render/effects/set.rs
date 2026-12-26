@@ -13,6 +13,7 @@
 //! from the caller's [`EffectHost`].
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use neuron_core::math::{Transform, Vector, mul_transform};
 
@@ -21,6 +22,16 @@ use super::host::ParticleHost;
 
 /// `kEffectTypeBucketCount`: one bucket per effect type.
 pub const EFFECT_TYPE_BUCKETS: usize = 0x2f;
+
+/// The effects that lost their object since the start (D1404).
+static LOST_OBJECTS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many effects lost their object since the start: each stayed where it
+/// was last seen, where the reference's process ends (D1404).
+#[must_use]
+pub fn lost_objects() -> usize {
+    LOST_OBJECTS.load(Ordering::Relaxed)
+}
 
 /// An effect in an [`EffectSet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -227,22 +238,34 @@ impl EffectBase {
     /// `EffectFreezeToWorld` for a linked effect: an effect on an instance
     /// leaves it, keeping its world pose and its object's velocity.
     ///
+    /// On an instance whose watched object is gone the reference calls
+    /// itself until its stack runs out; here the effect stays where it was
+    /// last seen and is counted in [`lost_objects`] (D1404).
+    ///
     /// # Panics
     ///
-    /// On an instance whose watched object is gone, where the reference
-    /// calls itself until its stack runs out (D1404).
+    /// In a build with debug assertions, on such an instance (D1404).
     pub fn freeze_to_world(&mut self, host: &dyn EffectHost) {
         if self.instance == -1 {
             return;
         }
-        assert!(
-            self.watching(host),
+        if self.watching(host) {
+            self.bake_instance(host);
+            return;
+        }
+        debug_assert!(
+            false,
             "EffectFreezeToWorld on instance {} without its object (watch {:?}, type {}): the reference recurses without end",
-            self.instance,
-            self.watch,
-            self.type_id
+            self.instance, self.watch, self.type_id
         );
-        self.bake_instance(host);
+        self.lose_object();
+    }
+
+    /// An effect whose object is gone stays where the last walk saw it,
+    /// and is counted (D1404).
+    fn lose_object(&mut self) {
+        self.detach_at_last_world();
+        LOST_OBJECTS.fetch_add(1, Ordering::Relaxed);
     }
 
     /// `FEffectBase::Kill` for a linked effect: frozen to the world and
@@ -250,7 +273,7 @@ impl EffectBase {
     ///
     /// # Panics
     ///
-    /// As [`Self::freeze_to_world`] (D1404).
+    /// As [`Self::freeze_to_world`], with debug assertions only (D1404).
     pub fn kill(&mut self, host: &dyn EffectHost) {
         self.freeze_to_world(host);
         self.flags |= 2;
@@ -826,7 +849,25 @@ mod tests {
         );
     }
 
+    /// In a release game the effect stays where the last walk saw it, is
+    /// counted and can still be killed (D1404).
     #[test]
+    fn an_effect_that_loses_its_object_stays_and_is_counted() {
+        let mut base = EffectBase::new(0);
+        base.attach(Some(1), 3, Transform::IDENTITY);
+        let seen = Transform::new(Matrix::IDENTITY, Vector::new(4.0, 5.0, 6.0));
+        base.last_world = Some(seen);
+        let before = lost_objects();
+        base.lose_object();
+        assert_eq!(lost_objects(), before + 1);
+        assert_eq!((base.instance, base.watch), (-1, None));
+        assert_eq!(base.local.translation, seen.translation);
+        base.kill(&Host { alive: false });
+        assert!(base.dead());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "recurses without end")]
     fn freezing_an_orphaned_instance_is_the_reference_s_endless_recursion() {
         let host = Host { alive: false };

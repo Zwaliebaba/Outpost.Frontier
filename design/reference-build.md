@@ -612,7 +612,7 @@ runners, each cached on its own key:
 | 1 | w, a, m1, s1, s2, bp1, bp1o, ng1, l1, r1, b1, v1, j1, nb1, e1, e2, h1, t1, mb1, f1, f2, fp1, n1, neb1, neb2, neb3, rg1, rg2, sun1, wp1, k1, c1, nb2 | 24 min (without sun1, wp1 and nb2) |
 | 2 | o1, la1, o1b, o1c, o1d | 34 min |
 | 3 | m01a to m13, mp1, dk1 | 29 min (without dk1) |
-| 4 | wr1, sn1, sn2, ast1, dr1, neb4, jg1, ws1, sp3, sp5, sp7, sp13, mv1, bk1, ds1, lb1 | 22 min (without jg1, wr1, sn2, ws1, sp3 to sp13 and ds1) |
+| 4 | wr1, sn1, sn2, ast1, dr1, neb4, jg1, ws1, fc1, sp3, sp5, sp7, sp13, mv1, wb1, bk1, ds1, lb1 | 22 min (without jg1, wr1, sn2, ws1, fc1, wb1, sp3 to sp13 and ds1) |
 
 A group first runs again, in the script's order, the earlier runs whose user folders
 its own runs start from (groups 2 to 4: w to j1, and nb1 for groups 3 and 4), into a
@@ -829,8 +829,8 @@ warm-up.
   6 MiB an hour are the oracle run's own records. Without them it is about 6
   at 20 dockings an hour, and was 3.5 at 12. The client that never docks does
   not grow.
-- **Sound sources and particle systems stay behind** (PT316, fix in pull
-  request #1146): the sources went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
+- **Sound sources and particle systems stay behind** (PT316, fixed in
+  #1146): the sources went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
   the original too (PT311).
 
 No limits are in the test yet. Proposed to the owner: the server 160 MiB and

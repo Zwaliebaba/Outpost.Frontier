@@ -710,6 +710,7 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
     let mut frame_state = frame::FrameState::default();
     // The previous frame's engine-made effects in a space frame (D1405).
     let mut warned_unowned = 0;
+    let mut warned_lost = 0;
     // `G_ScreenShotCounter` and the screenshots' folder.
     let mut screen_shots = screen_shot::ScreenShots::default();
     // The phase timer (`OUTPOST_ORACLE_TIMING`, a measurement only).
@@ -1359,6 +1360,17 @@ fn run_client(start_server: session::StartLocalServer<'_>, icon: &[u8]) -> io::R
                     "WARNING: {} engine-made effect(s) in a space frame are neither stepped nor drawn (D1405)",
                     report.unowned_effects
                 );
+                writeln!(out, "{text}")?;
+                if cx.core.oracle.is_some() {
+                    return Err(failure(text));
+                }
+            }
+            // An effect that lost its object stays where it was; the
+            // reference's process ends there (D1404). An oracle run fails.
+            let lost = neuron_client::render::effects::set::lost_objects();
+            let warning = space_effects::lost_objects_warning(lost, warned_lost);
+            warned_lost = lost;
+            if let Some(text) = warning {
                 writeln!(out, "{text}")?;
                 if cx.core.oracle.is_some() {
                     return Err(failure(text));

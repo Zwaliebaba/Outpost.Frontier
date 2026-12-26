@@ -22,8 +22,6 @@ table](README.md#progress); this page does not repeat them.
 
 | Pull request | What | Next step |
 | --- | --- | --- |
-| #1138 (C) | Oracle runs fc1 (flight commands) and wb1 (base and cockpit at 1600x900); PT308 | Judged by the full comparison on #1139 |
-| #1139 (B) | PT335, the crate of a mined rock; contains #1138 | One full comparison for both. Expected to move: dr1 from frame 285 |
 | #1134 (D) | Oracle run jh1, the jump hole within one system | Its run 51686652569 is green. Read iclient's first difference, the shipview records and the four pictures, judge what is steady, then merge. The run's artifacts expire on 2027-01-01; after that, run it again |
 | #1143 (C) | PT309, the ships' light in rooms, and the base tour on Direct3D's software vertex pipeline | Merge `main`, then a new base tour: nearly all pictures are expected within 0.5 % |
 | #1085 (D) | PT141, the players saved when the server's window is closed | The owner's yes (below) |
@@ -33,14 +31,14 @@ D's play test of the job boards follows as a pull request of its own.
 ## Order on resume
 
 1. Read `main`'s own runs of its newest commit.
-2. The full comparison on #1139, then merge #1138 and #1139.
+2. Done 2026-12-26: the full comparison on #1139 (run 51901408393), which holds #1138. It found
+   PT340 (turning by the keys), and the verdicts of fc1 and wb1 are still to be set.
 3. #1134, then the job boards' play test.
 4. #1143 (PT309): the base tour again (14 bases), what still differs after it
    (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.
-5. PT316, the sounds and particle systems a docking leaves behind (A): the fix
-   is in #1146 (2026-12-26), with a test that counts the sounds over
-   three dockings. Left: its full comparison, because sounds then stop one by
-   one at a docking, then the merge.
+5. PT316, the sounds and particle systems a docking leaves behind (A): fixed
+   in #1146 (2026-12-26), with a test that counts the sounds over three
+   dockings; its full comparison (run 51923733859) is green.
 6. Whatever the owner has answered in the meantime.
 7. The gate report of Phase 6 (G6.6).
 
@@ -53,13 +51,14 @@ by 2.6 %, depending on the C++ client's recording, while the port's pictures
 are the same. An oracle script changed under `CppSource/` makes the C++
 recordings anew.
 
-The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 340 (to
+The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 341 (to
 349), D 325 (to 329).
 
 ## Questions to the owner
 
 None of these is built or merged before the answer. "Yes" is recommended for
-all.
+all. The owner answered 5, 8, 9, 12, PT114 and D1732 on 2026-12-26 (decision
+O79).
 
 1. PT247: may the multiplayer server leave the same places of asteroid and
    mine fields empty that the players see as empty? Changes the decision of
@@ -71,24 +70,18 @@ all.
    six lines without a matching gate be removed?
 4. May the game ask first and then replace the player's own character when the
    same name is used again on a server?
-5. May these small differences stay for good: D1103, D1109, D1111, D1117,
-   D1220, D1283, D1405's rest, D1429, D1705's rest, D1724, D1726, D1729, and
-   the remainders of D1418, D1427, D1432 and D1435?
+5. Answered: the small differences stay for good (O79 (1)).
 6. D920: may the server keep ignoring a request to leave a base the player is
    not in? The original disconnects the player.
 7. May the multiplayer soak use these limits: server 160 MB and 0.1 MB a minute;
    flying client 640 MB and 0.5 MB; docking client 640 MB and 0.6 MB?
-8. D1404: may the game carry on and write a line to its log when an effect has
-   lost its ship, where the original crashes?
-9. May these lines of the story's data be corrected: PT320 (`universe.ini`),
-   PT321 (Mission 3), PT322 (Mission 6), PT258 (Mission 7), and one line of
-   Mission 2 that only repeats a voice line?
+8. Answered: the game carries on and logs it (D1404).
+9. Answered: the story's data is corrected (D997).
 10. May the load test use its five limits, and may the server skip outdated
     ship positions for a slow player and disconnect one who is more than 30
     seconds behind?
 11. PT315: may ten wrong names in the archetype and effect files be corrected?
-12. PT334: may enemy pilots speak first and then plan their attack, as in the
-    original? D852 was accepted by the owner, so this changes a decision.
+12. Answered: as in the original (PT334, being worked on).
 
 Older ones:
 
@@ -96,9 +89,6 @@ Older ones:
   library list.
 - P6.0: a fifth attempt to join a server with the original game? Without it
   G6.2 has no comparison with the C++.
-- PT114: small text with sharp edges as in the original?
-- D1732: may the light in the bar stay as it is, by Direct3D's documented
-  rule?
 - Two texts for the server list ("This server does not answer. It is asked
   again every few seconds." and "This server runs another version of the
   game.").
@@ -117,9 +107,6 @@ be written again.
 | A | P6.0's prepared fifth run (`p60-spike`, `c92e791a7`; the pushed branch has `34d044dd1`) | [reference-build.md](reference-build.md), P6.0's section |
 | A | PT315's ten names, a patch file | PT315, line by line |
 | B | PT334's trial `in-step-reports` (`9d772aaea`), the patch for D995, the probe test of PT247 | PT334, PT247, D995 |
-| D | The story's data, nine lines (`story-data`, `8f9d7e948`) | PT258, PT320 to PT322 |
-| D | The guard for an effect without its ship (`effect-guard`, `fb390e430`) | D1404 |
-| D | The screenshot test that tells accepted differences from open ones: a reported scene counts as accepted when its reason says "accepted by the owner on" and the date (`accepted-shots`, `7f9e87257`). Needed once the owner has accepted such rows (question 5) | here |
 | D | #1085 with a newer `main` merged in (`server-close`, `e938c9341`) | #1085 |
 
 ## Only the owner can do these
@@ -166,6 +153,5 @@ against `main`:
   answered; `claude/p6-stream-d-job-play` (the job boards' play test, no pull request
   yet); `claude/p6-stream-b-replay-tools` (scripts that replay fights, never to
   be merged); `claude/p6-stream-c-backup-2`;
-  `claude/p6-stream-a-space-end` (PT316, until its pull request is merged,
-  which has its commit) and `claude/p6-stream-a-probes` (measuring tools,
+  `claude/p6-stream-a-space-end` (PT316; can go, #1146 has its commit) and `claude/p6-stream-a-probes` (measuring tools,
   never to be merged).

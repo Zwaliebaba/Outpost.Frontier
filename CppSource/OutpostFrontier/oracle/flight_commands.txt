@@ -1,0 +1,185 @@
+# Oracle script (P7.0): the flight commands a player gives all the time and that no other script
+# gives (design/oracle-coverage.md): the afterburner until its energy is gone, the brake, the
+# slides, turning by the keys, the cruise engine broken off once and then run, the engine kill's
+# drift, and the turret view turned by its keys. Each is given twice, held keys by `down` and `up`.
+# The player's ship is recorded in every frame (shipview), the camera with the drawn objects at the
+# end of each command (scene), beside audio.jsonl, iclient.jsonl and effects.jsonl.
+# Run after ws1 (.github/workflows/client-oracle.yml, step "Run the oracle scripts") from a FreeSave
+# (no story mission) in open space in dm04, where no ship comes near, with a thruster on the ship and
+# at the owner's options. No save is committed: it is made from the game data (AGENTS.md, decision
+# O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\flight_commands.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 2 900
+wait 210
+dump space
+shipview player 2700
+
+# Full throttle.
+command USER_INC_THROTTLE down
+wait 45
+scene throttle-1
+command USER_INC_THROTTLE up
+wait 30
+
+# The afterburner for two seconds, a pause to load its energy, then held past the energy's end (about
+# fifteen seconds) and let go to load again.
+command USER_AFTERBURN down
+wait 60
+dump afterburner
+command USER_AFTERBURN up
+wait 60
+command USER_AFTERBURN down
+wait 510
+dump afterburner-empty
+command USER_AFTERBURN up
+wait 120
+
+# The brake (reverse thrust), twice.
+command USER_MANEUVER_BRAKE_REVERSE down
+wait 40
+scene brake-1
+command USER_MANEUVER_BRAKE_REVERSE up
+wait 20
+command USER_MANEUVER_BRAKE_REVERSE down
+wait 40
+scene brake-2
+command USER_MANEUVER_BRAKE_REVERSE up
+wait 20
+
+# The slides to the left and to the right, twice.
+command USER_MANEUVER_SLIDE_EVADE_LEFT down
+wait 30
+scene slide-left-1
+command USER_MANEUVER_SLIDE_EVADE_LEFT up
+wait 20
+command USER_MANEUVER_SLIDE_EVADE_RIGHT down
+wait 30
+scene slide-right-1
+command USER_MANEUVER_SLIDE_EVADE_RIGHT up
+wait 20
+command USER_MANEUVER_SLIDE_EVADE_LEFT down
+wait 30
+scene slide-left-2
+command USER_MANEUVER_SLIDE_EVADE_LEFT up
+command USER_MANEUVER_SLIDE_EVADE_RIGHT down
+wait 30
+scene slide-right-2
+command USER_MANEUVER_SLIDE_EVADE_RIGHT up
+wait 30
+
+# Turning by the keys, each axis there and back.
+command USER_X_ROTATE down
+wait 20
+scene pitch-1
+command USER_X_ROTATE up
+command USER_X_UNROTATE down
+wait 20
+scene pitch-back-1
+command USER_X_UNROTATE up
+command USER_Y_ROTATE down
+wait 20
+scene yaw-1
+command USER_Y_ROTATE up
+command USER_Y_UNROTATE down
+wait 20
+scene yaw-back-1
+command USER_Y_UNROTATE up
+command USER_Z_ROTATE down
+wait 20
+scene roll-1
+command USER_Z_ROTATE up
+command USER_Z_UNROTATE down
+wait 20
+scene roll-back-1
+command USER_Z_UNROTATE up
+wait 30
+
+# The cruise engine: its charge broken off after two seconds, then charged to its end (five
+# seconds) and flown.
+command USER_CRUISE
+wait 60
+dump cruise-charging
+command USER_CRUISE
+wait 60
+scene cruise-toggled-2
+command USER_CRUISE
+wait 240
+dump cruise
+
+# The engine kill at that speed: the ship drifts, turns while it drifts, and the engine runs again;
+# then once more from normal speed.
+command USER_MANEUVER_ENGINEKILL
+wait 45
+scene engine-kill-1
+command USER_Y_ROTATE down
+wait 45
+scene yaw-2
+command USER_Y_ROTATE up
+wait 15
+dump drift
+command USER_MANEUVER_ENGINEKILL
+wait 90
+scene engine-kill-2
+command USER_MANEUVER_ENGINEKILL
+wait 60
+scene engine-kill-3
+command USER_MANEUVER_ENGINEKILL
+wait 60
+scene engine-kill-4
+
+# The turret view: turned by its keys, the ship rolling under it (the only turn the view lets
+# through, SetPlayerBehaviorDirectionGated), set straight, turned the other way and left; then once
+# more.
+command USER_AUTO_TURRET
+wait 30
+scene turret-toggled-1
+command USER_LOOK_ROTATE_CAMERA_LEFT down
+wait 45
+scene look-left-1
+command USER_LOOK_ROTATE_CAMERA_LEFT up
+command USER_LOOK_ROTATE_CAMERA_UP down
+wait 20
+scene look-up-1
+command USER_LOOK_ROTATE_CAMERA_UP up
+wait 10
+dump turret
+command USER_Z_ROTATE down
+wait 45
+scene turret-roll
+command USER_Z_ROTATE up
+wait 10
+dump turret-rolled
+command USER_LOOK_ROTATE_CAMERA_RESET
+wait 20
+scene look-reset-1
+command USER_LOOK_ROTATE_CAMERA_RIGHT down
+wait 20
+scene look-right-1
+command USER_LOOK_ROTATE_CAMERA_RIGHT up
+command USER_LOOK_ROTATE_CAMERA_DOWN down
+wait 20
+scene look-down-1
+command USER_LOOK_ROTATE_CAMERA_DOWN up
+wait 10
+command USER_AUTO_TURRET
+wait 40
+scene turret-toggled-2
+command USER_AUTO_TURRET
+wait 30
+scene turret-toggled-3
+command USER_AUTO_TURRET
+wait 60
+dump chase
+
+quit
