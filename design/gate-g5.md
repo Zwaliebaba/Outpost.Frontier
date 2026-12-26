@@ -28,7 +28,8 @@ from `main` at `f57259fd` and are read again from the final commit (section 5).
 
 Beside the gate's items, `mission_play` plays all 14 mission files from start
 to success through the whole client by hand, and loads every save written on
-the way (last on 2026-12-26, for #1149). A hand moves the ship and removes the
+the way (last on 2026-12-26 at `73af70ac`, with
+PT341's contacts: all plays end well). A hand moves the ship and removes the
 enemies, so it does not take the place of the owner's play-through.
 
 ## 3. The exit of Phase 5 (decision O65 (1))
@@ -65,10 +66,10 @@ has all 138 pictures of 14 bases within 0.5 %.
 None of these is a condition of its own. Each is finished, or moved to a named
 place, before its package is called done.
 
-- P5.8: the smoke trail in the sky tour's `dm04-edge`, and its places
-  `fr01-edge` and `he01-edge`.
-- P5.9: the 46 bases the base tour has not visited, and its verdicts, which are
-  reported and not judged.
+- P5.8: the sky tour's `dm04-edge`, `fr01-edge` and `he01-edge`: moved to P6.8
+  (decision O80).
+- P5.9: the 46 bases the base tour has not visited: moved to P6.8 (decision
+  O80). The verdicts of the 14 visited are reported and not judged.
 - P5.3: PT67, the order of two calls in one frame (parked, no frame affected).
 
 ### Only the owner

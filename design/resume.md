@@ -80,7 +80,7 @@ O79).
     ship positions for a slow player and disconnect one who is more than 30
     seconds behind?
 11. PT315: may ten wrong names in the archetype and effect files be corrected?
-12. Answered: as in the original (PT334, being worked on).
+12. Answered: as in the original (PT334, #1147).
 
 Older ones:
 
@@ -105,7 +105,7 @@ be written again.
 | --- | --- | --- |
 | A | P6.0's prepared fifth run (`p60-spike`, `c92e791a7`; the pushed branch has `34d044dd1`) | [reference-build.md](reference-build.md), P6.0's section |
 | A | PT315's ten names, a patch file | PT315, line by line |
-| B | PT334's trial `in-step-reports` (`9d772aaea`), the patch for D995, the probe test of PT247 | PT334, PT247, D995 |
+| B | The patch for D995, the probe test of PT247 | PT247, D995 |
 | D | #1085 with a newer `main` merged in (`server-close`, `e938c9341`) | #1085 |
 
 ## Only the owner can do these
