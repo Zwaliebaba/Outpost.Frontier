@@ -6,7 +6,8 @@
 //! `STARTING`: t = 8, p = 0.5 %, m = 1.5; decision O53 (4)).
 //!
 //! - `the_screenshot_set_matches_the_cpp_clients`: every scene judged
-//!   passes; a scene that names an open temporary divergence row is
+//!   passes; a scene that names an open temporary divergence row, or one
+//!   whose reason says "accepted by the owner on" and the date, is
 //!   compared and reported only; a pending scene is listed. For the owner's
 //!   review (Tier C) the test writes, into `screenshot-set/` of the output
 //!   folder, each compared scene's image (the C++ shot, the port's and the
@@ -43,7 +44,8 @@ struct Scene {
 #[derive(Debug, PartialEq)]
 enum Verdict {
     Judged,
-    /// Reported only while the named temporary row is open.
+    /// Reported only while the named row is temporary, or for good when
+    /// the owner has accepted it.
     Reported(String),
     /// Reported only until its first run is read; it names no divergence.
     New,
@@ -89,14 +91,61 @@ fn parse_scenes(text: &str) -> Vec<Scene> {
         .collect()
 }
 
-/// Whether `row` is an open temporary row of `design/divergences.md`.
-fn open_temporary_row(row: &str) -> bool {
+/// What a row of `design/divergences.md` says of a scene that names it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    /// Temporary: its difference is still to go.
+    Open,
+    /// Permanent: the owner accepted the difference.
+    Accepted,
+}
+
+/// The state a row's line gives: its reason column begins with `Temporary`,
+/// or with `Permanent, accepted by the owner on` and the date.
+fn row_state(line: &str) -> Option<Row> {
+    let dated = |rest: &str| {
+        let date = rest.as_bytes();
+        date.len() > 10
+            && date[..10].iter().enumerate().all(|(i, b)| match i {
+                4 | 7 => *b == b'-',
+                _ => b.is_ascii_digit(),
+            })
+    };
+    if line.contains("| Temporary") {
+        Some(Row::Open)
+    } else if line
+        .split_once("| Permanent, accepted by the owner on ")
+        .is_some_and(|(_, rest)| dated(rest))
+    {
+        Some(Row::Accepted)
+    } else {
+        None
+    }
+}
+
+/// The state of the divergence row `row`, none for a closed or missing one.
+fn divergence_row(row: &str) -> Option<Row> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/divergences.md");
     let text = fs::read_to_string(path).expect("design/divergences.md");
     let start = format!("| {row} |");
-    text.lines()
-        .find(|l| l.starts_with(&start))
-        .is_some_and(|l| l.contains("| Temporary"))
+    row_state(text.lines().find(|l| l.starts_with(&start))?)
+}
+
+#[test]
+fn a_reported_scenes_row_is_open_or_accepted() {
+    let line = |reason: &str| format!("| D1 | `a` | b | c | {reason} | d |");
+    assert_eq!(row_state(&line("Temporary: x")), Some(Row::Open));
+    assert_eq!(
+        row_state(&line(
+            "Permanent, accepted by the owner on 2026-12-26 (O79)."
+        )),
+        Some(Row::Accepted)
+    );
+    assert_eq!(
+        row_state(&line("Permanent, accepted by the owner on a day")),
+        None
+    );
+    assert_eq!(row_state(&line("Removed by #1")), None);
 }
 
 /// Whether the job ran the port run `name` (`OUTPOST_PORT_RUNS`; unset or
@@ -180,8 +229,8 @@ fn the_screenshot_set_matches_the_cpp_clients() {
     for s in &scenes {
         if let Verdict::Reported(row) = &s.verdict {
             assert!(
-                open_temporary_row(row),
-                "{}: {row} is not an open temporary divergence row",
+                divergence_row(row).is_some(),
+                "{}: {row} is neither an open temporary divergence row nor one the owner accepted",
                 s.name
             );
         }
@@ -226,6 +275,9 @@ fn the_screenshot_set_matches_the_cpp_clients() {
     for s in &scenes {
         let verdict = match &s.verdict {
             Verdict::Judged => "judged".to_string(),
+            Verdict::Reported(row) if divergence_row(row) == Some(Row::Accepted) => {
+                format!("accepted ({row})")
+            }
             Verdict::Reported(row) => format!("reported ({row})"),
             Verdict::New => "reported (new)".to_string(),
             Verdict::Pending => "pending".to_string(),
@@ -316,7 +368,9 @@ fn the_screenshot_set_matches_the_cpp_clients() {
                     }
                     report.push('\n');
                 }
-                if let (true, Verdict::Reported(row)) = (r.passed, &s.verdict) {
+                if let (true, Verdict::Reported(row)) = (r.passed, &s.verdict)
+                    && divergence_row(row) == Some(Row::Open)
+                {
                     println!(
                         "{}: passes; set its verdict to judged and remove {row}",
                         s.name

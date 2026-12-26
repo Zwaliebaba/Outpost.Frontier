@@ -365,6 +365,15 @@ fn friendly(cx: &mut Cx<'_>, id: u32) -> bool {
     feeling(cx, id) > 0.3
 }
 
+/// Whether the mission protects the object from the player for now
+/// (`Act_Invulnerable` without its third value).
+fn protected(cx: &Cx<'_>, id: u32) -> bool {
+    cx.world
+        .find(id)
+        .and_then(|h| cx.logic.objects.get(h))
+        .is_some_and(|o| o.invincible_flag)
+}
+
 /// The player's friends of the mission within 8 km.
 fn friends(cx: &mut Cx<'_>, s: &MissionScript) -> Vec<u32> {
     let Some((own, system, at)) = own_ship(cx) else {
@@ -1048,10 +1057,13 @@ fn step_for(
             let mut foes = Vec::new();
             for id in ids {
                 if place(cx, id).is_some_and(|p| p.0 == me) && !friendly(cx, id) {
-                    foes.push((hull(cx, id), id));
+                    foes.push((protected(cx, id), hull(cx, id), id));
                 }
             }
-            let (_, id) = foes.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
+            // One the mission protects comes last.
+            let (.., id) = foes
+                .into_iter()
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
             let foe = feeling(cx, id) < -0.5;
             let (_, at) = place(cx, id)?;
             // To it, then the fight.
@@ -2074,15 +2086,7 @@ fn play(p: &Play) -> Option<Hand> {
             again.names()
         );
         println!("   saved with {:?}", save.active);
-        // The original's data leaves one that cannot be played on as a scene
-        // takes the player from here to the next mission's base (PT320).
-        let known = String::from_utf8_lossy(&save.bytes)
-            .lines()
-            .any(|l| l.trim_end() == "base = dm02_07_Base");
         // The same mission, and it waits for something.
-        if known {
-            continue;
-        }
         if mission != save.mission || !mission.is_empty() && again.active.is_empty() {
             wrong.push(format!("{} of frame {}", save.name, save.frame));
         }
@@ -2174,9 +2178,6 @@ fn mission_03_is_played_to_its_end() {
         &[
             // Walker first, as the mission's reminder says.
             ("dst_player_at_battle", "dst_pl_meet_walker"),
-            // Not won just before the bombers are called: the two talks have
-            // the same speakers, and the first would never end (PT321).
-            ("d_gunboats3", "bombers_arrive"),
             ("bse_ca_offer", "patrol_gone"),
             ("give_obj_to_dock_on_ca_minor", "patrol_gone"),
             ("dialog_at_ca_minor", "patrol_gone"),
