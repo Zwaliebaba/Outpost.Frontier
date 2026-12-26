@@ -187,6 +187,59 @@ fn a_bullet_reports_its_hit_and_ends() {
     );
 }
 
+/// PT335: a small rock shot between two hits on a ship knows that one
+/// report went before it, so its crate is asked for after the first hit's
+/// report and before the second's, as the reference's calls run.
+#[test]
+fn a_shot_rock_keeps_its_place_among_the_reports() {
+    let Some((mut world, system)) = world() else {
+        println!("notice: outdir/ has no data; nothing was run");
+        return;
+    };
+    let shooter = ship(&mut world, system, Vector::ZERO);
+    let target = ship(&mut world, system, Vector::new(0.0, 0.0, -200.0));
+    let shooter = world.get(shooter).expect("shooter").simple.id;
+    let target = world.get(target).expect("target").simple.id;
+    let rock = world
+        .spawn_dynamic_asteroid(system, create_id(b"DAsteroid_badlands_small1"))
+        .expect("the rock");
+    world.beam_object(rock, Vector::new(500.0, 0.0, -200.0), Matrix::IDENTITY);
+    world.set_collisions(rock, true);
+    // Two on the ship and, made between them, one on the rock.
+    for x in [0.0, 500.0, 0.0] {
+        world
+            .create_bullet(
+                system,
+                &ProjectileSpawn {
+                    archetype: create_id(b"veilborn_torpedo01_rtc_ammo"),
+                    owner: shooter,
+                    position: Vector::new(x, 0.0, -170.0),
+                    orientation: Matrix::IDENTITY,
+                    velocity: Vector::new(0.0, 0.0, -1800.0),
+                    target: None,
+                    angular_velocity: Vector::ZERO,
+                },
+            )
+            .expect("the bullet");
+    }
+    let objects = ClientObjects::default();
+    let mut hits = FrameHits::default();
+    let reports = simulate(&mut world, &objects, system, PLAYER, 1.0 / 30.0, &mut hits);
+    let hit_ids: Vec<u32> = reports
+        .iter()
+        .map(|m| match m {
+            ToServer::Client(ClientMessage::MunCollision(c)) => c.object_id,
+            other => panic!("only munition reports: {other:?}"),
+        })
+        .collect();
+    // The bullet's own report of the rock follows the rock's request.
+    assert_eq!(hit_ids, [target, 0, target]);
+    let [shot] = hits.rocks.as_slice() else {
+        panic!("one rock shot: {hits:?}");
+    };
+    assert_eq!((shot.rock, shot.shooter, shot.reported), (rock, shooter, 1));
+}
+
 #[test]
 fn two_ships_report_each_other() {
     let Some((mut world, system)) = world() else {

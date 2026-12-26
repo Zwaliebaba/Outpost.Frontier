@@ -757,7 +757,9 @@ pub fn dispatch_serving(
 /// cleared but for the modifiers (the live keys' in the reference; here the
 /// last routed input's, which the router sets with the live modifiers) and
 /// the posted flag; then `HudDispatchCommand(msg, 0)` with the client's
-/// requests served. Whether a handler took it.
+/// requests served. Whether a handler took it. A command posted while
+/// another event's request is served leaves that event as taken as it was
+/// (PT308).
 pub fn post_command(
     ui: &mut Ui,
     events: &RefCell<HudEvents>,
@@ -774,7 +776,12 @@ pub fn post_command(
             ..HudRecord::default()
         };
     }
-    dispatch_serving(ui, events, msg, 0, serve)
+    let outer = ui.take_event_taken();
+    let taken = dispatch_serving(ui, events, msg, 0, serve);
+    if outer {
+        ui.mark_event_taken();
+    }
+    taken
 }
 
 /// The services the context installs on its interface: the given ones,
@@ -1255,6 +1262,32 @@ mod tests {
             1,
             Some(&mut serve)
         ));
+    }
+
+    /// PT308: the turret view's toggle (0xbf) takes its key and posts 0x36
+    /// (`FSpaceAppEventFace::OnEvent`, whose arm answers true): the posted
+    /// command's dispatch does not use up the answer.
+    #[test]
+    fn a_posted_command_leaves_the_event_that_posted_it_taken() {
+        let mut ui = Ui::new(Surface::new(1024, 768));
+        let events = RefCell::new(HudEvents::default());
+        let node = ui.alloc(None);
+        events.borrow_mut().register(node, 0xbf);
+        events.borrow_mut().register(node, 0x36);
+        ui.request(7_u32);
+        let mut posted = None;
+        let mut serve = |ui: &mut Ui, request: Box<dyn std::any::Any>| {
+            if request.is::<neuron_client::ui::tree::PostedCommand>() {
+                posted = Some(post_command(ui, &events, 0x36, false, Some(&mut |_, _| ())));
+            } else {
+                ui.mark_event_taken();
+                ui.post_command(0x36);
+            }
+        };
+        let taken = dispatch_serving(&mut ui, &events, 0xbf, 1, Some(&mut serve));
+        assert!(taken, "the toggle's own answer");
+        assert_eq!(posted, Some(false), "nobody took the posted command");
+        assert!(!ui.take_event_taken(), "used once");
     }
 
     #[test]
