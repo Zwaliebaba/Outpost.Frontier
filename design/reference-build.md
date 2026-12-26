@@ -661,10 +661,11 @@ bases that have 61 of the data's 139 room scripts between them. The job docks ru
 compares the pictures without the windows and prints the first sound call and the
 first room record that differ. Its cache is made as the sky tour's; asked for together,
 the sky tour runs. The first run, 51691476535 (2026-12-25), took 21 minutes in the C++
-client and 22 in the port, about 90 seconds a base. Every base is only reported so far:
-94 of the 138 pictures are within 0.5 %, the other 44 differ by light alone, because the
-runner's driver computes spot lights by a formula of its own (D1732; the README's P5.9
-row says what comes next).
+client and 22 in the port, about 90 seconds a base. 94 of its 138 pictures were within
+0.5 %; the other 44 differed by light alone, because the runner's driver computes spot
+lights by a formula of its own (D1732). With Direct3D's software vertex pipeline in the
+C++ client all 138 are within 0.5 % (run 51901713763, 2026-12-26), and the sound calls of
+all 14 bases are the same. The verdicts are still `reported`; the other 46 bases are next.
 
 ### Multiplayer session (P6.0, the spike of 2026-12-23)
 
