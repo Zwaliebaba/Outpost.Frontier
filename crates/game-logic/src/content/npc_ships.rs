@@ -841,8 +841,9 @@ pub fn content_event(cx: &mut Cx<'_>, key: NpcShipKey, event: CombatEvent) {
             reason,
             answer,
         } => {
-            // The answer the flee took was computed before the tick from the
-            // same state (record 0008 point 4); the request makes its effects.
+            // From a tick without the server at hand: the answer the flee
+            // took was computed before the tick from the same state (record
+            // 0008 point 4); the request makes its effects.
             let _ = answer;
             let _ = request_flee_destination(cx, key, own, reason);
         }
@@ -1094,12 +1095,12 @@ pub fn flee_answer(cx: &Cx<'_>, key: NpcShipKey) -> Option<FleeAnswer> {
     }
 }
 
-/// `request_flee_destination(Own, Reason, ...)` with its effects, after
-/// the tick: the answer; with state 0, the guide's own effects and, when it
+/// `request_flee_destination(Own, Reason, ...)` with its effects: the
+/// answer; with state 0, the guide's own effects and, when it
 /// answers, a goto directive (type 5) to the destination becomes the
 /// active directive (`SetDestination(&Destination, Radius, -1, 0, 0, 0)`,
 /// not run); every path ends with `FleeRequest` to SpaceSupport.
-fn request_flee_destination(
+pub(super) fn request_flee_destination(
     cx: &mut Cx<'_>,
     key: NpcShipKey,
     _own: u32,

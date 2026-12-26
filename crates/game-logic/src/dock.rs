@@ -18,8 +18,10 @@
 //!   `pub::SpaceObj::Dock` ([`crate::api::space_obj::dock`]): the answer
 //!   goes to the behaviour (`World::request_returned`) or to the owner's
 //!   client (`FLPACKET_SERVER_REQUEST_RETURNED`). The AI's requests reach
-//!   the server after the behaviour tick that made them
-//!   (`ServerHooks::server_requests`, D622).
+//!   the server inside the behaviour tick that made them, as in the
+//!   reference (`TickServer::server_requests`), and the answer the
+//!   behaviour when its request returns; in a tick without the server at
+//!   hand, after it (`ServerHooks::server_requests`, D622).
 //! - **The dock queue.** A granted dock puts `{port, ship}` on the host's
 //!   queue and the host into the system's always-updated list (`ListD4`),
 //!   once per entry. Each update of the host (`EqObj::update`) looks for
@@ -240,6 +242,18 @@ pub fn request_returned(cx: &mut Cx<'_>, ship: ObjHandle, kind: i32, response: i
         return;
     };
     if s.request_callback {
+        // The behaviour's manager is in its tick. Inside its own request it
+        // takes the answer when the request returns; an answer to an
+        // earlier request waits for the tick's end.
+        if cx.world.ticking() == Some(ship) && !cx.world.tick_request_open(ship) {
+            cx.logic.own_orders.push(crate::api::ai::OwnOrder::Answer {
+                ship,
+                kind,
+                response,
+                arg,
+            });
+            return;
+        }
         let kept = cx
             .world
             .request_returned(ship, kind, response, arg)

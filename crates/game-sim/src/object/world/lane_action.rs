@@ -534,6 +534,9 @@ impl World {
         let Some(own) = self.get(h).map(|o| o.simple.id) else {
             return;
         };
+        if self.misses_ticking(h) {
+            return;
+        }
         let Some(manager) = self.behavior_managers.get_mut(&h) else {
             return;
         };
@@ -551,6 +554,9 @@ impl World {
     /// (`IBehaviorManager::Slot00({4, &Payload})`): nothing for an object
     /// without a manager (`get_behavior_interface` answers null).
     pub fn lane_event(&mut self, h: ObjHandle, event: &LaneEvent) {
+        if self.misses_ticking(h) {
+            return;
+        }
         if self.get(h).is_none() || !self.behavior_managers.contains_key(&h) {
             return;
         }

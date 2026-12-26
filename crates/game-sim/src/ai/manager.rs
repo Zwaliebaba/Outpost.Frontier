@@ -428,7 +428,6 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         };
         let out = f(&mut *self.spare, &mut cx);
         std::mem::swap(&mut self.behaviors[i], &mut self.spare);
-        self.flush_content_events(world, ship);
         // `QueueNotification` from inside the behaviour: nothing the
         // behaviour reads later in the same call depends on it.
         for n in std::mem::take(&mut self.state.leader_notes) {
@@ -645,24 +644,6 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         }
     }
 
-    /// Hands the content-callback reports the system manager queued to
-    /// the world, in order, for the installed callback
-    /// ([`super::world::AiWorld::content_event`]); without one they are
-    /// dropped (none is queued then).
-    fn flush_content_events(&mut self, world: &mut W, ship: W::Handle) {
-        if self.state.sys.events.is_empty() {
-            return;
-        }
-        let events = std::mem::take(&mut self.state.sys.events);
-        let handle = self.state.content_handle;
-        if handle == 0 {
-            return;
-        }
-        for event in events {
-            world.content_event(ship, handle, event);
-        }
-    }
-
     /// `set_directive_callback(Callback)`: into the first slot that is
     /// empty or holds it; dropped when all five hold others.
     pub fn set_directive_callback(&mut self, callback: u32) {
@@ -696,7 +677,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             world,
             ship,
             &st.personality,
-            st.content_callback,
+            st.content_handle,
             st.directive,
         )
     }
@@ -1162,7 +1143,6 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         self.state.sys.targets.keep_cache = true;
         self.tick_body(world, ship, dt, &view);
         self.state.sys.targets.keep_cache = false;
-        self.flush_content_events(world, ship);
     }
 
     /// The system manager's update of the tick (`UpdateSystemManager`,
@@ -1188,7 +1168,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
         }
         self.state.sys.formation.sync_formation_leader(world, ship);
         let external_is_player = view.is_player;
-        let content_callback = self.state.content_callback;
+        let content_handle = self.state.content_handle;
         if self.state.flags_1c8 & 1 != 0 {
             let sum = e(dt) + e(self.state.attack_override_timer);
             self.state.attack_override_timer = r(sum);
@@ -1200,7 +1180,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                     world,
                     ship,
                     p,
-                    content_callback,
+                    content_handle,
                     directive,
                     &mut self.state.pathfind,
                 );
@@ -1216,7 +1196,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                 let target_view = target
                     .and_then(|id| world.handle_of(id))
                     .and_then(|h| world.inspect(h));
-                let in_sights = content_callback
+                let in_sights = content_handle != 0
                     && own.as_ref().is_some_and(|v| !v.is_player)
                     && own.as_ref().is_some_and(|v| {
                         is_aligned_and_outside_heading_cone(v, target_view.as_ref(), -0.7)
@@ -1229,7 +1209,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
                     let id = target_view.as_ref().map_or(0, |t| t.id);
                     if self.state.in_sights != id {
                         self.state.in_sights = id;
-                        self.state.sys.events.push(CombatEvent::InSights(id));
+                        world.content_event(ship, content_handle, CombatEvent::InSights(id));
                     }
                 } else {
                     self.state.in_sights = 0;
@@ -1240,7 +1220,7 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             let directive = self.state.directive;
             self.state
                 .sys
-                .auto_turrets(world, ship, p, content_callback, directive, dt);
+                .auto_turrets(world, ship, p, content_handle, directive, dt);
         }
         let behavior = self.state.behavior;
         let scan = super::pathfind::ScanContext {
@@ -1260,7 +1240,6 @@ impl<W: AiEnv + ?Sized> BehaviorManager<W> {
             return;
         };
         self.update_system(world, ship, dt, view);
-        self.flush_content_events(world, ship);
         if view.is_player && len_sq(self.state.last_direction) != 0.0 {
             let dir = self.state.last_direction;
             self.update_current_behavior_direction(world, ship, dir);

@@ -962,6 +962,152 @@ fn a_damaged_ship_flees_through_the_lane_its_guide_names() {
     assert_eq!(lane_ships(&cx).0, [ship]);
 }
 
+thread_local! {
+    /// What the bus's hook saw of the world's behaviour tick
+    /// ([`World::ticking`], [`World::tick_request_open`]), and what it did.
+    static IN_TICK: RefCell<Vec<(u32, Option<ObjHandle>, bool)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn in_tick() -> Vec<(u32, Option<ObjHandle>, bool)> {
+    IN_TICK.with(|t| std::mem::take(&mut *t.borrow_mut()))
+}
+
+/// PT334 (decision O79 (3)): the reference's `Ship::slot_5c` runs inside
+/// the behaviour's tick, and the server's answer (`Ship::request_returned`)
+/// calls the behaviour's `OnResult` before the request returns. The dock
+/// behaviour's lane request reaches the bus while its ship ticks, with the
+/// request open, and at the frame's end neither side keeps the request (a
+/// lane request's `OnResult` never keeps it).
+#[test]
+fn a_lane_request_is_answered_inside_the_behaviours_tick() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a lane request inside the tick", &sink) else {
+        return;
+    };
+    logic.deliver_hook = Some(|cx, _, kind, message| {
+        if kind == ControllerKind::SpaceSupport
+            && let ControllerMessage::TradelaneRequest { ship, .. } = *message
+        {
+            let open = cx
+                .world
+                .find(ship)
+                .is_some_and(|h| cx.world.tick_request_open(h));
+            let seen = (ship, cx.world.ticking(), open);
+            IN_TICK.with(|t| t.borrow_mut().push(seen));
+        }
+    });
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_records(&mut cx);
+    let (_, h) = content_npc(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let ship = id(&cx, h);
+    let _ = in_tick();
+    let mut seen = Vec::new();
+    for _ in 0..1000 {
+        frame(&mut cx);
+        seen = in_tick();
+        if !seen.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(seen, [(ship, Some(h), true)]);
+    assert_eq!(cx.world.ticking(), None);
+    assert!(!cx.world.tick_request_open(h));
+    let state = &cx.world.behavior_manager(h).expect("the manager").state;
+    assert_eq!((state.pending_request, state.request_busy), (None, false));
+    let server = ship::ship_state(&mut cx, h).expect("the ship's state");
+    assert!(!server.request_callback && !server.request_busy);
+    // The answer was a grant: the ship rides the lane.
+    let _ = until_in_the_lane(&mut cx, h);
+    assert_eq!(cx.world.tick_misses(), 0);
+}
+
+/// PT334 (decision O79 (3)): the flee asks its content callback inside the
+/// behaviour's tick (`request_flee_destination`), where the callback makes
+/// its effects: SpaceSupport hears `FleeRequest` while the ship ticks.
+/// What Content then does to the ticking ship's own behaviour manager
+/// waits for the tick's end, because the manager is in its tick: an order
+/// (`pub::AI::SubmitDirective` answers that it took it) and the answer to
+/// a request the behaviour made in an earlier tick.
+#[test]
+fn what_content_does_to_the_ticking_ship_waits_for_its_ticks_end() {
+    let sink = Shared::default();
+    let Some((mut world, mut logic)) = setup("a flee's question inside the tick", &sink) else {
+        return;
+    };
+    logic.deliver_hook = Some(|cx, _, kind, message| {
+        if kind != ControllerKind::SpaceSupport {
+            return;
+        }
+        let ControllerMessage::FleeRequest { ship, .. } = *message else {
+            return;
+        };
+        let ticking = cx.world.ticking();
+        let Some(h) = ticking else {
+            IN_TICK.with(|t| t.borrow_mut().push((ship, None, false)));
+            return;
+        };
+        // A request of an earlier tick, as the server keeps it.
+        let state = ship::ship_state(cx, h).expect("the ship's state");
+        state.request_callback = true;
+        state.request_busy = true;
+        dock::request_returned(cx, h, 0, 1, -1);
+        let idle = ai::BaseOp::directive(DirectiveOp::Idle);
+        assert_eq!(ai::submit_directive(cx, ship, &idle), ai::OpRType::ACCEPTED);
+        let state = ship::ship_state(cx, h).expect("the ship's state");
+        let waits = state.request_callback && state.request_busy && cx.logic.own_orders.len() == 2;
+        IN_TICK.with(|t| t.borrow_mut().push((ship, ticking, waits)));
+    });
+    let mut cx = Cx {
+        world: &mut world,
+        logic: &mut logic,
+    };
+    let controller = he01_with_records(&mut cx);
+    let (key, h) = content_ship(&mut cx, controller, Vector::new(4378.0, 0.0, -51069.0));
+    let ship = id(&cx, h);
+    let first = id(&cx, ring(&cx, 16));
+    npc_ships::set_flee_object(&mut cx, key, first, 300.0, true);
+    let mut p = ai::SetPersonalityParams {
+        state_graph: cx
+            .world
+            .data()
+            .state_graphs
+            .find(b"FIGHTER", GraphType::Leader),
+        content_callback: ai::CallbackArg::Set(npc_ships::get(&cx, key).unwrap().callback),
+        set_personality: true,
+        ..ai::SetPersonalityParams::default()
+    };
+    p.personality.job.flee_when_hull_damaged_percent = 0.75;
+    let op = ai::BaseOp::new(ai::Op::SetPersonalityParams(Box::new(p)));
+    assert_eq!(ai::submit_state(&mut cx, ship, &op), ai::OpRType::SUCCESS);
+    for _ in 0..30 {
+        frame(&mut cx);
+    }
+    assert!(in_tick().is_empty());
+    let object = cx.world.get_mut(h).unwrap();
+    object.simple.hit_pts = object.simple.max_hit_pts * 0.1;
+    let mut seen = Vec::new();
+    for _ in 0..1000 {
+        frame(&mut cx);
+        seen = in_tick();
+        if !seen.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(seen, [(ship, Some(h), true)]);
+    // After the tick: the answer found no pending request and ended the
+    // server's, and the idle directive is the ship's.
+    assert!(cx.logic.own_orders.is_empty());
+    let server = ship::ship_state(&mut cx, h).expect("the ship's state");
+    assert!(!server.request_callback && !server.request_busy);
+    let state = &cx.world.behavior_manager(h).expect("the manager").state;
+    assert_eq!((state.directive[0], state.directive[2]), (1, ids::IDLE));
+    assert_eq!(cx.world.tick_misses(), 0);
+}
+
 #[test]
 fn the_instant_lane_ends_with_the_servers_event() {
     let sink = Shared::default();
