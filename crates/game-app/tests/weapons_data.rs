@@ -1201,8 +1201,8 @@ fn dropper_run(on: bool, missile: Missile, frames: u32) -> Option<DropperRun> {
                 player_state: None,
             };
             // As the space state fires them.
-            for id in requests.droppers {
-                let messages = weapons.fire_weapons(&mut cx, ship, &[id], None, 1);
+            for (host, id) in requests.droppers {
+                let messages = weapons.fire_weapons(&mut cx, host, &[id], None, 1);
                 sent.extend(messages.into_iter().map(|m| (frame, m)));
             }
             space_frame::begin_step(world, he01, PLAYER, 1.0 / 30.0);
