@@ -143,12 +143,12 @@ rock-hit      port-ast1  ast1  rock-hit           D1731
 rock-hit-later port-ast1 ast1  rock-hit-later     D1731
 turret-in-field port-ast1 ast1 turret-in-field    D1731
 # An asteroid field's rocks and billboards in a nebula's fog (fc06). The first shot is judged since
-# run 51245552841 (0.334 %). The later two stay reported: three ships fight about the player, and from
-# frame 201 on their shots part in an accepted order of two draws (D852), so the player is turned
-# another way (2.8 and 2.5 % in run 51369150819): D1421, as the other fights that part.
+# run 51245552841 (0.334 %). The later two are not judged: three ships fight about the player, who
+# touches ship 12 at frame 419 in the C++ run and at frame 420 in the port's (D87, contacts), so
+# every later draw of the shared rand is another one (2.6 and 95.9 % in run 51998724926).
 fog-field-first port-neb4 neb4 client-2          judged
-fog-field     port-neb4  neb4  space              D1421
-fog-field-later port-neb4 neb4 space-later        D1421
+fog-field     port-neb4  neb4  space              D87
+fog-field-later port-neb4 neb4 space-later        D87
 # The talks with the bar's characters (PT95): the camera and the player's place are the room's for
 # each character. The first eight are judged since run 51091131338 (0.041 % at most); the last two show
 # the offer dialog, whose text differs (D1731): the tenth is judged since run 51363289602 (0.381 %, the
@@ -170,38 +170,49 @@ opening-960   port-ng1   ng1   opening-960          judged
 # text of a RichTextWin, so its picture is compared; reported like the offer dialogs, as its
 # letters differ too (D1731).
 ship-info     port-n1    n1    nn-help-ship         D1731
-# The jump through he01's gate to he03 (jump_gate.txt, D1425), reported until its first run is
-# read: the gate's rings as the jump starts, the tunnel twice before the switch of the system and
-# once after it, and the arrival in he03.
-jump-gate          port-jg1   jg1   jump-gate           D1425
-jump-tunnel        port-jg1   jg1   jump-tunnel         D1425
-jump-tunnel-later  port-jg1   jg1   jump-tunnel-later   D1425
-jump-tunnel-in     port-jg1   jg1   jump-tunnel-in      D1425
-jump-arrival       port-jg1   jg1   jump-arrival        D1425
+# The jump through he01's gate to he03 (jump_gate.txt): the gate's rings as the jump starts, the
+# tunnel twice before the switch of the system and once after it, and the arrival in he03. Both
+# clients draw the tunnel's numbers in the same frames; the beams, the glow and the clouds differ
+# by where the shared rand stands, which parts before the jump: a shot's target is one last bit
+# off at frame 616 (D11) and the fight about the gate differs from frame 712 on (3.9 % and 45 to
+# 54 % in run 51998724926). The arrival passes (0.232 %) and is judged.
+jump-gate          port-jg1   jg1   jump-gate           D11
+jump-tunnel        port-jg1   jg1   jump-tunnel         D11
+jump-tunnel-later  port-jg1   jg1   jump-tunnel-later   D11
+jump-tunnel-in     port-jg1   jg1   jump-tunnel-in      D11
+jump-arrival       port-jg1   jg1   jump-arrival        judged
 # The jump to another place of the same system and back (jump_hole.txt, PT293).
-# Read in run 51979933828: both clients go there and back in the same frames; the runs' shared
-# `rand` parts at f407, where the player bumps into another ship (D87), so the tunnels (67 % and
-# 70 % off) and the sky of the way back (67 %) are at other phases, and hole-there is 1.5 % off.
-hole-tunnel-there  port-jh1   jh1   tunnel-there        new
-hole-there         port-jh1   jh1   there               new
-hole-tunnel-back   port-jh1   jh1   tunnel-back         new
-hole-back          port-jh1   jh1   back                new
+# Both clients go there and back in the same frames; the runs' shared `rand` parts at f407, where
+# the player bumps into another ship (D87, contacts), so the tunnels are at other phases (67 % and
+# 70 % off in run 51998724926), and the arrivals differ by the ships about (hole-there 1.4 %,
+# hole-back 17 %).
+hole-tunnel-there  port-jh1   jh1   tunnel-there        D87
+hole-there         port-jh1   jh1   there               D87
+hole-tunnel-back   port-jh1   jh1   tunnel-back         D87
+hole-back          port-jh1   jh1   back                D87
 # The story's save points at the owner's options, reported until their first run is read: another
 # ship's landing at a ring in Mission 3, seen in the rear view (PT127), the jumps of Missions 5 and
 # 13 with the ship's own fire before them, from a place 2 km before the gate or hole that is not the
 # mission's, and the battle of the fleets in Mission 7. Nothing damages the player in them
-# (DIFFICULTY_SCALE 0.00). Which ships land and fight, and when, hangs on the shared rand (D1421),
-# which both clients seed before the player enters space. The arrival of Mission 13's jump is judged
-# since run 51705576244 (0.238 %; 0.288 % in run 51437298097).
-landing-start      port-sp3   sp3   landing-start       D1421
-landing-middle     port-sp3   sp3   landing-middle      D1421
-landing-end        port-sp3   sp3   landing-end         D1421
-sp5-tunnel         port-sp5   sp5   tunnel              D1425
-sp5-arrival        port-sp5   sp5   arrival             D1425
-battle-1           port-sp7   sp7   battle-1            D1421
-battle-2           port-sp7   sp7   battle-2            D1421
-battle-3           port-sp7   sp7   battle-3            D1421
-sp13-tunnel        port-sp13  sp13  tunnel              D1425
+# (DIFFICULTY_SCALE 0.00). Which ships land and fight, and when, hangs on the shared rand, which
+# both clients seed before the player enters space, and which permanent rows part (read in run
+# 51998724926): in Mission 3 the landing ships touch at other points from frame 251 on and two
+# collision hits of frame 382 are the C++ run's only (D87; 17 %); in Mission 7 a guided launch is
+# one last bit off at frame 286 (D11) and a shield's rebuilt sound draws at another point of frame
+# 408 (D1417), so the fight differs from frame 449 on (2.8 to 40 %); in Mission 13 a ship's
+# position is one last bit off at frame 690 and a shot of frame 1036 hits in the C++ run only
+# (D11), so the tunnel is at another phase (52 %). Mission 5's tunnel and arrival pass since the
+# engine fire is drawn in the tunnel (PT336; 0.005 % and 0.315 %) and are judged. The arrival of
+# Mission 13's jump is judged since run 51705576244 (0.238 %; 0.288 % in run 51437298097).
+landing-start      port-sp3   sp3   landing-start       D87
+landing-middle     port-sp3   sp3   landing-middle      D87
+landing-end        port-sp3   sp3   landing-end         D87
+sp5-tunnel         port-sp5   sp5   tunnel              judged
+sp5-arrival        port-sp5   sp5   arrival             judged
+battle-1           port-sp7   sp7   battle-1            D11
+battle-2           port-sp7   sp7   battle-2            D11
+battle-3           port-sp7   sp7   battle-3            D11
+sp13-tunnel        port-sp13  sp13  tunnel              D11
 sp13-arrival       port-sp13  sp13  arrival             judged
 # The player's own inventory in the first base with a ship, five units of water in the hold, and
 # its trade routes (PT148, 2026-12-23: the hold's bar and the empty mounts' pictures). Their texts

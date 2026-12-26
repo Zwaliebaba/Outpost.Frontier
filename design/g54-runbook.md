@@ -83,8 +83,8 @@ options (`owner_perf_options.ini`) as a stand-in for default detail. Here
 `approach-4` are the scenes to look at.
 
 The jump tunnel's scenes (`jump-gate` to `jump-arrival`) come from the run
-`port-jg1` (`jump_gate.txt`) and are reported under D1425 until its first run
-is read.
+`port-jg1` (`jump_gate.txt`). The arrival is judged; the gate and the tunnel
+name D11, which parts the run's shared `rand` before the jump.
 
 ## 3. When the seed writes no options
 
