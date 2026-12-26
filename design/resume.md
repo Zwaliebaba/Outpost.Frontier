@@ -33,7 +33,7 @@ D's play test of the job boards follows as a pull request of its own.
 1. Read `main`'s own runs of its newest commit.
 2. Done 2026-12-26: the full comparison on #1139 (run 51901408393), which holds #1138. It found
    PT340 (turning by the keys), which is D1442 at the owner's Turn Sensitivity and no fault; fc1
-   saves 0.25 since. The verdicts of fc1 and wb1 are still to be set.
+   saves 0.25 since and is equal in every record (run 51921852345). fc1 and wb1 are judged (#1150).
 3. #1134, then the job boards' play test.
 4. #1143 (PT309): the base tour again (14 bases), what still differs after it
    (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.

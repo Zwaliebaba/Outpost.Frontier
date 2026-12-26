@@ -277,16 +277,17 @@ wide-map-universe   port-ws1  ws1  wide-map-universe    D1731
 
 # The flight commands (flight_commands.txt, P7.0): the afterburner's flame and trail, the cruise
 # engine charging and running, the drift with the engine killed, the turret view straight and with
-# the ship rolled under it, and the chase camera after it. New until their first run is read.
-flight-space              port-fc1  fc1  space              new
-flight-afterburner        port-fc1  fc1  afterburner        new
-flight-afterburner-empty  port-fc1  fc1  afterburner-empty  new
-flight-cruise-charging    port-fc1  fc1  cruise-charging    new
-flight-cruise             port-fc1  fc1  cruise             new
-flight-drift              port-fc1  fc1  drift              new
-flight-turret             port-fc1  fc1  turret             new
-flight-turret-rolled      port-fc1  fc1  turret-rolled      new
-flight-chase              port-fc1  fc1  chase              new
+# the ship rolled under it, and the chase camera after it. Judged since run 51921852345 (0.199 to
+# 0.375 %), the first in which both clients turn by the same factor (PT340).
+flight-space              port-fc1  fc1  space              judged
+flight-afterburner        port-fc1  fc1  afterburner        judged
+flight-afterburner-empty  port-fc1  fc1  afterburner-empty  judged
+flight-cruise-charging    port-fc1  fc1  cruise-charging    judged
+flight-cruise             port-fc1  fc1  cruise             judged
+flight-drift              port-fc1  fc1  drift              judged
+flight-turret             port-fc1  fc1  turret             judged
+flight-turret-rolled      port-fc1  fc1  turret-rolled      judged
+flight-chase              port-fc1  fc1  chase              judged
 
 # A base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0): the rooms' view angle, a talk
 # between its bars, a dealer's window over its room, and the first person's view with the cockpit.
