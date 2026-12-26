@@ -242,7 +242,7 @@ jobs:
         id: cpp-runs
         uses: actions/cache/restore@v4
         with:
-          key: client-oracle-runs-v10-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
+          key: client-oracle-runs-v11-g${{ matrix.group }}-${{ hashFiles('CppSource/**', 'crates/game-app/tests/fixtures/owner_perf_options.ini') }}
           path: ${{ runner.temp }}/oracle-out
       - name: Run the oracle scripts
         if: ${{ steps.cpp-runs.outputs.cache-hit != 'true' }}
@@ -324,8 +324,9 @@ jobs:
         #   ws1    wide_screen.txt after FreeSave at e1's place in he01: a 1600x900 surface, whose
         #          edges the menu's column and the HUD's corner windows stand at (PT221)
         #   fc1    flight_commands.txt after FreeSave in open space in dm04, with a thruster on the
-        #          ship, at the owner's options: the afterburner, the brake, the slides, the cruise
-        #          engine, the engine kill, the turning keys and the turret view (P7.0)
+        #          ship, at the owner's options but for the Turn Sensitivity (0.25, D1442): the
+        #          afterburner, the brake, the slides, the cruise engine, the engine kill, the
+        #          turning keys and the turret view (P7.0)
         #   dk1    planet_docking.txt after FreeSave 1500 m before the docking ring of Manhattan in
         #          he01: the player docks with the planet itself as the target (PT219)
         #   sp3, sp5, sp7, sp13   point_landing.txt, point_gate.txt, point_battle.txt and
@@ -909,10 +910,17 @@ jobs:
           }
           # The flight commands (flight_commands.txt, P7.0): FreeSave where sun1 starts, 31 km from
           # dm04's sun with no zone that makes traffic within 4 km, and a thruster, which the new
-          # player's ship lacks.
+          # player's ship lacks. At the owner's options but for the Turn Sensitivity, 0.25: the port
+          # gives a saved one to the launched ship (D1442, the owner's decision), the C++ client none,
+          # so its ship keeps the manager's default factor 0.75, which is the port's for 0.25
+          # (1 - 0.25). At the owner's 0.00 the port's factor is 1 and every turn of the run a
+          # quarter weaker than the C++ client's, which is D1442 and no fault (PT340).
           if (Want 'fc1') {
             FreeSave '4000,8000,30000' 'commodity_water, 1' 'dm04' -Equip 'ge_s_thruster_01, HpThruster01, 1'
-            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $flightFile = "$env:RUNNER_TEMP\flight_perf_options.ini"
+            (Get-Content "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini") -replace '^TurnSensitivity = .*', 'TurnSensitivity = 0.25' | Set-Content -Encoding ascii $flightFile
+            if (-not (Select-String -Quiet -Path $flightFile -Pattern '^TurnSensitivity = 0\.25$')) { throw 'flight_perf_options.ini has no Turn Sensitivity of 0.25' }
+            $script:perfFile = $flightFile
             $result += RunOracle 'fc1' 'flight_commands.txt' 'none'
             $script:perfFile = $null
           }
