@@ -468,7 +468,7 @@ jobs:
       - name: Measure GDI's glyphs against DirectWrite's
         # Divergence D290 (crates/neuron-client/tests/gdi_glyphs.rs): the strings GDI drew
         # above, drawn in each of DirectWrite's modes on the same machine, and the pixels that
-        # differ. It prints and judges nothing.
+        # differ. It judges the strings GDI drew without antialiasing and prints the rest.
         shell: pwsh
         run: |
           rustup toolchain install

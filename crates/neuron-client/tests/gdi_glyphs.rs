@@ -6,9 +6,11 @@
 //! `gdi_glyphs.jsonl`. The measurement here draws the same strings with
 //! every rasterisation of DirectWrite's and prints how many pixels differ:
 //! with the client's rasterisation and with the closest one, each with its
-//! own levels and with the table of levels that fits GDI's best. Strings
-//! GDI drew without antialiasing (a font's `gasp` table asks for that at
-//! some sizes) are counted apart. It judges nothing; what to do about the difference is decision T3's owner's.
+//! own levels and with the table of levels that fits GDI's best. Those are
+//! printed only: the owner accepted what is left of them (PT114,
+//! 2026-12-26). Strings GDI drew without antialiasing (a font's `gasp`
+//! table asks for that at some sizes) are judged: the client smooths
+//! exactly the strings GDI does, and draws the others pixel for pixel alike.
 //!
 //! It runs in CI's oracle job, on the machine that drew GDI's glyphs, with
 //! `OUTPOST_GDI_GLYPHS` naming the file. Without it, it prints a notice and
@@ -300,17 +302,17 @@ mod measure {
         )
     }
 
+    fn log_font(d: &Drawn) -> LogFont {
+        let bold = d.weight >= 700;
+        LogFont::new(d.face.as_bytes(), d.height, bold, d.italic, false)
+    }
+
     /// DirectWrite's coverage of a string over GDI's bitmap, or why there is
     /// none to compare.
     fn cover(dw: &mut DWriteBackend, raster: Raster, d: &Drawn) -> Result<Vec<u8>, String> {
-        let lf = LogFont::new(
-            d.face.as_bytes(),
-            d.height,
-            d.weight >= 700,
-            d.italic,
-            false,
-        );
-        let face = dw.create_font(&lf).ok_or("DirectWrite made no face")?;
+        let face = dw
+            .create_font(&log_font(d))
+            .ok_or("DirectWrite made no face")?;
         let text: Vec<u16> = d.text.encode_utf16().collect();
         let family = dw.family(face).unwrap_or_default().to_owned();
         let extent = dw.text_extent(face, &text);
@@ -362,6 +364,19 @@ mod measure {
         for d in &records {
             println!("  {}: {}", heading(d), d.levels8);
         }
+        println!("\nThe em size, and whether the client and GDI smooth:");
+        let mut other_way = Vec::new();
+        for d in &records {
+            let lf = log_font(d);
+            let face = dw.create_font(&lf).expect("a face");
+            let (em, raster) = (dw.ppem(face), dw.raster(face));
+            dw.delete_font(face);
+            let smooth = raster == Some(Raster::CLIENT);
+            println!("  {}: em {em:?}, {smooth}, {}", heading(d), !d.aliased());
+            if smooth == d.aliased() {
+                other_way.push(heading(d));
+            }
+        }
         println!("\nStrings left out:");
         let mut compared = Vec::new();
         for d in records {
@@ -372,13 +387,10 @@ mod measure {
         }
         assert!(!compared.is_empty(), "no string to compare");
         let (aliased, smooth): (Vec<_>, Vec<_>) = compared.iter().partition(|d| d.aliased());
-        println!("\nStrings GDI drew without antialiasing: now | aliased:");
+        println!("\nStrings GDI drew without antialiasing: smoothed | as the client draws them:");
+        let mut unlike = Vec::new();
         for d in &aliased {
-            let cells = [Rendering::GdiClassic, Rendering::Aliased].map(|rendering| {
-                let raster = Raster {
-                    rendering,
-                    ..Raster::CLIENT
-                };
+            let cells = [Raster::CLIENT, Raster::SHARP].map(|raster| {
                 let own = Curve::own();
                 let mut difference = Difference::default();
                 let Ok(coverage) = cover(&mut dw, raster, d) else {
@@ -390,6 +402,9 @@ mod measure {
                         let g = if g == full { 31 } else { g };
                         difference.add(g, c, own.0[usize::from(c)], 1);
                     }
+                }
+                if raster == Raster::SHARP && difference.differing != 0 {
+                    unlike.push(heading(d));
                 }
                 difference.to_string()
             });
@@ -501,5 +516,10 @@ mod measure {
         }
         let totals: Vec<String> = totals.iter().map(ToString::to_string).collect();
         println!("  all: {}", totals.join(" | "));
+
+        // Judged last, so that a failure leaves the whole measurement in the log.
+        assert!(other_way.is_empty(), "smoothed unlike GDI's: {other_way:?}");
+        assert!(!aliased.is_empty(), "GDI smoothed every string");
+        assert!(unlike.is_empty(), "not drawn as GDI draws them: {unlike:?}");
     }
 }

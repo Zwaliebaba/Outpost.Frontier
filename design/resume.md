@@ -35,10 +35,9 @@ D's play test of the job boards follows as a pull request of its own.
 3. #1134, then the job boards' play test.
 4. The base tour's other 46 bases. The 14 it has are done (#1143, run 51901713763 of 2026-12-26:
    all 138 pictures within 0.5 %); their verdicts can go from `reported` to `judged`.
-5. PT316, the sounds and particle systems a docking leaves behind (A): the fix
-   is on `claude/p6-stream-a-space-end`. It needs a test that counts them over
-   dockings, the full suite, and a full comparison, because sounds then stop
-   one by one at a docking.
+5. PT316, the sounds and particle systems a docking leaves behind (A): fixed
+   in #1146 (2026-12-26), with a test that counts the sounds over three
+   dockings; its full comparison (run 51923733859) is green.
 6. Whatever the owner has answered in the meantime.
 7. The gate report of Phase 6 (G6.6).
 
@@ -153,5 +152,5 @@ against `main`:
   answered; `claude/p6-stream-d-job-play` (the job boards' play test, no pull request
   yet); `claude/p6-stream-b-replay-tools` (scripts that replay fights, never to
   be merged); `claude/p6-stream-c-backup-2`;
-  `claude/p6-stream-a-space-end` (PT316) and `claude/p6-stream-a-probes`
-  (measuring tools, never to be merged).
+  `claude/p6-stream-a-space-end` (PT316; can go, #1146 has its commit) and `claude/p6-stream-a-probes` (measuring tools,
+  never to be merged).
