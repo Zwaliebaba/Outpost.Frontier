@@ -12,7 +12,8 @@
 //! give the em size whose hinted extent fits the cell height, and the
 //! ascent and descent at it ([`Vdmx`], Wine's `load_VDMX`). Below the
 //! group's smallest extent GDI departs from Wine
-//! ([`FaceTables::realise_below_vdmx`]).
+//! ([`FaceTables::realise_below_vdmx`]). The face's `gasp` table says at
+//! which em sizes GDI smooths its glyphs ([`Gasp`]).
 //! The DirectWrite backend applies it to the em size and to the
 //! GDI-compatible advances DirectWrite gives (divergence D290).
 
@@ -293,6 +294,40 @@ impl Vdmx {
     }
 }
 
+/// The face's `gasp` table: how it wants to be drawn at each em size. GDI
+/// follows it for `ANTIALIASED_QUALITY` too: where the range of the em size
+/// lacks the smoothing flag, it draws without antialiasing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gasp {
+    /// The last em size of each range and the range's flags, in the table's
+    /// order (ascending em size, the last one 0xFFFF).
+    pub ranges: Vec<(u16, u16)>,
+}
+
+impl Gasp {
+    /// `GASP_DOGRAY`: smooth the glyphs of the range.
+    pub const DO_GRAY: u16 = 0x0002;
+
+    /// `None` when the table is shorter than its ranges.
+    #[must_use]
+    pub fn parse(table: &[u8]) -> Option<Gasp> {
+        let ranges = (0..usize::from(be_u16(table, 2)?))
+            .map(|i| Some((be_u16(table, 4 + i * 4)?, be_u16(table, 6 + i * 4)?)))
+            .collect::<Option<_>>()?;
+        Some(Gasp { ranges })
+    }
+
+    /// Whether glyphs of the em size are smoothed: the flag of the first
+    /// range that reaches it; true past the last range.
+    #[must_use]
+    pub fn smooths(&self, ppem: u32) -> bool {
+        self.ranges
+            .iter()
+            .find(|&&(last, _)| ppem <= u32::from(last))
+            .is_none_or(|&(_, flags)| flags & Gasp::DO_GRAY != 0)
+    }
+}
+
 /// `MulDiv`: `a * b / c` in 64 bits, rounded half away from zero; -1 for
 /// a zero divisor.
 #[must_use]
@@ -480,6 +515,34 @@ mod tests {
         assert_eq!(a.realise_below_vdmx(&v, -7), None);
         assert_eq!(a.realise_below_vdmx(&Vdmx::default(), 9), None);
         assert_eq!(a.realise(None, 9).0, 8);
+    }
+
+    /// Arial's and Arial Bold's ranges on the CI runner (run 51197900347),
+    /// where GDI drew Arial at a 17-pixel em without antialiasing and at 20
+    /// with it.
+    #[test]
+    fn gasp_names_the_sizes_without_smoothing() {
+        let table = |ranges: &[(u16, u16)]| {
+            let mut t = 1u16.to_be_bytes().to_vec();
+            t.extend((ranges.len() as u16).to_be_bytes());
+            for &(last, flags) in ranges {
+                t.extend(last.to_be_bytes());
+                t.extend(flags.to_be_bytes());
+            }
+            t
+        };
+        let sharp = |gasp: &Gasp| -> Vec<u32> { (1..100).filter(|&p| !gasp.smooths(p)).collect() };
+        let regular = table(&[(8, 10), (17, 5), (0xFFFF, 15)]);
+        let gasp = Gasp::parse(&regular).unwrap();
+        assert_eq!(sharp(&gasp), (9..=17).collect::<Vec<_>>());
+        let bold = Gasp::parse(&table(&[(8, 2), (10, 1), (0xFFFF, 3)])).unwrap();
+        assert_eq!(sharp(&bold), [9, 10]);
+        // Past the last range, and without ranges, smooth.
+        let short = Gasp::parse(&table(&[(8, 1)])).unwrap();
+        assert!(!short.smooths(8) && short.smooths(9));
+        assert!(Gasp::default().smooths(12));
+        assert_eq!(Gasp::parse(&regular[..regular.len() - 1]), None);
+        assert_eq!(Gasp::parse(&[0, 1]), None);
     }
 
     #[test]
