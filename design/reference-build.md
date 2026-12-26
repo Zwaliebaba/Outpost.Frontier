@@ -829,8 +829,8 @@ warm-up.
   6 MiB an hour are the oracle run's own records. Without them it is about 6
   at 20 dockings an hour, and was 3.5 at 12. The client that never docks does
   not grow.
-- **Sound sources and particle systems stay behind** (PT316, open): the sources
-  went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
+- **Sound sources and particle systems stay behind** (PT316, fix in a pull
+  request): the sources went from 156 to over 3400. The pilots' names, about 1100 more, are kept in
   the original too (PT311).
 
 No limits are in the test yet. Proposed to the owner: the server 160 MiB and

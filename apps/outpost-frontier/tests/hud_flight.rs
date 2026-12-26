@@ -1054,6 +1054,128 @@ fn a_launch_from_a_base_fades_into_space() {
     );
 }
 
+/// The dockings run's name and frame limit.
+const DOCKINGS_RUN: &str = "dockings";
+const DOCKINGS_MAX_FRAMES: u32 = 12_000;
+
+/// The dockings a run makes after its first launch.
+const DOCKINGS: usize = 3;
+
+/// The dockings run's script: [`LAUNCH_SCRIPT`]'s launch, then the ship
+/// stopped near the ring and docked at it again, [`DOCKINGS`] times, each
+/// time with a launch from the room the landing ends in.
+fn dockings_script() -> String {
+    let mut script = "\
+waitscreen menu 1 900
+wait 90
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+clickat RoomControl2
+"
+    .to_string();
+    for docking in 0..DOCKINGS {
+        if docking > 0 {
+            script += "\
+clickat ButtonControl1
+wait 150
+clickat RoomControl2
+wait 200
+clickat ButtonControl1
+wait 150
+clickat RoomControl2
+";
+        }
+        script += "\
+waitscreen client 2 1500
+wait 210
+command USER_DEC_THROTTLE down
+wait 60
+command USER_DEC_THROTTLE up
+wait 90
+select Dock_Ring_he01_01
+wait 5
+command USER_MANEUVER_DOCK
+waitscreen client 3 5400
+wait 300
+";
+    }
+    script + "quit\n"
+}
+
+/// PT316: a docking leaves none of space's sound sources in the engine.
+/// The C++ deletes every client object as the player leaves space
+/// (`StarSysLeave`'s `ClientObjDb_ClearExcept`), whose destructors stop and
+/// release their sounds and effects, and kills what is left
+/// (`EffectTypeListKillAll`); the port kept the engines', thrusters',
+/// hums', doors' and lanes' sources and the effects' particle systems.
+/// Counted in the base at the end of each stay: the stays after a docking
+/// hold what the load's stay, which no flight came before, holds. Without
+/// the space state's end 11, 17 and 21 sources were left here.
+#[test]
+fn a_docking_leaves_none_of_spaces_sound_sources() {
+    let dir = std::env::temp_dir().join(format!("outpost-dockings-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let run = run_client_script(
+        "dockings.txt",
+        &dockings_script(),
+        DOCKINGS_RUN,
+        &made,
+        None,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    // Each stay in a base after the menu's (the intro's scene is a base
+    // too): what the engine holds at its last frame, and the most sound
+    // sources of the flight before it.
+    let loaded = run
+        .frames
+        .iter()
+        .position(|f| !f.in_base)
+        .expect("the menu's base is left");
+    let mut stays: Vec<(usize, usize)> = Vec::new();
+    let mut flights: Vec<usize> = Vec::new();
+    let mut was_in_base = false;
+    for seen in &run.frames[loaded..] {
+        if seen.in_base {
+            if !was_in_base {
+                stays.push(seen.kept);
+            }
+            *stays.last_mut().expect("a stay") = seen.kept;
+        } else if !stays.is_empty() {
+            if was_in_base {
+                flights.push(0);
+            }
+            let most = flights.last_mut().expect("a flight");
+            *most = (*most).max(seen.kept.0);
+        }
+        was_in_base = seen.in_base;
+    }
+    println!(
+        "in the base (sounds, particle systems): {stays:?}; most sounds in flight: {flights:?}"
+    );
+    assert_eq!(
+        stays.len(),
+        DOCKINGS + 1,
+        "the load's stay and the dockings'"
+    );
+    // The frames after the last stay are the quit's.
+    assert_eq!(flights.len(), DOCKINGS + 1);
+    flights.truncate(DOCKINGS);
+    // Space has sources to leave behind. (This engine draws no space scene,
+    // so no effect makes its particle system here: `destroy_all`'s own test
+    // is in neuron-client.)
+    for most in &flights {
+        assert!(*most >= stays[0].0 + 8, "{most}");
+    }
+    for (docking, stay) in stays.iter().enumerate().skip(1) {
+        assert_eq!(*stay, stays[0], "after docking {docking}");
+    }
+}
+
 /// PT97: the player in he01's Badlands with a rock of the asteroid field
 /// 300 ahead shoots it (`asteroid_shot.txt`, the run ast1). The rocks of the
 /// cubes about the ship are the client's objects, the bolts end on the rock
@@ -2298,6 +2420,9 @@ struct FrameSeen {
     logo_tiles: usize,
     /// The client's audio mode after the frame (`SetClientAudioMode`).
     audio_mode: i32,
+    /// The engine's live sound sources (`G_AliveSoundSourceCount`) and
+    /// particle systems after the frame.
+    kept: (usize, usize),
 }
 
 /// The port's whole client through the oracle script `script` from a copy
@@ -2417,6 +2542,8 @@ fn run_client_script(
         LAUNCH_MAX_FRAMES
     } else if run == ABORT_RUN {
         ABORT_MAX_FRAMES
+    } else if run == DOCKINGS_RUN {
+        DOCKINGS_MAX_FRAMES
     } else if run == BASIC_PLAY_RUN {
         BASIC_PLAY_MAX_FRAMES
     } else {
@@ -2580,6 +2707,10 @@ fn run_client_script(
             sounds_ticked,
             logo_tiles: report.screen_image_tiles,
             audio_mode: cx.interface.client_sound().config.audio_mode,
+            kept: {
+                let kept = cx.interface.kept();
+                (kept.sounds, kept.effects)
+            },
         });
     }
     if let Some(keep) = keep_user {
