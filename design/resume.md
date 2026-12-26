@@ -38,7 +38,7 @@ D's play test of the job boards follows as a pull request of its own.
 4. #1143 (PT309): the base tour again (14 bases), what still differs after it
    (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.
 5. PT316, the sounds and particle systems a docking leaves behind (A): the fix
-   is in a pull request (2026-12-26), with a test that counts the sounds over
+   is in #1146 (2026-12-26), with a test that counts the sounds over
    three dockings. Left: its full comparison, because sounds then stop one by
    one at a docking, then the merge.
 6. Whatever the owner has answered in the meantime.
