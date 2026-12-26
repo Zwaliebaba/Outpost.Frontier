@@ -71,7 +71,7 @@ port-nb2   navbar_rooms.txt       nb2   commodity-room-later  base,commodity-fad
 # view (stream D, 2026-12-24).
 port-ast1  asteroid_shot.txt      ast1  turret-in-field  space,rock-hit,rock-hit-later,turret-in-field  iclient,fade
 # D1724 (stream C, 2026-12-22): port-neb4 to the end of environment_visit.txt, in fc06's Reppu field, where
-# three ships fight about the player (PT117); the order of two draws in frame 201 differs (D852).
+# three ships fight about the player (PT117); the player touches ship 12 a frame apart (f419, D87).
 port-neb4  environment_visit.txt  neb4  space-later  space,space-later  fade
 # PT94 (stream D, 2026-12-22): port-dr1 to the end of mine_rock.txt, 5 shots at drifting
 # asteroids, with iclient.jsonl: the server's SendServerCreateLoot follows the client's loot roll.
