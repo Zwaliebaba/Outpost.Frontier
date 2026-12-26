@@ -3,7 +3,8 @@
 # face|lfHeight|lfWeight|lfItalic|colour RRGGBB|text. The faces and heights are those the mission
 # log, the dealers and the load and save windows use at 1024 x 768 (rich_fonts.ini's heights times
 # 768 / 600, truncated, and fonts.ini's); white is what the font atlas draws in, the other colours
-# are rich text's, which GDI blends itself.
+# are rich text's, which GDI blends itself. The last ones are the em sizes (negative heights) on
+# both sides of the ranges the gasp tables of Arial and Arial Bold leave unsmoothed (PT114).
 Agency FB|38|400|0|ffffff|ACCEPT
 Agency FB|38|400|0|ffffff|Quartz glyphs
 Agency FB|38|700|0|ffffff|ACCEPT
@@ -29,3 +30,11 @@ Agency FB|38|700|0|87c3e0|Quartz glyphs
 Arial Unicode MS|28|400|0|87c3e0|Jump quickly 0.25
 Arial Unicode MS|28|400|0|f5ea52|Jump quickly 0.25
 Arial Unicode MS|28|400|0|b6b6b6|Jump quickly 0.25
+Arial|-8|400|0|b6b6b6|Quartz glyphs 1,204
+Arial|-9|400|0|b6b6b6|Quartz glyphs 1,204
+Arial|-17|400|0|b6b6b6|Quartz glyphs 1,204
+Arial|-18|400|0|b6b6b6|Quartz glyphs 1,204
+Arial|-8|700|0|b6b6b6|Quartz glyphs 1,204
+Arial|-9|700|0|b6b6b6|Quartz glyphs 1,204
+Arial|-10|700|0|b6b6b6|Quartz glyphs 1,204
+Arial|-11|700|0|b6b6b6|Quartz glyphs 1,204
