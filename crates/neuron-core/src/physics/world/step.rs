@@ -6,7 +6,7 @@ use parry3d::math::{Isometry, Point, Real};
 use parry3d::query::{
     Ray, ShapeCastOptions, ShapeCastStatus, cast_shapes, contact, intersection_test,
 };
-use parry3d::shape::Ball;
+use parry3d::shape::{Ball, Shape};
 
 use super::{
     Body, BodyHandle, CollisionChange, CollisionEvent, ControllerContext, ControllerHost,
@@ -22,6 +22,49 @@ use crate::physics::ivp::psi;
 use crate::physics::ivp::ray::OsRay;
 use crate::physics::shape::{self, Geometry, GeometryKind};
 use crate::sur::CompactLedge;
+
+/// The corner at which two hulls touch that meet along an edge or a face,
+/// `normal` pointing from A to B. IVP's nearest features of two polygons
+/// are a corner and a corner, an edge or a face, or two edges that cross
+/// (`IVP_Mindist_Minimize_Solver`), so it never puts an impact in the middle
+/// of an edge that lies along another, as the cast's witness does (PT341:
+/// `ram_ship`'s straight nose edge against the same ship's tail edge, both
+/// 2.6 m wide). Of several such corners IVP keeps the one its walk over the
+/// hull ends at; the port takes the one farthest from A's mass centre
+/// `center` (D87). `None` for two edges that cross and for other shapes.
+fn touching_corner(
+    (at_a, a, center): (&Isometry<Real>, &dyn Shape, [f32; 3]),
+    (at_b, b): (&Isometry<Real>, &dyn Shape),
+    normal: &parry3d::math::Vector<Real>,
+) -> Option<Point<Real>> {
+    // The cast ends within its own tolerance of the touch.
+    const TOUCH: f32 = 1e-3;
+    let (hull_a, hull_b) = (a.as_convex_polyhedron()?, b.as_convex_polyhedron()?);
+    // The corners of one hull that lie foremost in `way` and on the other.
+    let corners = |at: &Isometry<Real>,
+                   points: &[Point<Real>],
+                   way: parry3d::math::Vector<Real>,
+                   on: &Isometry<Real>,
+                   other: &dyn Shape| {
+        let way = at.rotation.inverse() * way;
+        let front = points
+            .iter()
+            .map(|p| p.coords.dot(&way))
+            .fold(f32::MIN, f32::max);
+        points
+            .iter()
+            .filter(|p| p.coords.dot(&way) >= front - TOUCH)
+            .map(|p| at * p)
+            .filter(|p| other.distance_to_point(on, p, true) <= TOUCH)
+            .collect::<Vec<_>>()
+    };
+    let mut touching = corners(at_a, hull_a.points(), *normal, at_b, b);
+    touching.extend(corners(at_b, hull_b.points(), -*normal, at_a, a));
+    let center = at_a * Point::from(center);
+    touching
+        .into_iter()
+        .max_by(|p, q| (p - center).norm().total_cmp(&(q - center).norm()))
+}
 
 /// A phantom's description (`PhySys::PhantomParms` and the shape
 /// argument of one of the three `CreatePhantom` overloads).
@@ -612,6 +655,18 @@ impl PhysicsWorld {
                         }
                         _ => {}
                     }
+                } else if let Some(corner) = touching_corner(
+                    (&at, &*la.shape, body_a.geometry.mass_center),
+                    (
+                        &Isometry::from_parts(
+                            (iso_b.translation.vector + vb * t).into(),
+                            iso_b.rotation,
+                        ),
+                        &*lb.shape,
+                    ),
+                    &normal,
+                ) {
+                    point = corner;
                 }
                 best = Some(Impact {
                     a,
