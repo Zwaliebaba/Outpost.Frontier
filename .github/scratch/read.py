@@ -12,50 +12,55 @@ def recs(run, name):
             except Exception:
                 pass
     return r
-def s(j, cut=700):
+def s(j, cut=420):
     return json.dumps(j, separators=(",", ":"))[:cut]
-RUNS = "o1d o1b af1 sn1 sn2 sp7 la1 o1 sp13 neb4 neb1 jg1 dr1 sp3 sp5 o1c".split()
-for run in RUNS:
-    print(f"==== {run}")
-    c, p = recs(run, "ai.jsonl"), recs("port-" + run, "ai.jsonl")
-    kinds = collections.Counter(j.get("rec") for j in c)
-    print("  ai kinds C++", dict(kinds), "port", dict(collections.Counter(j.get("rec") for j in p)))
-    pm = {(j["frame"], j.get("rec"), j.get("id")): j for j in p}
-    shown = 0
-    seen_ids = set()
-    perframe = collections.Counter()
-    for j in c:
-        k = (j["frame"], j.get("rec"), j.get("id"))
-        q = pm.get(k)
-        if q is None:
-            if shown < 3:
-                print("  ai: port lacks", s(j, 300)); shown += 1
-            continue
-        if q != j:
-            perframe[j["frame"]] += 1
-            if j.get("id") not in seen_ids and len(seen_ids) < 4:
-                seen_ids.add(j.get("id"))
-                d = [f for f in j if j[f] != q.get(f)]
-                print(f"  ai first diff of id {j.get('id')} at f{j['frame']}: fields {d}")
-                print("    C++ ", s(j)); print("    port", s(q))
-    fr = sorted(perframe)[:12]
-    print("  ai diff frames:", [(f, perframe[f]) for f in fr], "total frames", len(perframe))
-    # rand
-    c, p = recs(run, "rand.jsonl"), recs("port-" + run, "rand.jsonl")
-    n = min(len(c), len(p))
-    fv = next((i for i in range(n) if c[i]["v"] != p[i]["v"]), None)
-    ff = next((i for i in range(n) if c[i]["frame"] != p[i]["frame"]), None)
-    print(f"  rand: {len(c)} / {len(p)} draws; first other value at index {fv}; first other frame at index {ff}")
-    for at in sorted({x for x in (fv, ff) if x is not None}):
-        for i in range(max(0, at - 4), min(n, at + 8)):
-            cc, pp = c[i], p[i]
-            print(f"    {i}: C++ f{cc['frame']} v{cc['v']} {cc.get('fn') or ''}[{cc['mod']}+{cc['rva']}] | port f{pp['frame']} v{pp['v']} {pp['at']}")
-    # iclient
-    c, p = recs(run, "iclient.jsonl"), recs("port-" + run, "iclient.jsonl")
-    shown = 0
+def who(j):
+    return j.get("at") or f"{j.get('fn') or ''}[{j['mod']}+{j['rva']}]"
+def frames(run, lo, hi, names=("rand.jsonl", "iclient.jsonl")):
+    for side in (run, "port-" + run):
+        for name in names:
+            for j in recs(side, name):
+                if lo <= j.get("frame", -1) <= hi:
+                    if name == "rand.jsonl":
+                        print(f"  {side} f{j['frame']} #{j['i']} {who(j)}")
+                    else:
+                        print(f"  {side} f{j['frame']} {s(j)}")
+print("=== sp7 f406-409"); frames("sp7", 406, 409)
+print("=== la1 f3939-3940"); frames("la1", 3939, 3940)
+print("=== o1 f12799-12800"); frames("o1", 12799, 12800)
+print("=== o1b f328-329"); frames("o1b", 328, 329)
+print("=== sp13 f1261-1262"); frames("sp13", 1261, 1262)
+print("=== o1d f4619-4620"); frames("o1d", 4619, 4620)
+print("=== e1 interchange")
+for a, b in (("x-e1", "y-e1"),):
+    c, p = recs(a, "rand.jsonl"), recs(b, "rand.jsonl")
+    print(f"  rand {len(c)} / {len(p)}")
+    cf = collections.Counter(j["frame"] for j in c); pf = collections.Counter(j["frame"] for j in p)
+    d = sorted(f for f in set(cf) | set(pf) if cf[f] != pf[f])
+    print("  frames with other counts:", [(f, cf[f], pf[f]) for f in d[:20]])
+    for f in d[:2]:
+        for side, r in ((a, c), (b, p)):
+            for j in r:
+                if j["frame"] == f:
+                    print(f"  {side} f{f} #{j['i']} {who(j)}")
+    c, p = recs(a, "iclient.jsonl"), recs(b, "iclient.jsonl")
+    print(f"  iclient {len(c)} / {len(p)}")
+    n = 0
     for i in range(min(len(c), len(p))):
         if c[i] != p[i]:
-            print("  iclient C++ ", s(c[i], 500)); print("  iclient port", s(p[i], 500))
-            shown += 1
-            if shown >= 3: break
-    print(f"  iclient: {len(c)} / {len(p)} records")
+            print("  C++ ", s(c[i], 700)); print("  port", s(p[i], 700)); n += 1
+            if n >= 6: break
+    for side in (a, b):
+        r = recs(side, "iclient.jsonl")
+        for j in r:
+            if 215 <= j["frame"] <= 226:
+                print(f"  {side} f{j['frame']} {s(j, 500)}")
+        t = recs(side, "ai.jsonl")
+        print("  ai kinds", side, dict(collections.Counter(j.get("rec") for j in t)))
+        for j in t:
+            if j.get("rec") in ("contact", "solid") and j["frame"] <= 260:
+                print(f"  {side} {s(j, 500)}")
+        ss = recs(side, "session.jsonl")
+        for j in ss:
+            if j.get("rec") in ("script", "start", "quit"):
+                print(f"  {side} {s(j, 260)}")
