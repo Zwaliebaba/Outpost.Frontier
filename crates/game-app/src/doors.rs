@@ -139,10 +139,16 @@ impl GateRings {
     pub fn update(&mut self, cx: &mut EquipFxCx<'_>) {
         let objects = cx.objects;
         let world = cx.world;
-        self.gates.retain(|&h, _| {
-            world
+        self.gates.retain(|&h, gate| {
+            let there = world
                 .get(h)
-                .is_some_and(|o| objects.find_by_handle(o.kind, h).is_some())
+                .is_some_and(|o| objects.find_by_handle(o.kind, h).is_some());
+            if !there {
+                for companion in gate.rings.iter_mut().filter_map(|r| r.companion.as_mut()) {
+                    companion.clear(cx.effects, cx.fx);
+                }
+            }
+            there
         });
         for (&h, gate) in &mut self.gates {
             if !gate.fired {
