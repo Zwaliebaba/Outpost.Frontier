@@ -22,8 +22,6 @@ table](README.md#progress); this page does not repeat them.
 
 | Pull request | What | Next step |
 | --- | --- | --- |
-| #1138 (C) | Oracle runs fc1 (flight commands) and wb1 (base and cockpit at 1600x900); PT308 | Judged by the full comparison on #1139 |
-| #1139 (B) | PT335, the crate of a mined rock; contains #1138 | One full comparison for both. Expected to move: dr1 from frame 285 |
 | #1134 (D) | Oracle run jh1, the jump hole within one system | Its run 51686652569 is green. Read iclient's first difference, the shipview records and the four pictures, judge what is steady, then merge. The run's artifacts expire on 2027-01-01; after that, run it again |
 | #1143 (C) | PT309, the ships' light in rooms, and the base tour on Direct3D's software vertex pipeline | Merge `main`, then a new base tour: nearly all pictures are expected within 0.5 % |
 | #1085 (D) | PT141, the players saved when the server's window is closed | The owner's yes (below) |
@@ -33,7 +31,8 @@ D's play test of the job boards follows as a pull request of its own.
 ## Order on resume
 
 1. Read `main`'s own runs of its newest commit.
-2. The full comparison on #1139, then merge #1138 and #1139.
+2. Done 2026-12-26: the full comparison on #1139 (run 51901408393), which holds #1138. It found
+   PT340 (turning by the keys), and the verdicts of fc1 and wb1 are still to be set.
 3. #1134, then the job boards' play test.
 4. #1143 (PT309): the base tour again (14 bases), what still differs after it
    (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.
@@ -53,7 +52,7 @@ by 2.6 %, depending on the C++ client's recording, while the port's pictures
 are the same. An oracle script changed under `CppSource/` makes the C++
 recordings anew.
 
-The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 340 (to
+The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 341 (to
 349), D 325 (to 329).
 
 ## Questions to the owner
