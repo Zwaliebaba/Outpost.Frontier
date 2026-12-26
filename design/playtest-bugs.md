@@ -17,7 +17,8 @@ fixed on main. Not finished are:
   [resume.md](resume.md). PT43 and PT49 wait for the owner's look at the
   original.
 - **Answered by the owner on 2026-12-26** (decision O79): PT258 and PT320 to
-  PT322 are fixed in the data (D997); PT114 and PT334 are being worked on.
+  PT322 are fixed in the data (D997) and PT114 in #1144; PT334 is being
+  worked on.
 - **Open for the owner's play:** PT10 (Mission 1 after its start), and the
   re-tests [resume.md](resume.md) names.
 - **Known and small, not worked on:** PT67 (the order of two calls in one
