@@ -20,7 +20,10 @@
 //! ([`crate::text::font::gdi`]); the advances themselves are
 //! DirectWrite's GDI-compatible (hinted) advances at that em size, and the
 //! glyphs are rasterised in the GDI-classic rendering mode with grayscale
-//! antialiasing, as the reference's `ANTIALIASED_QUALITY` asked of GDI.
+//! antialiasing, as the reference's `ANTIALIASED_QUALITY` asked of GDI. At
+//! the em sizes the face's `gasp` table names, GDI draws without
+//! antialiasing all the same, and so does this backend
+//! ([`crate::text::font::gdi::Gasp`], [`Raster::SHARP`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::mem::ManuallyDrop;
@@ -43,7 +46,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::{BOOL, HSTRING, Interface, w};
 
-use crate::text::font::gdi::{FaceTables, Vdmx};
+use crate::text::font::gdi::{FaceTables, Gasp, Vdmx};
 pub use crate::text::font::substitute::FaceSource;
 use crate::text::font::substitute::{LAST_RESORT, resolve};
 use crate::text::font::{FaceHandle, FontBackend, LogFont, TextMetrics};
@@ -63,9 +66,10 @@ pub enum Rendering {
     NaturalSymmetric,
 }
 
-/// How a glyph run is rasterised. The client draws all its text as
-/// [`Raster::CLIENT`]; the others are there to be measured against GDI's
-/// glyphs (`tests/gdi_glyphs.rs`).
+/// How a glyph run is rasterised. The client draws its text as
+/// [`Raster::CLIENT`], or as [`Raster::SHARP`] at the sizes the face's
+/// `gasp` table wants unsmoothed; the others are there to be measured
+/// against GDI's glyphs (`tests/gdi_glyphs.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Raster {
     pub rendering: Rendering,
@@ -80,12 +84,18 @@ pub struct Raster {
 }
 
 impl Raster {
-    /// What the client draws with.
+    /// What the client draws smoothed text with.
     pub const CLIENT: Raster = Raster {
         rendering: Rendering::GdiClassic,
         grayscale: true,
         grid_fit: true,
         subpixels: true,
+    };
+
+    /// What the client draws unsmoothed text with.
+    pub const SHARP: Raster = Raster {
+        rendering: Rendering::Aliased,
+        ..Raster::CLIENT
     };
 }
 
@@ -129,6 +139,8 @@ struct Face {
     tables: FaceTables,
     ppem: u32,
     metrics: TextMetrics,
+    /// What the client draws the face with at this em size.
+    raster: Raster,
     family: String,
     source: FaceSource,
     glyphs: HashMap<u16, (u16, i32)>,
@@ -250,6 +262,14 @@ impl DWriteBackend {
     #[must_use]
     pub fn ppem(&self, face: FaceHandle) -> Option<u32> {
         self.faces.get(&face.0).map(|f| f.ppem)
+    }
+
+    /// What the client draws the face with: [`Raster::SHARP`] where its
+    /// `gasp` table has no smoothing at the em size, else
+    /// [`Raster::CLIENT`].
+    #[must_use]
+    pub fn raster(&self, face: FaceHandle) -> Option<Raster> {
+        self.faces.get(&face.0).map(|f| f.raster)
     }
 
     fn logfont_w(log_font: &LogFont, face: &[u8]) -> LOGFONTW {
@@ -552,6 +572,12 @@ impl FontBackend for DWriteBackend {
         let tables = FaceTables::parse(&head, &hhea, os2.as_deref())?;
         let vdmx = Self::table(&face, b"VDMX").and_then(|t| Vdmx::parse(&t));
         let (ppem, metrics) = tables.realise(vdmx.as_ref(), log_font.height);
+        let gasp = Self::table(&face, b"gasp").and_then(|t| Gasp::parse(&t));
+        let raster = if gasp.is_none_or(|g| g.smooths(ppem)) {
+            Raster::CLIENT
+        } else {
+            Raster::SHARP
+        };
         self.next += 1;
         self.faces.insert(
             self.next,
@@ -560,6 +586,7 @@ impl FontBackend for DWriteBackend {
                 tables,
                 ppem,
                 metrics,
+                raster,
                 family: Self::family_name(&font),
                 source,
                 glyphs: HashMap::new(),
@@ -600,7 +627,8 @@ impl FontBackend for DWriteBackend {
         height: u32,
         text: &[u16],
     ) -> Option<Vec<u8>> {
-        self.draw_text_as(Raster::CLIENT, face, x, y, width, height, text)
+        let raster = self.raster(face)?;
+        self.draw_text_as(raster, face, x, y, width, height, text)
     }
 }
 
@@ -674,6 +702,36 @@ mod tests {
             .unwrap();
         let lit_shifted = shifted.iter().filter(|&&c| c > 0).count();
         assert!(lit_shifted < lit);
+    }
+
+    /// Arial's `gasp` table smooths no em size from 9 to 17 pixels, Arial
+    /// Bold's only 9 and 10 (PT114).
+    #[test]
+    fn small_text_is_drawn_without_smoothing() {
+        let Some(mut b) = backend() else {
+            return;
+        };
+        for (em, bold, sharp) in [
+            (9, false, true),
+            (17, false, true),
+            (18, false, false),
+            (10, true, true),
+            (11, true, false),
+        ] {
+            let lf = LogFont::new(b"Arial", -em, bold, false, false);
+            let Some(face) = b.create_font(&lf) else {
+                println!("no Arial here; nothing to test");
+                return;
+            };
+            assert_eq!(b.raster(face) == Some(Raster::SHARP), sharp, "{em} {bold}");
+            let text = w("Hamburg 1,204");
+            let (cx, cy) = b.text_extent(face, &text).unwrap();
+            let (width, height) = (cx.cast_unsigned(), cy.cast_unsigned());
+            let coverage = b.draw_text(face, 0, 0, width, height, &text).unwrap();
+            assert!(coverage.contains(&255), "{em} {bold}: nothing drawn");
+            let partial = coverage.iter().any(|&c| c > 0 && c < 255);
+            assert_eq!(partial, !sharp, "{em} {bold}");
+        }
     }
 
     #[test]

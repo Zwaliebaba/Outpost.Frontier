@@ -292,7 +292,7 @@ flight-chase              port-fc1  fc1  chase              judged
 # A base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0): the rooms' view angle, a talk
 # between its bars, a dealer's window over its room, and the first person's view with the cockpit.
 # Read in run 51901408393: seven pass (0.008 to 0.239 %) and are judged. The offer (0.560 %) and the
-# ship dealer's window (0.839 %) differ in their small text (D1731); behind the dealer's window
+# ship dealer's window (0.839 %) differ in their text (D1731, accepted); behind the dealer's window
 # its room differs as below.
 # The ship dealer's room (0.343 %, mean error 1.946) is darker where its spot light falls: the
 # floor, the trader beside the desk and the ship at the right edge, nothing shifted (D1732, accepted:
