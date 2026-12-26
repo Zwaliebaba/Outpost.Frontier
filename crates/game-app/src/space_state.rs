@@ -701,7 +701,8 @@ fn player_spawn_equipment(
         .collect()
 }
 
-/// `StarSysLeave`'s environment at a jump's system switch: the dust shut
+/// `StarSysLeave`'s environment at a jump's system switch: the effects'
+/// lights taken off their animations (`GameLightLeaveSystem`), the dust shut
 /// down (`SpaceDustShutdown`), the star sphere, stars and lights released
 /// ([`crate::space_scene::SpaceScene::leave_system`]), the nebulae
 /// destroyed and the system's music forgotten, so the next frames load the
@@ -709,6 +710,8 @@ fn player_spawn_equipment(
 /// space do. The fields and the client objects go in
 /// [`process_pending_system_switch`].
 fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
+    // `GameLightLeaveSystem`, before the dust and the nebulae go.
+    app.effects.game_lights.leave_system();
     let mut fx = crate::space_effects::DustFx {
         effects: &mut app.effects,
         db: &app.weapon_data.effects,
@@ -3647,35 +3650,17 @@ where
         // The shots the delivery queued (`slot_34`) that [`delivered`] did
         // not make: none in single player.
         remote_fire(app, link, world, &mut weapons, single_player);
-        // The munitions this frame's delivery made (`Slot170`, the
-        // launcher's `FireDirect`) and the trails whose delay ran out.
-        munitions_created(app, link, world, &mut weapons, single_player, dt);
-        // The jettisons' cargo sounds (`PlayCargoJettisonSound`).
+        // The munitions such a delivery made (`Slot170`, the launcher's
+        // `FireDirect`), the jettisons' cargo sounds
+        // (`PlayCargoJettisonSound`) and the fuses it lit or put out
+        // (`Slot1c0`, `Slot1c4`): none in single player, where
+        // [`delivered`] ran them before the server's frame.
+        munitions_created(app, link, world, &mut weapons, single_player);
         cargo_jettisons(app, link, world, &mut weapons);
-        // The fuses this frame's delivery lit or put out (`Slot1c0`,
-        // `Slot1c4`).
-        let messages = std::mem::take(&mut link.receiver.fuse_messages);
-        if !messages.is_empty() {
-            let fuses = app.weapon_data.fuses.clone();
-            run_fuses(app, link, world, &mut weapons, |f, cx| {
-                for m in &messages {
-                    f.receive(&fuses, m, cx);
-                }
-            });
-            let dying = std::mem::take(&mut app.fuses.dying);
-            let player = link
-                .receiver
-                .objects
-                .find(link.receiver.player.character_id, 1)
-                .and_then(|(_, o)| o.handle);
-            if let Some(player) = player
-                && let Some(packet) = crate::client_fuse::let_go_of_the_dying(world, player, &dying)
-            {
-                link.send(ToServer::Common(
-                    game_sim::protocol::CommonMessage::SetTarget(packet),
-                ));
-            }
-        }
+        delivered_fuses(app, link, world, &mut weapons);
+        // `FClientProjectileGameobj::update`: the trails whose delay ran
+        // out.
+        munition_trails(app, link, world, &mut weapons, dt);
         // `GetClientSoundListenerObject()`: the active camera, where the
         // last frame left it; the solars around it are updated.
         link.receiver.objects.listener = app.cameras.active_camera().map(|c| c.camera.world_pos);
@@ -3715,18 +3700,27 @@ where
             .player
             .nn_voice_requests
             .extend(requests.voices);
-        // A missile near the player's ship makes its counter-measure
-        // droppers fire by themselves. The reference fires inside the
-        // object updates, the port right after them (PT181).
-        let droppers: Vec<crate::hud::fire::FireRequest> = requests
-            .droppers
-            .into_iter()
-            .map(|id| crate::hud::fire::FireRequest {
+        // A missile near a ship of this connection makes its
+        // counter-measure droppers fire by themselves: the player's, and
+        // another ship's in the seconds between the server's hand-over and
+        // the jump tunnel (`FCliCmDropperFx::notify`'s `slot_34` on its
+        // host). The reference fires inside the object updates, the port
+        // right after them (PT181).
+        for (host, id) in requests.droppers {
+            let fire = crate::hud::fire::FireRequest {
                 ids: vec![id],
                 target: None,
-            })
-            .collect();
-        player_fires(app, link, world, &mut weapons, single_player, &droppers);
+            };
+            ship_fires(
+                app,
+                link,
+                world,
+                &mut weapons,
+                single_player,
+                Some(host),
+                &[fire],
+            );
+        }
         // The rest of `FClientShipGameobj::update`, before the physics step
         // too: a landing's clock (the ship's `ActionDB`), the nebula it is
         // in, the bays, the jump.
@@ -4523,11 +4517,15 @@ where
 }
 
 /// The client effects of the local server's delivery, made inside it
-/// (`IServerImpl::Update`'s `RpcClientPump`, whose handlers run before the
-/// server's `ElapseTime`): the shots it queued ([`remote_fire`],
-/// `IClientImpl::SendCommonFireWeapon`'s `slot_34`), and the jumps'. Nothing without an
-/// active camera, which [`update`] needs to run at all; the shots then wait
-/// for it, as before.
+/// (rpclocal's `IServerImpl::Update`, whose `HandlePacket` runs the
+/// client's handlers before the server's pump and its `ElapseTime`): the
+/// jumps', the destruction ([`delivered_destruction`]), the shots it queued
+/// ([`remote_fire`], `IClientImpl::SendCommonFireWeapon`'s `slot_34`), the
+/// munitions it made ([`munitions_created`]), the jettisons' cargo sounds
+/// ([`cargo_jettisons`]) and the fuses it lit or put out
+/// ([`delivered_fuses`]), each kind in the order its messages came. Nothing
+/// without an active camera, which [`update`] needs to run at all; they
+/// then wait for it, as before.
 pub fn delivered<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -4544,7 +4542,47 @@ pub fn delivered<T>(
     delivered_jumps(app, link, world, &mut weapons);
     delivered_destruction(app, link, world, &mut weapons);
     remote_fire(app, link, world, &mut weapons, single_player);
+    munitions_created(app, link, world, &mut weapons, single_player);
+    cargo_jettisons(app, link, world, &mut weapons);
+    delivered_fuses(app, link, world, &mut weapons);
     hear_doors(app, link, world, weapons);
+}
+
+/// The fuses a delivery lit or put out (`SendServerObjectFuse`'s `Slot1c0`
+/// and `Slot1c4`), and the target the player's ship lets go of when a fuse
+/// kills it (`SendCommonSetTarget`, which the server's pump of the same
+/// tick takes).
+fn delivered_fuses<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
+    let messages = std::mem::take(&mut link.receiver.fuse_messages);
+    if messages.is_empty() {
+        return;
+    }
+    let fuses = app.weapon_data.fuses.clone();
+    run_fuses(app, link, world, weapons, |f, cx| {
+        for m in &messages {
+            f.receive(&fuses, m, cx);
+        }
+    });
+    let dying = std::mem::take(&mut app.fuses.dying);
+    let player = link
+        .receiver
+        .objects
+        .find(link.receiver.player.character_id, 1)
+        .and_then(|(_, o)| o.handle);
+    if let Some(player) = player
+        && let Some(packet) = crate::client_fuse::let_go_of_the_dying(world, player, &dying)
+    {
+        link.send(ToServer::Common(
+            game_sim::protocol::CommonMessage::SetTarget(packet),
+        ));
+    }
 }
 
 /// The objects made since the last call reference their effects, whose files
@@ -5015,19 +5053,17 @@ pub fn const_effect_frame(
         .map_or(identity, |(_, frame)| frame)
 }
 
-/// The munitions the delivery made in single player
-/// ([`ClientReceiver::munitions_created`]), then the trails whose delay
-/// ran out this frame:
+/// The munitions a delivery made in single player
+/// ([`ClientReceiver::munitions_created`]), each as its message's handler
+/// makes it (`SendServerCreateGuided` and the other munitions' slots):
 ///
 /// - `FClientProjectileGameobj::Slot170`: the companion's `const_effect`
 ///   (`CliProjConstEffect`), at once when `const_effect_delay` is 0, else
-///   armed; started as a one-shot on the munition at its `Slot1c0` frame
-///   ([`const_effect_frame`]) into its effect list;
+///   armed for [`munition_trails`]; started as a one-shot on the munition
+///   at its `Slot1c0` frame ([`const_effect_frame`]) into its effect list;
 /// - the launcher that let it go (`FindRemoteLauncher`: an owner that is
 ///   set and not the player's ship, with that launcher) fires at the
-///   message's point (`FireDirect`: its muzzle flash and sound);
-/// - `FClientProjectileGameobj::update`: an armed delay counts down and the
-///   effect starts at or below 0; a munition that is gone drops it.
+///   message's point (`FireDirect`: its muzzle flash and sound).
 ///
 /// [`ClientReceiver::munitions_created`]: crate::receiver::ClientReceiver::munitions_created
 pub fn munitions_created<T>(
@@ -5036,104 +5072,13 @@ pub fn munitions_created<T>(
     world: &mut World,
     weapons: &mut WeaponsFrame<'_>,
     single_player: bool,
-    dt: f32,
 ) {
     let created = std::mem::take(&mut link.receiver.munitions_created);
+    if created.is_empty() {
+        return;
+    }
     let data = app.weapon_data.clone();
     let player_ship = link.receiver.player.character_id;
-    let mut start: Vec<(crate::objects::GameobjKey, u32)> = Vec::new();
-    for m in &created {
-        let Some(id) = m.object else {
-            continue;
-        };
-        let Some((key, _)) = link.receiver.objects.find(id, 0) else {
-            continue;
-        };
-        let Some(companion) = data.cli.projectile(m.archetype) else {
-            continue;
-        };
-        if companion.const_effect == 0 {
-            continue;
-        }
-        if companion.const_effect_delay == 0.0 {
-            start.push((key, companion.const_effect));
-        } else {
-            app.munition_effect_delays.push((
-                key,
-                companion.const_effect_delay,
-                companion.const_effect,
-            ));
-        }
-    }
-    // The armed delays (`update`): counted down, started at or below 0;
-    // a munition the client no longer has drops its delay.
-    let mut armed = std::mem::take(&mut app.munition_effect_delays);
-    armed.retain_mut(|(key, left, effect)| {
-        if link.receiver.objects.get(*key).is_none() {
-            return false;
-        }
-        // Below 0 or NaN: not armed.
-        if matches!(
-            (*left).partial_cmp(&0.0),
-            None | Some(std::cmp::Ordering::Less)
-        ) {
-            return false;
-        }
-        *left = (f64::from(*left) - f64::from(dt)) as f32;
-        // Above 0 or NaN: still waiting.
-        if matches!(
-            (*left).partial_cmp(&0.0),
-            None | Some(std::cmp::Ordering::Greater)
-        ) {
-            return true;
-        }
-        start.push((*key, *effect));
-        false
-    });
-    app.munition_effect_delays.extend(armed);
-    for (key, effect) in start {
-        let Some(arch) = data.effects.find(effect) else {
-            continue;
-        };
-        let Some(h) = link.receiver.objects.get(key).and_then(|o| o.handle) else {
-            continue;
-        };
-        let engine_index = world
-            .get(h)
-            .and_then(|o| o.engine.instance)
-            .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
-        let trail_parent = world
-            .get(h)
-            .and_then(|o| data.cli.projectile(o.archetype))
-            .map_or(&[][..], |p| &p.trail_parent);
-        let local = const_effect_frame(world, h, trail_parent);
-        let host = crate::space_effects::ObjectEffects {
-            objects: &link.receiver.objects,
-            view: &*world,
-            lod: None,
-            fields: None,
-        };
-        let fx = &mut *weapons.fx;
-        let options = weapons.options;
-        app.effects.with_object_list(key.watch(), |effects, list| {
-            crate::effect_spawn::create_one_shot(
-                effects,
-                &data.effects,
-                arch,
-                crate::effect_spawn::Placement::Attached {
-                    owner: Some(key.watch()),
-                    engine_index,
-                    local,
-                },
-                Some(list),
-                options,
-                false,
-                &host,
-                fx,
-            )
-        });
-    }
-    // The launchers that let them go (`FindRemoteLauncher`, `FireDirect`).
     let ship = link
         .receiver
         .objects
@@ -5141,6 +5086,23 @@ pub fn munitions_created<T>(
         .and_then(|(_, o)| o.handle);
     let player_id = link.receiver.login.connection_id;
     for m in created {
+        // `Slot170`.
+        let munition = m.object.and_then(|id| link.receiver.objects.find(id, 0));
+        if let Some((key, _)) = munition
+            && let Some(companion) = data.cli.projectile(m.archetype)
+            && companion.const_effect != 0
+        {
+            if companion.const_effect_delay == 0.0 {
+                start_const_effect(app, link, world, weapons, key, companion.const_effect);
+            } else {
+                app.munition_effect_delays.push((
+                    key,
+                    companion.const_effect_delay,
+                    companion.const_effect,
+                ));
+            }
+        }
+        // The launcher that let it go (`FindRemoteLauncher`, `FireDirect`).
         if m.owner == 0 || m.owner == player_ship {
             continue;
         }
@@ -5174,6 +5136,101 @@ pub fn munitions_created<T>(
             m.target,
         );
     }
+}
+
+/// `FClientProjectileGameobj::update`: a munition's armed `const_effect`
+/// delay counts down and the effect starts at or below 0; a munition the
+/// client no longer has drops its delay.
+pub fn munition_trails<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+    dt: f32,
+) {
+    let mut start: Vec<(crate::objects::GameobjKey, u32)> = Vec::new();
+    let mut armed = std::mem::take(&mut app.munition_effect_delays);
+    armed.retain_mut(|(key, left, effect)| {
+        if link.receiver.objects.get(*key).is_none() {
+            return false;
+        }
+        // Below 0 or NaN: not armed.
+        if matches!(
+            (*left).partial_cmp(&0.0),
+            None | Some(std::cmp::Ordering::Less)
+        ) {
+            return false;
+        }
+        *left = (f64::from(*left) - f64::from(dt)) as f32;
+        // Above 0 or NaN: still waiting.
+        if matches!(
+            (*left).partial_cmp(&0.0),
+            None | Some(std::cmp::Ordering::Greater)
+        ) {
+            return true;
+        }
+        start.push((*key, *effect));
+        false
+    });
+    app.munition_effect_delays.extend(armed);
+    for (key, effect) in start {
+        start_const_effect(app, link, world, weapons, key, effect);
+    }
+}
+
+/// A munition's `const_effect` started as a one-shot on it, at its
+/// `Slot1c0` frame ([`const_effect_frame`]), into its effect list. Nothing
+/// for an effect the archetypes do not know or a munition without a world
+/// object.
+fn start_const_effect<T>(
+    app: &mut SpaceApp,
+    link: &ClientLink<T>,
+    world: &World,
+    weapons: &mut WeaponsFrame<'_>,
+    key: crate::objects::GameobjKey,
+    effect: u32,
+) {
+    let data = app.weapon_data.clone();
+    let Some(arch) = data.effects.find(effect) else {
+        return;
+    };
+    let Some(h) = link.receiver.objects.get(key).and_then(|o| o.handle) else {
+        return;
+    };
+    let engine_index = world
+        .get(h)
+        .and_then(|o| o.engine.instance)
+        .map_or(-1, |i| i32::try_from(i.index()).unwrap_or(-1));
+    let trail_parent = world
+        .get(h)
+        .and_then(|o| data.cli.projectile(o.archetype))
+        .map_or(&[][..], |p| &p.trail_parent);
+    let local = const_effect_frame(world, h, trail_parent);
+    let host = crate::space_effects::ObjectEffects {
+        objects: &link.receiver.objects,
+        view: world,
+        lod: None,
+        fields: None,
+    };
+    let fx = &mut *weapons.fx;
+    let options = weapons.options;
+    app.effects.with_object_list(key.watch(), |effects, list| {
+        crate::effect_spawn::create_one_shot(
+            effects,
+            &data.effects,
+            arch,
+            crate::effect_spawn::Placement::Attached {
+                owner: Some(key.watch()),
+                engine_index,
+                local,
+            },
+            Some(list),
+            options,
+            false,
+            &host,
+            fx,
+        )
+    });
 }
 
 /// The player ship's own lane slots the world kept for the client
@@ -5516,15 +5573,31 @@ fn player_fires<T>(
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
+    ship_fires(app, link, world, weapons, single_player, None, fires);
+}
+
+/// [`player_fires`] for the ship `host` of this connection (`slot_34` on
+/// the host's game object), the player's without one.
+fn ship_fires<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+    host: Option<game_sim::object::ObjHandle>,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     if fires.is_empty() {
         return;
     }
-    let ship = link
+    let player = link
         .receiver
         .objects
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
-    let Some(ship) = ship else {
+    let Some(ship) = host.or(player) else {
         return;
     };
     let data = app.weapon_data.clone();
@@ -5537,7 +5610,7 @@ fn player_fires<T>(
         cli: &data.cli,
         fx: &mut *weapons.fx,
         options: weapons.options,
-        player: Some(ship),
+        player,
         player_id,
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),

@@ -35,6 +35,12 @@ pub trait Session {
     /// `SinglePlayer()`: the server runs in this process.
     fn single_player(&self) -> bool;
 
+    /// The server's own `Shutdown` (`IServer::Shutdown`, slot 10, which
+    /// rpclocal hands to `Server.dll`), before the session is dropped: the
+    /// in-process server destroys its controllers, whose last draws from
+    /// the shared `rand` are made here. Nothing on a remote server.
+    fn shutdown(&mut self) {}
+
     /// What the client frame's physics left for the server in the shared
     /// world (single player), served at once, as the reference calls the
     /// server's own objects inside the client's frame: the AI travellers'

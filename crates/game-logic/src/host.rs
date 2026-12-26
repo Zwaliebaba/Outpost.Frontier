@@ -145,6 +145,37 @@ where
         }
     }
 
+    /// `IServerImpl::Shutdown` (`IServerImpl.cpp:358-372`), what of it
+    /// reaches the bus: `Players.logout_all()` (every session in use logs
+    /// out, which in single player shuts its system down), `SysDB_Shutdown`
+    /// (every system still loaded shut down, in the map's order) and
+    /// `Server_ControllerCleanup` (every controller destroyed, from the
+    /// highest id down, and torn down in one heartbeat walk). Content lets
+    /// go of its NPC ships on the way (`FSystemInfo::UnloadFull`): each
+    /// named reputation gives its name back and draws once from the
+    /// thread's `rand` (`~FNpcNameReputation`, `NpcNames.cpp:52`), in single
+    /// player from the state the client shares. The caller flushes or drops
+    /// the transport and drops the host.
+    pub fn shutdown(&mut self) {
+        let sessions: Vec<u32> = self.logic.players.active_ids().collect();
+        let mut cx = self.cx();
+        for session in sessions {
+            crate::login::logout(&mut cx, session);
+        }
+        let loaded: Vec<u32> = cx
+            .logic
+            .server_world
+            .systems
+            .iter()
+            .filter(|(_, s)| s.loaded)
+            .map(|(&id, _)| id)
+            .collect();
+        for system in loaded {
+            crate::world::shutdown(&mut cx, system);
+        }
+        neuron_server::controller::shutdown(&mut cx);
+    }
+
     /// `IServerImpl::Update`: every pending transport event, in order.
     pub fn update(&mut self) -> Pumped {
         let mut pumped = Pumped::default();
