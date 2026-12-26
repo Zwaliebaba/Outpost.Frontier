@@ -368,7 +368,8 @@ pub struct PhysicsWorld {
     movement_check: MovementCheck,
     limits: AnomalyLimits,
     friction: f64,
-    elasticity: f64,
+    /// The part of the closing speed two bodies separate with.
+    restitution: f64,
     min_time_between_collisions: f64,
     bullet_length_fudge: f32,
     bodies: Arena<Body>,
@@ -504,7 +505,10 @@ impl PhysicsWorld {
             // `IVP_Material_Simple` of `PhySys` (`common_physicalsystem.cpp:613`),
             // its values stored as `float`.
             friction: material_product(constants.material_friction),
-            elasticity: material_product(constants.material_elasticity),
+            // The impact solver separates the bodies at the root of that
+            // elasticity times the closing speed (`DoImpactSystem`,
+            // `ivp_impact_solver.cpp:729-794`, for a pair's first impact).
+            restitution: material_product(constants.material_elasticity).sqrt(),
             min_time_between_collisions: constants.min_time_between_collisions,
             bullet_length_fudge: constants.bullet_length_fudge,
             bodies: Arena::default(),

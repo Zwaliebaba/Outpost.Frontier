@@ -6023,7 +6023,7 @@ fn the_oracles_run_through_a_hole_goes_there_and_back() {
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
     // The picture is white in the frame before each arrival. Which frame that
-    // is depends on the fight at the hole; each jump ends before its dump.
+    // is depends on the way to the hole; each jump ends before its dump.
     let white: Vec<u32> = run
         .session
         .iter()
@@ -6035,7 +6035,7 @@ fn the_oracles_run_through_a_hole_goes_there_and_back() {
         panic!("two jumps: {white:?}");
     };
     assert!(
-        there + 100 < 1082 && back > 1082 && back + 100 < 1723,
+        there + 100 < 1082 && back > 1082 && back + 100 < 1748,
         "{white:?}"
     );
 }

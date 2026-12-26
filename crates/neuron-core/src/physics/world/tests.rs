@@ -298,9 +298,10 @@ fn head_on_balls_bounce_with_the_contact_elasticity() {
     // B's velocity minus A's (D89).
     assert!((event.relative_velocity.x + 40.0).abs() < 1e-3);
     let (va, vb) = (world.velocity(a, true), world.velocity(b, true));
-    // Restitution 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`).
+    // The root of 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`,
+    // `IVP_Impact_Solver::DoImpactSystem`; PT341).
     assert!(
-        (va.x + 16.2).abs() < 1e-3 && (vb.x - 16.2).abs() < 1e-3,
+        (va.x + 18.0).abs() < 1e-3 && (vb.x - 18.0).abs() < 1e-3,
         "{va:?} {vb:?}"
     );
     let damage = crate::physics::CollisionDamage::default();

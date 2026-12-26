@@ -943,7 +943,7 @@ impl PhysicsWorld {
         if !(k_n > 0.0) {
             return;
         }
-        let jn = -(1.0 + self.elasticity) * vn / k_n;
+        let jn = -(1.0 + self.restitution) * vn / k_n;
         let tangent = [rel[0] - vn * n[0], rel[1] - vn * n[1], rel[2] - vn * n[2]];
         let vt = dot(tangent, tangent).sqrt();
         let mut impulse = [jn * n[0], jn * n[1], jn * n[2]];

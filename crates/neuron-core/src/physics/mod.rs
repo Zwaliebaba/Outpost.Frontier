@@ -26,8 +26,8 @@
 //! # Differences from the reference
 //!
 //! Contacts are not IVP's: a linear shape cast per pair over the PSI finds
-//! the first impact, and an impulse with the one material's elasticity
-//! and friction resolves it (decision O19). Simulation units, the moving
+//! the first impact, and an impulse with the restitution of the one
+//! material's elasticity, and its friction, resolves it (decision O19). Simulation units, the moving
 //! set and pair checks run in creation order, not by address. Both are in
 //! the divergence register (`design/divergences.md`).
 
