@@ -23,7 +23,6 @@ table](README.md#progress); this page does not repeat them.
 | Pull request | What | Next step |
 | --- | --- | --- |
 | #1134 (D) | Oracle run jh1, the jump hole within one system | Its run 51686652569 is green. Read iclient's first difference, the shipview records and the four pictures, judge what is steady, then merge. The run's artifacts expire on 2027-01-01; after that, run it again |
-| #1143 (C) | PT309, the ships' light in rooms, and the base tour on Direct3D's software vertex pipeline | Merge `main`, then a new base tour: nearly all pictures are expected within 0.5 % |
 | #1085 (D) | PT141, the players saved when the server's window is closed | The owner's yes (below) |
 
 D's play test of the job boards follows as a pull request of its own.
@@ -34,8 +33,8 @@ D's play test of the job boards follows as a pull request of its own.
 2. Done 2026-12-26: the full comparison on #1139 (run 51901408393), which holds #1138. It found
    PT340 (turning by the keys), and the verdicts of fc1 and wb1 are still to be set.
 3. #1134, then the job boards' play test.
-4. #1143 (PT309): the base tour again (14 bases), what still differs after it
-   (rooms of fr02_01, or01_01, dm01_01 and ve04_01), then the other 46 bases.
+4. The base tour's other 46 bases. The 14 it has are done (#1143, run 51901713763 of 2026-12-26:
+   all 138 pictures within 0.5 %); their verdicts can go from `reported` to `judged`.
 5. PT316, the sounds and particle systems a docking leaves behind (A): the fix
    is on `claude/p6-stream-a-space-end`. It needs a test that counts them over
    dockings, the full suite, and a full comparison, because sounds then stop
