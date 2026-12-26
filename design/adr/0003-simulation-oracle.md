@@ -227,7 +227,8 @@ the oracle repeat itself across processes and machines).
     the first seed's run within the first 22 ticks (two strafe seeds at 403
     and 404) and
     stay exact. `ram_ship`'s first-contact damage: Rust 31.77 against 30.88
-    in every seed, largest relative error 2.888 % (bound 5 %); both ships
+    in every seed, largest relative error 2.888 % (bound 5 %; 30.83
+    since PT341, 2026-12-26); both ships
     alive at the end in every seed on both sides. The pre-contact span and
     every first contact equal those of the job before (run 44560359142 at
     933b4a63, before points 11 to 13); the fights' outcomes after the first

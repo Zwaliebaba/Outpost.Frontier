@@ -1,0 +1,59 @@
+# Oracle script (PT293): the player's ship through he01a_to_he01b_hole, the one jump hole that leads
+# to another place of its own system, as Mission 11 sends the player through, and back.
+# Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
+# scripts") at 35329,0,75783, 930 m before the hole, with no story mission. No save is committed: it
+# is made from the game data (AGENTS.md, decision O15).
+# In the C++ client the tunnels make their draws in frames 640 and 1306, and the ship is at the
+# other hole from the end of frames 896 and 1562 on, when the picture is white. srand there and
+# shipview are jump_gate.txt's: the same tunnels, the same place on the circle about the hole, and
+# the same ships if as many of the old ones are left in both clients. On the way to the hole the
+# player's ship bumps into another body (f407), and how it comes off decides the jump's frame: in
+# run 51966004202 the port bounced too weakly (PT341) and jumped 6 frames early. The first shipview
+# shows that way. The frames hold for the C++ client while nothing before them in this script
+# changes. IT HIDES NOTHING BEFORE EACH SWITCH. The ships, the loot and the shots of the place left
+# go with the jump, the solars come again; `there` and `back` are taken when the jump is over.
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\jump_hole.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+waitscreen menu 1 900
+wait 90
+dump main-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+click LoadCharacter
+srand 1
+waitscreen client 2 900
+wait 100
+dump space
+
+select he01a_to_he01b_hole
+wait 5
+command USER_MANEUVER_DOCK
+shipview player 440
+waitframe 640
+srand 1
+waitframe 740
+shot tunnel-there
+waitframe 897
+srand 1
+shipview player 185
+waitframe 1082
+dump there
+
+select he01b_to_he01a_hole
+wait 5
+command USER_MANEUVER_DOCK
+waitframe 1306
+srand 1
+waitframe 1406
+shot tunnel-back
+waitframe 1563
+srand 1
+shipview player 185
+waitframe 1748
+dump back
+
+quit

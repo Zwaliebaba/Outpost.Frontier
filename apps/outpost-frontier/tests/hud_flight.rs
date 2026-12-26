@@ -2546,6 +2546,8 @@ fn run_client_script(
         DOCKINGS_MAX_FRAMES
     } else if run == BASIC_PLAY_RUN {
         BASIC_PLAY_MAX_FRAMES
+    } else if run == HOLE_THERE_AND_BACK_RUN {
+        HOLE_THERE_AND_BACK_MAX_FRAMES
     } else {
         MAX_FRAMES
     };
@@ -5989,6 +5991,53 @@ fn a_jump_hole_leads_to_another_place_of_its_system() {
         let far = far(&out, hole);
         assert!((far - 610.3).abs() < 2.0, "{far} m from the hole");
     }
+}
+
+/// The run jh1's name and frame limit.
+const HOLE_THERE_AND_BACK_RUN: &str = "jh1";
+const HOLE_THERE_AND_BACK_MAX_FRAMES: u32 = 3600;
+
+/// The run jh1 (`jump_hole.txt`): the hole there and back, each jump within
+/// the script's frames.
+#[test]
+fn the_oracles_run_through_a_hole_goes_there_and_back() {
+    let dir = std::env::temp_dir().join(format!("outpost-jh1-{}", std::process::id()));
+    let made = launch_user(&dir);
+    let save = made.join("Accts").join("SinglePlayer").join("Launch.fl");
+    let docked = fs::read(&save).expect("the save");
+    let mut in_space = Vec::new();
+    for line in docked.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"base =") {
+            in_space.extend_from_slice(b"pos = 35329,0,75783\nrotate = 0,0,0\n");
+        } else if !line.starts_with(b"locked_gate") {
+            in_space.extend_from_slice(line);
+        }
+    }
+    fs::write(&save, in_space).expect("the save in space");
+    let run = run_client("jump_hole.txt", HOLE_THERE_AND_BACK_RUN, &made);
+    let _ = fs::remove_dir_all(&dir);
+    let failed: Vec<_> = run
+        .session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"script\"") && !l.contains("\"ok\":true"))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    // The picture is white in the frame before each arrival. Which frame that
+    // is depends on the way to the hole; each jump ends before its dump.
+    let white: Vec<u32> = run
+        .session
+        .iter()
+        .filter(|l| l.contains("\"rec\":\"fade\",\"level\":\"3f800000\""))
+        .filter(|l| l.contains("\"colour\":[\"3f800000\""))
+        .filter_map(|l| frame_of(l))
+        .collect();
+    let [there, back] = white[..] else {
+        panic!("two jumps: {white:?}");
+    };
+    assert!(
+        there + 100 < 1082 && back > 1082 && back + 100 < 1748,
+        "{white:?}"
+    );
 }
 
 /// PT204: space left in the middle of a jump takes the NeuroNet's screen
