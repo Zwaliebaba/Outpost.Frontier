@@ -1165,10 +1165,17 @@ fn star_sys_rings(
 /// camera, which the draw reads, with the oracle's `spacefields` after it.
 /// The draw runs on every drawn frame, the frames whose update a held local
 /// server tick skips included (PT77). The jump arm returns before it, with
-/// the controller dropped (`G_FieldController = 0`).
+/// the controller dropped (`G_FieldController = 0`), for the effects too.
 pub fn select_draw_fields(app: &mut SpaceApp, in_tunnel: bool) {
     if in_tunnel {
         app.fields.controller = None;
+        // The effects' walk reads the same global
+        // (`GetSpaceFieldController` in `FParticleEffect::UpdateVisibility`):
+        // with none, no field hides the particles of the player's ship, its
+        // engine fire among them (PT336).
+        if let Some(frame) = app.effects.field_frame.as_mut() {
+            frame.fields.controller = None;
+        }
         return;
     }
     let Some(camera) = app.cameras.active_camera() else {
@@ -6107,6 +6114,14 @@ mod tests {
         assert!(app.effects.field_frame.is_some());
         select_draw_fields(&mut app, true);
         assert_eq!(app.fields.controller, None);
+        assert_eq!(
+            app.effects
+                .field_frame
+                .as_ref()
+                .map(|f| f.fields.controller),
+            Some(None),
+            "nor for the effects' walk (PT336)"
+        );
     }
 
     /// The volumetric nebula replaces the plain one's parts, pushes the far
