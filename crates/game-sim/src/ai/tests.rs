@@ -559,7 +559,7 @@ fn a_ship_whose_place_is_gone_chooses_no_target() {
         let p = state.personality;
         state
             .sys
-            .update_attack_target_override(world, 7, &p, false, [0; 3], &mut state.pathfind);
+            .update_attack_target_override(world, 7, &p, 0, [0; 3], &mut state.pathfind);
         world.ship.target
     };
     let zone = |key: u32, radius: f32, invert: i32| {
@@ -606,14 +606,9 @@ fn a_ring_with_its_shield_down_is_no_target() {
         state.sys.targets.reset();
         state.sys.targeting = super::target_manager::TargetManager::default();
         let p = state.personality;
-        state.sys.update_attack_target_override(
-            &mut world,
-            7,
-            &p,
-            false,
-            [0; 3],
-            &mut state.pathfind,
-        );
+        state
+            .sys
+            .update_attack_target_override(&mut world, 7, &p, 0, [0; 3], &mut state.pathfind);
         world.ship.target
     };
     assert_eq!(choose(1.0), Some(9));

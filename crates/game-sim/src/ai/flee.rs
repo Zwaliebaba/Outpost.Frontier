@@ -16,7 +16,6 @@ use neuron_core::math::Vector;
 use super::behavior::{
     AiEnv, Behavior, BehaviorBase, Cx, DirectiveOp, DockEvent, DockOp, GotoOp, LaneEvent, ids,
 };
-use super::content::CombatEvent;
 use super::dock::DockBehavior;
 use super::fp::{e, r};
 use super::goto::GotoBehavior;
@@ -97,10 +96,9 @@ impl FleeBehavior {
 
     /// The first tick of a flee: the destination and the delegate's
     /// directive and slot 3. `RequestFleeDestination` asks the content
-    /// callback: its answer was given before the tick
-    /// ([`super::world::AiWorld::content_answer`]), and the request itself
-    /// goes to the callback after the tick (`FleeRequested`), where Content
-    /// makes the answer's other effects. Without a callback, or when it
+    /// callback ([`super::world::AiWorld::request_flee_destination`]),
+    /// which answers and makes the answer's other effects. Without a
+    /// callback, or when it
     /// answers false, the fallback: type 3, the cached physical centre
     /// 10 km along x, within 500 m.
     fn start<W: AiEnv + ?Sized>(&mut self, cx: &mut Cx<'_, W>) {
@@ -109,15 +107,9 @@ impl FleeBehavior {
         let answer = if handle == 0 {
             None
         } else {
-            let answer = cx.world.content_answer(cx.ship);
             let own = cx.own().map_or(0, |v| v.id);
-            let event = CombatEvent::FleeRequested {
-                own,
-                reason: self.field_30,
-                answer,
-            };
-            cx.world.content_event(cx.ship, handle, event);
-            answer
+            cx.world
+                .request_flee_destination(cx.ship, handle, own, self.field_30)
         };
         let (kind, destination, destination_id, radius) = match answer {
             Some(a) => (a.kind, a.position, a.param, a.radius),

@@ -10,12 +10,15 @@
 //! (`LAUNCH_ACTION_CALLBACK`, the launch action's, D722); it is separate
 //! from `GContentNextUniqueId`, whose values are observable.
 //!
-//! game-sim keeps the handles in the behaviour managers and calls back
-//! after the behaviour tick: a directive result
-//! (`ServerHooks::directive_complete`, [`directive_complete`]), a report
-//! (`ServerRequest::Content`, [`content_event`]) and, before the tick, the
-//! flee answer (`ServerHooks::content_answer`, [`flee_answer`]). A handle
-//! whose object is gone answers nothing (D850).
+//! game-sim keeps the handles in the behaviour managers and calls back: a
+//! directive result after the behaviour tick
+//! (`ServerHooks::directive_complete`, [`directive_complete`]); inside the
+//! tick, where the reference makes them, a report (`ServerRequest::Content`,
+//! [`content_event`]) and the flee's question
+//! ([`request_flee_destination`]). A tick without the server at hand has
+//! the reports after it and the flee answer before it
+//! (`ServerHooks::content_answer`, [`flee_answer`]). A handle whose object
+//! is gone answers nothing (D850).
 
 use std::collections::BTreeMap;
 
@@ -144,10 +147,40 @@ pub fn content_event(
     }
 }
 
+/// `request_flee_destination(Own, Reason, ...)` of the content callback
+/// `handle`, asked by the flee inside the ship's behaviour tick
+/// (`TickServer::flee_destination`): the answer with the callback's
+/// effects, as the reference makes them in the one call. A solar NPC
+/// answers the base's false.
+pub fn request_flee_destination(
+    cx: &mut Cx<'_>,
+    ship: ObjHandle,
+    handle: CallbackHandle,
+    own: u32,
+    reason: i32,
+) -> Option<FleeAnswer> {
+    match cx.logic.content.state.callbacks.owner(handle) {
+        Some(CallbackOwner::NpcShip(key)) => {
+            super::npc_ships::request_flee_destination(cx, key, own, reason)
+        }
+        Some(CallbackOwner::Solar { .. }) => {
+            let event = CombatEvent::FleeRequested {
+                own,
+                reason,
+                answer: None,
+            };
+            content_event(cx, ship, handle, event);
+            None
+        }
+        None => None,
+    }
+}
+
 /// The content callback `handle`'s answer to `request_flee_destination`,
-/// asked before the behaviour tick of the ship (record 0008 point 4): read
-/// only; the request's effects come after the tick
-/// ([`CombatEvent::FleeRequested`]). A solar NPC answers the base's false.
+/// asked before the behaviour tick of the ship (record 0008 point 4) for a
+/// tick that does not have the server at hand: read only; the request's
+/// effects come after that tick ([`CombatEvent::FleeRequested`]). A solar
+/// NPC answers the base's false.
 #[must_use]
 pub fn flee_answer(cx: &Cx<'_>, handle: CallbackHandle) -> Option<FleeAnswer> {
     match cx.logic.content.state.callbacks.owner(handle) {

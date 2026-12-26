@@ -25,9 +25,11 @@
 //! **The calls.** The C++'s virtual slots are matches on [`GuideKind`]. A
 //! slot works on a copy of the guide that is written back when it returns
 //! (nothing the guide calls reaches the same guide again before then).
-//! The flee answer is computed on a copy that is dropped before the
-//! behaviour tick, and made again with its effects after it (record 0008
-//! point 4, D852).
+//! The flee's question is answered with its effects inside the ship's
+//! behaviour tick, where the flee asks it. For a tick without the server
+//! at hand the answer is computed on a copy that is dropped before the
+//! tick, and made again with its effects after it (record 0008 point 4,
+//! D852).
 //!
 //! **Directives.** The guides, the flee answer and the space paths make the
 //! delay, idle, goto, trail, guide, dock, launch and tractor beam
