@@ -291,7 +291,7 @@ fn split(client: &Client) {
         "--- {}: frame, then MiB private, heap, the system's for the heap, held, \
          buffers, model textures; pipelines, live textures, live buffers, model textures, \
          textures made, font pages, those in use, state, names, instances, numbered buffers, \
-         animations, sounds",
+         animations, sounds, effects",
         client.name
     );
     for line in client.records("memory.jsonl").iter().step_by(6) {
@@ -300,7 +300,7 @@ fn split(client: &Client) {
         let count = |key| of(key).unwrap_or(f64::NAN);
         println!(
             "{:7} {:7.1} {:7.1} {:7.1} {:5.2} {:7.2} {:7.2} {:4} {:5} {:6} {:5} {:6} {:4} {:4} \
-             {:2} {:4} {:5} {:4} {:4} {:4}",
+             {:2} {:4} {:5} {:4} {:4} {:4} {:4}",
             count("frame"),
             mib("private"),
             mib("heap"),
@@ -321,6 +321,7 @@ fn split(client: &Client) {
             count("numbered_buffers"),
             count("animations"),
             count("sounds"),
+            count("effects"),
         );
     }
     let (from, to) = (WARM_UP * 1800.0, f64::INFINITY);
