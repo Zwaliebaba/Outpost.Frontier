@@ -44,11 +44,16 @@ enemies, so it does not take the place of the owner's play-through.
 
 ### To land
 
+Landed since the runs of section 1: PT335 with the runs fc1 and wb1 (P5.6,
+#1139 with #1138), and PT309, the ships' light in rooms (P5.9, #1143). The base
+tour of #1143's branch, run
+[51901713763](https://github.com/Zwaliebaba/Outpost.Frontier/actions/runs/51901713763),
+has all 138 pictures of 14 bases within 0.5 %.
+
 | What | Package | Pull request |
 | --- | --- | --- |
-| PT335, the crate of a rock shot as a ship is hit; with it the runs fc1 and wb1 | P5.6 | #1139, holding #1138 |
-| PT309, the ships' light in rooms. The base tour on its branch (run [51901713763](https://github.com/Zwaliebaba/Outpost.Frontier/actions/runs/51901713763)) has all 138 pictures of 14 bases within 0.5 % | P5.9 | #1143 |
 | PT114, small text; then D1731's rest is accepted (O79 (4)) | P5.7, P5.11 | #1144 |
+| The run jh1, Mission 11's kind of jump hole: its reading and its verdicts | P5.4, P5.11 | #1134 |
 | PT316, the sounds and particle systems a docking leaves behind | P5.4, P5.5 | #1146 |
 | PT334, the pilots' reports inside their tick (O79 (3)) | P5.6 | #1147 |
 | PT340, turning with the keys (no fault: D1442 at a saved Turn Sensitivity) | P5.4 | #1150 |
@@ -60,8 +65,6 @@ enemies, so it does not take the place of the owner's play-through.
 None of these is a condition of its own. Each is finished, or moved to a named
 place, before its package is called done.
 
-- P5.4, P5.11: the run jh1, Mission 11's kind of jump hole (#1134, ready but
-  for its reading and a red "Features, all on").
 - P5.8: the smoke trail in the sky tour's `dm04-edge`, and its places
   `fr01-edge` and `he01-edge`.
 - P5.9: the 46 bases the base tour has not visited, and its verdicts, which are
