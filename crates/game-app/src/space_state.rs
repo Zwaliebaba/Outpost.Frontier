@@ -701,7 +701,8 @@ fn player_spawn_equipment(
         .collect()
 }
 
-/// `StarSysLeave`'s environment at a jump's system switch: the dust shut
+/// `StarSysLeave`'s environment at a jump's system switch: the effects'
+/// lights taken off their animations (`GameLightLeaveSystem`), the dust shut
 /// down (`SpaceDustShutdown`), the star sphere, stars and lights released
 /// ([`crate::space_scene::SpaceScene::leave_system`]), the nebulae
 /// destroyed and the system's music forgotten, so the next frames load the
@@ -709,6 +710,8 @@ fn player_spawn_equipment(
 /// space do. The fields and the client objects go in
 /// [`process_pending_system_switch`].
 fn star_sys_leave(app: &mut SpaceApp, weapons: &mut WeaponsFrame<'_>) {
+    // `GameLightLeaveSystem`, before the dust and the nebulae go.
+    app.effects.game_lights.leave_system();
     let mut fx = crate::space_effects::DustFx {
         effects: &mut app.effects,
         db: &app.weapon_data.effects,
@@ -3697,18 +3700,27 @@ where
             .player
             .nn_voice_requests
             .extend(requests.voices);
-        // A missile near the player's ship makes its counter-measure
-        // droppers fire by themselves. The reference fires inside the
-        // object updates, the port right after them (PT181).
-        let droppers: Vec<crate::hud::fire::FireRequest> = requests
-            .droppers
-            .into_iter()
-            .map(|id| crate::hud::fire::FireRequest {
+        // A missile near a ship of this connection makes its
+        // counter-measure droppers fire by themselves: the player's, and
+        // another ship's in the seconds between the server's hand-over and
+        // the jump tunnel (`FCliCmDropperFx::notify`'s `slot_34` on its
+        // host). The reference fires inside the object updates, the port
+        // right after them (PT181).
+        for (host, id) in requests.droppers {
+            let fire = crate::hud::fire::FireRequest {
                 ids: vec![id],
                 target: None,
-            })
-            .collect();
-        player_fires(app, link, world, &mut weapons, single_player, &droppers);
+            };
+            ship_fires(
+                app,
+                link,
+                world,
+                &mut weapons,
+                single_player,
+                Some(host),
+                &[fire],
+            );
+        }
         // The rest of `FClientShipGameobj::update`, before the physics step
         // too: a landing's clock (the ship's `ActionDB`), the nebula it is
         // in, the bays, the jump.
@@ -5547,15 +5559,31 @@ fn player_fires<T>(
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
+    ship_fires(app, link, world, weapons, single_player, None, fires);
+}
+
+/// [`player_fires`] for the ship `host` of this connection (`slot_34` on
+/// the host's game object), the player's without one.
+fn ship_fires<T>(
+    app: &mut SpaceApp,
+    link: &mut ClientLink<T>,
+    world: &mut World,
+    weapons: &mut WeaponsFrame<'_>,
+    single_player: bool,
+    host: Option<game_sim::object::ObjHandle>,
+    fires: &[crate::hud::fire::FireRequest],
+) where
+    T: Transport<Outgoing = ToServer, Incoming = ToClient>,
+{
     if fires.is_empty() {
         return;
     }
-    let ship = link
+    let player = link
         .receiver
         .objects
         .find(link.receiver.player.character_id, 1)
         .and_then(|(_, o)| o.handle);
-    let Some(ship) = ship else {
+    let Some(ship) = host.or(player) else {
         return;
     };
     let data = app.weapon_data.clone();
@@ -5568,7 +5596,7 @@ fn player_fires<T>(
         cli: &data.cli,
         fx: &mut *weapons.fx,
         options: weapons.options,
-        player: Some(ship),
+        player,
         player_id,
         first_person: app.cameras.active()
             == Some(crate::space_camera::SpaceCameraMode::FirstPerson),
