@@ -1319,8 +1319,11 @@ impl RoomShip {
 /// `MiscUtilLoadEngineInstance` on a ship archetype's model, as the ship
 /// objects' `Load` makes it: its `DA_archetype` with its companion's
 /// material files, no script set, the material entries kept. The flags
-/// are the room object's as constructed (visible, lit, fogged).
-fn load_ship_model(
+/// are the room object's as constructed (lit, fogged), but not `visible`:
+/// both ships answer `IsVisible` with false whatever `bVisible` holds
+/// (`FObjectShip`, `FDealerShipObject`), so the room's ambient never
+/// reaches them (PT309).
+pub(super) fn load_ship_model(
     archetype: u32,
     name: &[u8],
     game: &GameData,
@@ -1360,7 +1363,7 @@ fn load_ship_model(
         materials,
         category: 1,
         main: false,
-        visible: true,
+        visible: false,
         lit: true,
         fog: true,
         running_lights: false,
