@@ -6,7 +6,6 @@
 # A mask of a run's streams (port_runs.txt's streams field) has the stream's file in the dump
 # field (iclient.jsonl or audio.jsonl) and the record's method (its "m", exact) in the node
 # field; the record's key (its first occurrence, nested arguments included) is replaced and
-# counted the same way. D1421 (the AI's draws from its own rand state, until stream B's shared
-# rand state lands) may mask the records that differ for that reason, once a real run shows them.
+# counted the same way.
 #
 # run      dump           node                key   row

@@ -21,11 +21,12 @@
 #   cpp      the C++ run that loads the save
 #   port     the port run (port_runs.txt) that loads the same save
 #   verdict  direction 1: judged, a difference fails the test; a divergence row ID: the point is
-#            compared and reported, not judged, while that temporary row is open
+#            compared and reported, not judged, while that temporary row is open, or for good
+#            when the owner has accepted the row
 #   verdict2 direction 2, the same
 # point   cpp   port        verdict  verdict2
 base      l1    port-l1     judged   judged
-space     e1    port-e1     judged   D1421
+space     e1    port-e1     judged   D87
 m01a      m01a  port-m01a   judged   judged
 m01b      m01b  port-m01b   judged   judged
 m02       m02   port-m02    judged   judged
