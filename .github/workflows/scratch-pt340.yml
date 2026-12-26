@@ -1,0 +1,28 @@
+# Scratch, removed before the pull request: reads wb1's pictures of run 51901408393 (PT340's thread).
+name: Scratch PT340
+on:
+  push:
+    branches: [claude/project-thread-ic3i2r]
+    paths: [".github/workflows/scratch-pt340.yml", ".github/scratch/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-oracle-trial
+          run-id: 51901408393
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out
+      - run: |
+          pip install -q pillow numpy
+          python3 .github/scratch/read.py "$RUNNER_TEMP/out"
