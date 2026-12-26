@@ -445,14 +445,24 @@ impl GameLights {
             .collect()
     }
 
-    /// `GameLightLeaveSystem` for the effects' lights: an animating light
-    /// ends (unbound, disabled, released); the others are disabled and
-    /// enabled again, which keeps them in the list in their order.
+    /// `GameLightLeaveSystem` for the effects' lights, each held by a
+    /// reference of the walk's own: an animating light loses its animation
+    /// (unbound, disabled, the binding's reference dropped), every light is
+    /// disabled, and the ones something still holds are enabled again in
+    /// their order. So a light the list or its animation alone kept is gone,
+    /// and one whose effect lives stays lit as its animation left it.
     pub fn leave_system(&mut self) {
+        let mut kept = Vec::new();
         for id in self.list.clone() {
-            if self.get(id).is_some_and(GameLight::animating) {
-                self.anim_detach(id);
+            self.add_ref(id);
+            self.anim_detach(id);
+            self.disable(id);
+            if self.release(id) > 0 {
+                kept.push(id);
             }
+        }
+        for id in kept {
+            self.enable(id);
         }
     }
 }
@@ -622,5 +632,43 @@ frame = 0, 255, 255, 255, 0.800000012\nframe = 0.300000012, 255, 200, 128, 0\n\
             [6.0, 2.0, 2.0]
         );
         assert_eq!(lights.enabled_lights().len(), 2);
+    }
+
+    /// `GameLightLeaveSystem`: a light its effect still holds stays on the
+    /// list at its place, without its animation; one that only the list and
+    /// its animation held goes.
+    #[test]
+    fn leaving_a_system_ends_the_animations_and_keeps_the_held_lights() {
+        let db = LightAnimDb::load(b"lightanim.ini", ANIMS.to_vec());
+        let anim = &db.anims[db.find(b"gun_flash").expect("anim")];
+        let mut lights = GameLights::default();
+        let held = lights.create();
+        lights.enable(held);
+        assert!(lights.attach_anim(held, anim, 1.0, 1.0, 0.0));
+        let plain = lights.create_point([1.0, 2.0, 3.0], [255; 3], 10.0);
+        let dropped = lights.create();
+        lights.enable(dropped);
+        assert!(lights.attach_anim(dropped, anim, 1.0, 1.0, 0.0));
+        // Its creator lets go: the list's and the animation's are left.
+        assert_eq!(lights.release(dropped), 2);
+        let listed_only = lights.create();
+        lights.enable(listed_only);
+        assert_eq!(lights.release(listed_only), 1);
+
+        lights.leave_system();
+
+        assert_eq!(lights.list, vec![held, plain]);
+        let l = lights.get(held).expect("held");
+        assert!(!l.animating());
+        assert!(l.light.enabled());
+        // The creator's and the list's.
+        assert_eq!(l.refs, 2);
+        assert_eq!(lights.get(plain).expect("plain").refs, 2);
+        assert!(lights.get(dropped).is_none());
+        assert!(lights.get(listed_only).is_none());
+        // Nothing ticks the held light's animation any more.
+        let before = lights.get(held).expect("held").light.color;
+        lights.tick_all(0.15, &Host);
+        assert_eq!(lights.get(held).expect("held").light.color, before);
     }
 }

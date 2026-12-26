@@ -7,6 +7,9 @@
 //!   the arrival position, and the call is logged as the C++ proxy logs it.
 //! - `a_switch_out_without_the_ship_only_logs`: the switch out of a ship
 //!   the client does not know logs the call and changes nothing.
+//! - `a_leaders_jump_leaves_the_following_player_the_gate`: a ship that
+//!   jumps is handed to this connection with control exclusion 1 until it
+//!   is in the tunnel, and the player behind its leader keeps the gate.
 //!
 //! Without the data it prints a notice.
 
@@ -232,6 +235,7 @@ fn leaders_jump(single_player: bool) {
         );
     }
     r.player.character_id = id(&world, player);
+    r.login.connection_id = PLAYER.connection;
     let follow = game_sim::ai::world::AiCommand::SetFormationLeader(Some(leader));
     let _ = game_sim::ai::world::AiWorld::command(&mut world, player, follow);
     let kept = |world: &World| {
@@ -258,6 +262,30 @@ fn leaders_jump(single_player: bool) {
         let _ = world.take_server_requests();
         r.deliver(Some(&mut world), 1, ToClient::Server(out.into()));
         assert_eq!(kept(&world), gate_kept);
+        // The ship that goes is this connection's from now on, with control
+        // exclusion 1 (`SetOwnerPlayer`, `set_control_exclusion(1)`); the
+        // player's own is as it was.
+        let held = |world: &World, h: ObjHandle| {
+            let o = world.get(h).expect("it is there");
+            let exclusion = o.as_equipped().expect("its equipment").control_exclusion;
+            (o.simple.owner_player, exclusion)
+        };
+        assert_eq!(held(&world, ship), (PLAYER.connection, 1));
+        assert_eq!(held(&world, player), (0, 0));
+        // The client's frame updates it as one of its own from here: its
+        // jump-out action runs on, and nothing of its is asked of the
+        // server in the player's name.
+        assert!(world.jump_out_state(ship).is_some());
+        let requests =
+            game_app::space_frame::update_all(&mut world, &r.objects, PLAYER.connection, 0.01);
+        assert!(requests.droppers.is_empty() && requests.voices.is_empty());
+        assert!(world.jump_out_state(ship).is_some());
+        // In the tunnel the shared world's ship is the server's again
+        // (`SetJumpState(2)` in single player).
+        if single_player {
+            world.mark_jumped_out(ship);
+            assert_eq!(held(&world, ship), (0, 0));
+        }
         for &gun in &guns {
             assert!(!world.gun_set_target(player, gun, None, 0), "cleared");
         }
