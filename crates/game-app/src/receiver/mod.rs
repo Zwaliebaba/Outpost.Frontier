@@ -3537,8 +3537,12 @@ impl ClientReceiver {
     /// (`RequestSystemSwitch`: the gate's destination becomes the pending
     /// jump system). Before that the player's behaviour manager hears of the
     /// ship that goes (event 3): in a formation behind it the player's ship
-    /// keeps the gate to follow through. Another ship's hand-over
-    /// and control exclusion are not ported yet (D1425).
+    /// keeps the gate to follow through. Any other ship than the player's
+    /// then becomes this connection's (`SetOwnerPlayer`) with control
+    /// exclusion 1: the client's frame updates it as one of its own, without
+    /// its behaviour, until it enters the tunnel
+    /// ([`World::mark_jumped_out`] in single player, where the server left
+    /// it to the client when its dock was complete).
     fn system_switch_out(
         &mut self,
         mut world: Option<&mut World>,
@@ -3592,6 +3596,16 @@ impl ClientReceiver {
             let requests = world.requests_of(|w| w.dock_event_of(player, &event));
             self.outbox
                 .extend(crate::space_frame::server_messages(world, &requests));
+        }
+        // `IsPlayerGameobj(Ship)` fails: the ship is handed to this
+        // connection, before either way on.
+        if info.field_00 != self.player.character_id
+            && let (Some(world), Some(h)) = (world.as_deref_mut(), ship)
+        {
+            if let Some(o) = world.get_mut(h) {
+                o.simple.owner_player = self.login.connection_id;
+            }
+            world.set_control_exclusion(h, 1);
         }
         if gate_type & crate::jump::JUMP_TYPE_BITS != 0 {
             let player = info.field_00 == self.player.character_id;
@@ -3959,7 +3973,21 @@ where
     /// every event the transport holds, in order, to the receiver
     /// (rpclocal's client-bound drain, `rpclocal.cpp:536-550`). A closed
     /// connection is `G_bServerDisconnected`.
-    pub fn deliver_all(&mut self, mut world: Option<&mut World>) {
+    pub fn deliver_all(&mut self, world: Option<&mut World>) {
+        self.deliver_each(world, |_, _| {});
+    }
+
+    /// [`Self::deliver_all`] with `handled` after each message: what the
+    /// message's handler does with more than the receiver, before the next
+    /// message's handler runs, as rpclocal's `HandlePacket` calls one
+    /// handler after the other (sp7 f432: the two `SendCommonFireWeapon`s'
+    /// fire sounds draw their pitch before the `SendServerDestroyObject`
+    /// that follows them makes its explosion).
+    pub fn deliver_each(
+        &mut self,
+        mut world: Option<&mut World>,
+        mut handled: impl FnMut(&mut Self, Option<&mut World>),
+    ) {
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
@@ -3978,6 +4006,7 @@ where
                     for message in std::mem::take(&mut self.receiver.outbox) {
                         let _ = self.send(message);
                     }
+                    handled(self, world.as_deref_mut());
                 }
             }
         }
