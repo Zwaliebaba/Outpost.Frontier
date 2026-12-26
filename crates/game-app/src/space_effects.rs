@@ -468,6 +468,18 @@ impl Default for WalkState {
     }
 }
 
+/// The log's line when more effects have lost their object (`lost`) than at
+/// the last look (`warned`), else none (D1404).
+#[must_use]
+pub fn lost_objects_warning(lost: usize, warned: usize) -> Option<String> {
+    (lost > warned).then(|| {
+        format!(
+            "WARNING: {} effect(s) lost their object and stay where they were last seen (D1404)",
+            lost - warned
+        )
+    })
+}
+
 /// The type table's rows as the walk reads them (one per bucket).
 #[must_use]
 pub fn walk_types(
@@ -2235,5 +2247,14 @@ mod tests {
             "at the radius exactly"
         );
         assert!(hides(f(Some(1), 2, Some(1)), far), "beyond the radius");
+    }
+
+    /// The log hears of each new loss once (D1404).
+    #[test]
+    fn a_lost_object_is_warned_of_once() {
+        assert_eq!(lost_objects_warning(0, 0), None);
+        let text = lost_objects_warning(3, 1).expect("a warning");
+        assert!(text.contains("2 effect(s)"), "{text}");
+        assert_eq!(lost_objects_warning(3, 3), None);
     }
 }

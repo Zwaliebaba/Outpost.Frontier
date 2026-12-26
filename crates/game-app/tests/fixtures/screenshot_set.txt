@@ -16,7 +16,8 @@
 #   label    the dump label of the screenshot in both runs (shot_NNNN_<label>.bmp; the
 #            numbers may differ)
 #   verdict  judged: the scene fails the test outside the metric; a divergence row ID: the
-#            scene is compared and reported, not judged, while that temporary row is open;
+#            scene is compared and reported, not judged, while that temporary row is open,
+#            or for good when the owner has accepted it;
 #            new: compared and reported until its first run is read;
 #            pending: the scene has no shot yet (port, cpp and label are -)
 #
