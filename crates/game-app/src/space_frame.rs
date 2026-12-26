@@ -89,10 +89,16 @@ pub struct PlayerRequests {
     /// The voice lines the player's tractor asked for (`NnVoiceEnqueue(id,
     /// 0)`), in order.
     pub voices: Vec<(u32, bool)>,
-    /// The counter-measure droppers that saw a missile come at the ship
-    /// (`FCliCmDropperFx::notify`, `Event_0x19`), in order: each is fired
-    /// along its barrel (PT181).
-    pub droppers: Vec<SubObjId>,
+    /// The counter-measure droppers that saw a missile come at their ship
+    /// (`FCliCmDropperFx::notify`, `Event_0x19`), in order, each with its
+    /// ship: it is fired along its barrel (PT181). The ship is one of this
+    /// connection's: the player's, or another the server handed over as its
+    /// jump began (`SendServerSystemSwitchOut`).
+    pub droppers: Vec<(ObjHandle, SubObjId)>,
+    /// The player's ship, whose tractor alone speaks
+    /// (`FCliTractorEquipFx::notify`'s `GetPlayerObjRW` test); `None`
+    /// leaves every updated ship's lines in.
+    pub player_ship: Option<ObjHandle>,
 }
 
 /// `FCliTractorEquipFx::notify`'s lines of the player's tractor: loot
@@ -121,17 +127,19 @@ impl ServerHooks for PlayerRequests {
 
     /// The server's equipment wrappers listen to the shared ship's items
     /// (`SrvTractor::notify` takes the arm's loot into the hold), and the
-    /// client's own to the player's ship's (only it is updated here).
+    /// client's own to the ships this connection updates.
     fn equip_event(&mut self, world: &mut World, h: ObjHandle, equip: SubObjId, event: EquipEvent) {
         if let Some(line) = tractor_line(event)
+            && self.player_ship.is_none_or(|p| p == h)
             && world.get(h).is_some_and(|o| o.as_ship().is_some())
         {
             self.voices.push((neuron_core::id::create_id(line), false));
         }
-        // Only an object of this client is updated with its scanner on, so
-        // the dropper is the player's. The server fires the others'.
+        // Only an object of this connection is updated with its scanner
+        // on, so the dropper's host is its own (the notify's owner test).
+        // The server fires the others'.
         if event == EquipEvent::IncomingMissile {
-            self.droppers.push(equip);
+            self.droppers.push((h, equip));
         }
         if world.config().single_player {
             world.leave_equip_event(h, equip, event);
@@ -289,7 +297,22 @@ pub fn update_all(
     player: u32,
     dt: f32,
 ) -> PlayerRequests {
-    let mut hooks = PlayerRequests::default();
+    update_all_of(world, objects, player, None, dt)
+}
+
+/// [`update_all`] with the player's ship named
+/// ([`PlayerRequests::player_ship`]).
+fn update_all_of(
+    world: &mut World,
+    objects: &ClientObjects,
+    player: u32,
+    player_ship: Option<ObjHandle>,
+    dt: f32,
+) -> PlayerRequests {
+    let mut hooks = PlayerRequests {
+        player_ship,
+        ..PlayerRequests::default()
+    };
     let single_player = world.config().single_player;
     for key in objects.update_order() {
         let Some(object) = objects.get(key) else {
@@ -376,7 +399,8 @@ pub fn update_objects(
     dt: f32,
 ) -> PlayerRequests {
     let _profile = tick_profile::scope(ClientTickSection::Objects);
-    update_all(world, objects, player.connection, dt)
+    let ship = objects.find(player.ship, 1).and_then(|(_, o)| o.handle);
+    update_all_of(world, objects, player.connection, ship, dt)
 }
 
 /// [`simulate`] from the animations up to the first lane that ends in the

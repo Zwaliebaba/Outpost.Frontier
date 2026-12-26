@@ -26,9 +26,6 @@
 //! - **The effects** ([`JumpFx`], made by [`crate::jump_effects`]): the
 //!   steps say when each starts and stops, and
 //!   [`Jumps::shake_amplitude`] how much the jump shakes the camera.
-//!
-//! Another ship's hand-over to this connection as its jump begins is not
-//! here yet (D1425).
 
 use std::collections::BTreeMap;
 
