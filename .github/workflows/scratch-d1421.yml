@@ -1,0 +1,34 @@
+# Scratch, removed before the pull request: reads rand.jsonl of a main run (D1421).
+name: Scratch D1421
+on:
+  push:
+    branches: [claude/project-thread-ysoo0m]
+    paths: [".github/workflows/scratch-d1421.yml", ".github/scratch/**"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-oracle-symbols
+          run-id: 51998724926
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sym
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-oracle-trial
+          run-id: 51998724926
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/out
+      - run: |
+          sudo apt-get install -y -q llvm >/dev/null
+          SYM="$RUNNER_TEMP/sym" OUT="$RUNNER_TEMP/out" bash .github/scratch/read.sh
