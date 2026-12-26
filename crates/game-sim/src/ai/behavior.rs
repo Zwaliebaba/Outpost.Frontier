@@ -354,7 +354,8 @@ impl<'a, W: AiEnv + ?Sized> Cx<'a, W> {
     /// callback. The answers the server gave during the call follow
     /// ([`super::world::AiWorld::take_request_answers`]); the caller hands
     /// them to its `OnResult` and ends the request when it does not keep
-    /// it ([`Cx::end_request`]).
+    /// it ([`Cx::end_request`]). `keeps` is what that `OnResult` answers
+    /// ([`super::world::AiWorld::begin_request`]).
     pub fn request(
         &mut self,
         index: i32,
@@ -362,7 +363,11 @@ impl<'a, W: AiEnv + ?Sized> Cx<'a, W> {
         target: u32,
         second: u32,
         flag: i32,
+        keeps: fn(i32, i32, i32) -> bool,
     ) -> Vec<super::world::RequestAnswer> {
+        if !self.state.request_busy {
+            self.world.begin_request(self.ship, keeps);
+        }
         self.world.command(
             self.ship,
             super::world::AiCommand::Request {

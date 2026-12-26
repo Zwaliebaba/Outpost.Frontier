@@ -210,6 +210,15 @@ impl ServerHooks for ScenarioHooks<'_> {
         }
     }
 
+    /// With the requests, the server is at the tick's hand as in the game.
+    fn behavior_tick(&mut self, world: &mut World, tick: &mut dyn FnMut(&mut World)) {
+        if self.requests {
+            self.server.behavior_tick(world, tick);
+        } else {
+            tick(world);
+        }
+    }
+
     fn steps_physics(&mut self, _world: &World, _system: u32) -> bool {
         true
     }

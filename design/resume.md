@@ -48,8 +48,9 @@ hand.
 
 Known and harmless: the ship dealer's pictures of run ds1 differ by 1.4 % or
 by 2.6 %, depending on the C++ client's recording, while the port's pictures
-are the same. An oracle script changed under `CppSource/` makes the C++
-recordings anew.
+are the same. The cause is D305: the room's glass columns and the wall behind
+them lie at one depth, and the C++ draws them in the order of their addresses.
+An oracle script changed under `CppSource/` makes the C++ recordings anew.
 
 The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 341 (to
 349), D 325 (to 329).

@@ -390,6 +390,26 @@ pub enum AiChange {
     },
 }
 
+/// The server as a ship's behaviour tick reaches it
+/// ([`World::set_tick_server`]).
+pub trait TickServer {
+    /// The requests the tick made up to now, oldest first
+    /// ([`ServerHooks::server_requests`]).
+    fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>);
+
+    /// `request_flee_destination(Own, Reason, ...)` of the content callback
+    /// `handle` of `ship`'s manager, with the callback's effects: the
+    /// answer, `None` for false.
+    fn flee_destination(
+        &mut self,
+        world: &mut World,
+        ship: ObjHandle,
+        handle: u32,
+        own: u32,
+        reason: i32,
+    ) -> Option<crate::ai::content::FleeAnswer>;
+}
+
 /// The server's parts of a system frame (decision record 0007, point 2,
 /// amended 2026-11-21): the wrapper's update around each object's own,
 /// the server's side of applying a damage list and of destroying an
@@ -514,6 +534,16 @@ pub trait ServerHooks {
     /// command did.
     fn server_requests(&mut self, world: &mut World, requests: Vec<ServerRequest>) {
         let _ = (world, requests);
+    }
+
+    /// Runs the behaviour tick of a ship that has a behaviour manager. A
+    /// server puts itself at the world's hand for the time
+    /// ([`World::set_tick_server`]), so that the tick's reports to the
+    /// content callback and its dock, formation and lane requests reach the
+    /// server where the reference makes them; without one they come with
+    /// the tick's other requests after it.
+    fn behavior_tick(&mut self, world: &mut World, tick: &mut dyn FnMut(&mut World)) {
+        tick(world);
     }
 
     /// The answer of the content callback `handle` of `ship`'s manager to
@@ -1252,17 +1282,26 @@ impl World {
         let results = self.directive_results(h);
         if behavior && let Some(mut hook) = self.take_behavior() {
             // The content callback's flee answer, for a flee that starts in
-            // the tick (record 0008 point 4).
-            let handle = self
-                .behavior_managers
-                .get(&h)
-                .map_or(0, |m| m.state.content_handle);
+            // a tick without the server at hand (record 0008 point 4).
+            let manager = self.behavior_managers.get(&h);
+            let handle = manager.map_or(0, |m| m.state.content_handle);
+            let managed = manager.is_some();
             if handle != 0 {
                 let answer = hooks.content_answer(self, h, handle);
                 self.content_answer = Some((h, answer));
             }
             self.deferred_outbox = Some(Vec::new());
-            hook.update_behavior_tick(self, h, dt);
+            if managed {
+                self.ticking = Some(h);
+                hooks.behavior_tick(self, &mut |world| {
+                    hook.update_behavior_tick(world, h, dt);
+                    world.ticking = None;
+                });
+                self.ticking = None;
+                self.tick_request = None;
+            } else {
+                hook.update_behavior_tick(self, h, dt);
+            }
             self.content_answer = None;
             self.put_behavior(Some(hook));
         }

@@ -453,8 +453,8 @@ pub struct TargetEnv<'a, W: AiWorld + ?Sized> {
     pub ship: W::Handle,
     /// The personality (`SystemManager::PersonalityData`).
     pub personality: &'a Personality,
-    /// A content callback is installed (`IBehaviorManager+0x110`).
-    pub content_callback: bool,
+    /// The content callback's handle (`IBehaviorManager+0x110`), 0 for none.
+    pub content_handle: u32,
     /// The current directive (`get_current_directive`).
     pub directive: [i32; 3],
     /// The formation or follow leader (`GetCurrentLeader`) and whether it
@@ -471,6 +471,14 @@ impl<W: AiWorld + ?Sized> TargetEnv<'_, W> {
         self.world
             .attitude_symmetrical(self.ship, h)
             .unwrap_or((0.0, 0.0))
+    }
+
+    /// A report to the content callback, when there is one.
+    fn report(&mut self, event: CombatEvent) {
+        if self.content_handle != 0 {
+            self.world
+                .content_event(self.ship, self.content_handle, event);
+        }
     }
 
     fn set_target(&mut self, target: Option<u32>) {
@@ -607,7 +615,6 @@ impl TargetManager {
     pub fn set_attack_state<W: AiWorld + ?Sized>(
         &mut self,
         env: &mut TargetEnv<'_, W>,
-        events: &mut Vec<CombatEvent>,
         state: i32,
     ) {
         if self.attack_state == state {
@@ -622,13 +629,13 @@ impl TargetManager {
             2 => 4,
             _ => return,
         };
-        if env.content_callback {
+        if env.content_handle != 0 {
             let target = if state == 0 {
                 own.as_ref().and_then(|v| v.target).unwrap_or(0)
             } else {
                 0
             };
-            events.push(CombatEvent::State {
+            env.report(CombatEvent::State {
                 kind,
                 owner,
                 target,
@@ -722,7 +729,6 @@ impl TargetManager {
         &mut self,
         env: &mut TargetEnv<'_, W>,
         list: &mut TargetList,
-        events: &mut Vec<CombatEvent>,
         pathfind: &mut PathfindManager,
     ) {
         let job = env.personality.job;
@@ -770,11 +776,9 @@ impl TargetManager {
             let dz = r(e(self.anchor.z) - e(self_pos.z));
             let dist = inline_fast_length((e(dx) * e(dx) + e(dz) * e(dz)) + e(dy) * e(dy));
             if dist >= e(job.unknown_0c) {
-                if env.content_callback {
-                    events.push(CombatEvent::Drift);
-                }
+                env.report(CombatEvent::Drift);
                 self.committed = true;
-                self.set_attack_state(env, events, 2);
+                self.set_attack_state(env, 2);
                 Self::commit_tail(env);
                 return;
             }
@@ -809,7 +813,7 @@ impl TargetManager {
         let ratio = Self::hostile_power_ratio(env, list);
         self.aggression_ratio = r(ratio);
         if ratio != 0.0 && e(aggression_threshold) < ratio {
-            self.set_attack_state(env, events, 1);
+            self.set_attack_state(env, 1);
             return;
         }
         // The user zone is asked about each candidate unless the ship has
@@ -904,7 +908,7 @@ impl TargetManager {
                 if current != Some(chosen.id) {
                     env.set_target(Some(chosen.id));
                 }
-                self.set_attack_state(env, events, 0);
+                self.set_attack_state(env, 0);
                 if job.force_attack_formation == 0 {
                     return;
                 }
@@ -943,7 +947,7 @@ impl TargetManager {
         if env.own().and_then(|v| v.target).is_some() {
             env.set_target(None);
         }
-        self.set_attack_state(env, events, 2);
+        self.set_attack_state(env, 2);
     }
 }
 
