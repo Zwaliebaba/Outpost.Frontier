@@ -346,7 +346,30 @@ fn run_to(info: &LocalStartupInfo, last: u32) -> (Vec<String>, Vec<(u32, i32)>) 
         .take()
         .map(|mut l| l.take_lines())
         .unwrap_or_default();
+    // `ShutdownServerConnection`'s `G_Server->Shutdown()`: the draws of the
+    // server's controller cleanup, by call site.
+    let named = session.host().logic.content.state.rep_handles.named_count();
+    neuron_core::rng::log_draws(true);
+    game_app::session::Session::shutdown(&mut session);
+    assert_eq!(
+        session.host().logic.content.state.rep_handles.named_count(),
+        0,
+        "every named ship is gone"
+    );
+    let draws: Vec<String> = neuron_core::rng::take_draws()
+        .iter()
+        .map(|d| format!("{}:{}", d.at.file().replace('\\', "/"), d.at.line()))
+        .collect();
+    neuron_core::rng::log_draws(false);
+    SHUTDOWN_DRAWS.with(|s| *s.borrow_mut() = (named, draws));
     (lines, answers)
+}
+
+thread_local! {
+    /// The named NPCs alive when the last [`run_to`] on this thread ended,
+    /// and the call sites of the draws its server shutdown made.
+    static SHUTDOWN_DRAWS: std::cell::RefCell<(usize, Vec<String>)> =
+        const { std::cell::RefCell::new((0, Vec::new())) };
 }
 
 /// GF's first frame (`GF::Update`'s `EnterGameflowBase` of the player's
@@ -713,5 +736,33 @@ fn the_opening_lands_in_the_base_in_the_cpp_clients_frame() {
          client's, and the script behaviours but their sequence id",
         cpp.len(),
         LAND_FRAME + 1
+    );
+}
+
+/// Leaving space ends the in-process server (`IServerImpl::Shutdown`): the
+/// player's logout unloads the system, where Content destroys its NPC
+/// ships, and each named reputation gives its name back and draws once
+/// from the shared `rand` (`~FNpcNameReputation`, `NpcNames.cpp:82`;
+/// `Content.dll+907239` in the C++ client's `rand.jsonl`, the last draws of
+/// every run that quits in space with such ships about: four in n1, neb3
+/// and rg2, five in ast1, nine in o1c; client-oracle run 51705576244).
+/// Nothing else draws on the way out.
+#[test]
+fn the_servers_shutdown_draws_once_for_each_named_ship() {
+    let user = std::env::temp_dir().join(format!("outpost-new-game-s-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user);
+    let info = LocalStartupInfo {
+        install_dir: outdir(),
+        user_data: user.clone(),
+        seed: 0x4f52_4143,
+    };
+    let _ = run_to(&info, LAST_FRAME);
+    let _ = std::fs::remove_dir_all(user);
+    let (named, draws) = SHUTDOWN_DRAWS.with(|s| s.borrow().clone());
+    assert!(named > 0, "the opening's ships have names");
+    assert_eq!(draws.len(), named, "{draws:?}");
+    assert!(
+        draws.iter().all(|d| d.contains("content/npc_names.rs")),
+        "{draws:?}"
     );
 }

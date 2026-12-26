@@ -1625,9 +1625,11 @@ impl SpaceScene {
             // the effect walk's tick and draw) only for a LOD whose high
             // word is below 1: `GameobjPickLod` sets it to 1 at or past
             // the companion's `distance_render` (when above 0). The jump
-            // arm draws the player's ship without `GameobjSubmitDraw`.
+            // arm's own draw of the player's ship comes here too (the
+            // ship's `Slot188` ends in `GameobjSubmitDraw` with a cached
+            // LOD of low word 0, so the pick is made afresh): its engine
+            // fire is linked for the arm's walk of type 0x1b.
             entry.swept = queued
-                && !frame.jump_tunnel
                 && (distance_render <= 0.0
                     || frame.camera.is_none_or(|camera| {
                         let d = f64::from(narrow_f32(distance_sq(camera, pick_centre)));
@@ -3441,10 +3443,14 @@ mod tests {
         assert!(scene.object_drawn(player), "the player's ship");
         assert!(!scene.object_drawn(other), "no other ship");
         assert!(models.starspheres.is_empty(), "no star sphere");
+        // Its own draw sweeps its effect list (`GameobjSubmitDraw` from the
+        // ship's `Slot188`), so the arm's walk finds its engine fire.
+        assert_eq!(scene.effect_swept, vec![player]);
         // From the cockpit the ship's own draw answers nothing (PT154).
         f.first_person = true;
         scene.update(&mut models, &f);
         assert!(!scene.object_drawn(player), "no hull around the cockpit");
+        assert!(scene.effect_swept.is_empty(), "and no sweep");
         f.first_person = false;
         f.jump_tunnel = false;
         scene.update(&mut models, &f);

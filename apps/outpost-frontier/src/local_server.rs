@@ -160,6 +160,10 @@ impl Session for LocalSession {
         !self.host.logic.multiplayer_server
     }
 
+    fn shutdown(&mut self) {
+        self.host.shutdown();
+    }
+
     fn serve_world_requests(&mut self) {
         let requests = self.host.world.take_ai_lane_stops();
         if !requests.is_empty() {

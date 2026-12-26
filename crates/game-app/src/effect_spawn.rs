@@ -945,6 +945,7 @@ mod tests {
     /// A particle on an instance with no watched object: its kill's freeze
     /// finds no object (D1404).
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "EffectFreezeToWorld")]
     fn an_unwatched_particle_on_an_instance_cannot_be_frozen() {
         struct Gone;
