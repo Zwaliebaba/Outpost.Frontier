@@ -35,7 +35,7 @@
 //! `RT_KILL=<frames>` is the time for an enemy, `RT_SKIP` cancels every scene
 //! that lets itself be, and `RT_HASTE` is a player who listens to nobody: on
 //! the way at once, deaf to the reminders. `NAG` and `STALE` lines are about
-//! those (see `reminders`).
+//! those (see `reminders`), `MINE` and `MINES` about who drops mines (PT332).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -164,6 +164,9 @@ struct Hand {
     /// The mission's ships, and the player's, at the last look.
     ships: BTreeMap<u32, String>,
     own: Option<u32>,
+    /// Each mine seen, with who dropped it, and how many each has.
+    mines: BTreeSet<u32>,
+    droppers: BTreeMap<String, u32>,
     /// The nags that count, by their failure's text, with what is left.
     warned: Vec<(u32, i32)>,
     /// The missions the story was in, with the frames they began at.
@@ -1161,6 +1164,38 @@ fn story_next(hand: &mut Hand, cx: &mut Cx<'_>) {
     }
 }
 
+/// The mines in the player's system, each counted once for the ship that
+/// dropped it: a ship of the mission by its name, the others together.
+fn mines(hand: &mut Hand, cx: &Cx<'_>) {
+    let Some((own, system, at)) = own_ship(cx) else {
+        return;
+    };
+    for h in cx.world.objects_in(system) {
+        let Some(o) = cx.world.get(h) else {
+            continue;
+        };
+        if o.kind != game_sim::object::ObjectKind::Mine || !hand.mines.insert(o.simple.id) {
+            continue;
+        }
+        let owner = o.as_projectile().map_or(0, |p| p.owner_id);
+        let who = if owner == own {
+            "the player".to_owned()
+        } else {
+            hand.ships
+                .get(&owner)
+                .cloned()
+                .unwrap_or_else(|| "another ship".to_owned())
+        };
+        let far = length(minus(o.engine.position, at));
+        if !hand.droppers.contains_key(&who) {
+            hand.say(format!(
+                "MINE the first of {who}, {far:.0} m from the player"
+            ));
+        }
+        *hand.droppers.entry(who).or_default() += 1;
+    }
+}
+
 /// The server's side: once a frame, after the client's messages.
 fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     if let Some((own, ..)) = own_ship(cx) {
@@ -1197,6 +1232,7 @@ fn serve(hand: &mut Hand, cx: &mut Cx<'_>) {
     }
     hand.fail = s.field_0x2e8;
     reminders(hand, cx, &s);
+    mines(hand, cx);
     hand.warned = s
         .nags
         .values()
@@ -2056,6 +2092,7 @@ fn play(p: &Play) -> Option<Hand> {
         hand.frame,
         began.elapsed().as_secs_f64()
     );
+    println!("MINES {}: {:?}", hand.mines.len(), hand.droppers);
     // Each save of the run, loaded once (`RT_FAST` leaves it out).
     let fast = std::env::var_os("RT_FAST").is_some();
     let mut wrong = Vec::new();

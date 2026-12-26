@@ -32,9 +32,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 /// The owner's bound on the first contact's damage, relative (approved
-/// 2026-11-19): `ram_ship` today is Rust 31.77 against the oracle's 30.88
-/// (+2.9 %; impact speed 63.55 against 61.76 m/s, from the contact solver,
-/// D87).
+/// 2026-11-19): `ram_ship` today is Rust 30.83 against the oracle's 30.88
+/// (-0.2 %; impact speed 61.66 against 61.76 m/s, from the contact solver,
+/// D87; 31.77 until PT341).
 const RAM_DAMAGE_BOUND: f64 = 0.05;
 
 /// Whether the owner has approved the outcome bounds below (approved

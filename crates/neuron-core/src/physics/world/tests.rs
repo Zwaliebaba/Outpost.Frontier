@@ -298,9 +298,10 @@ fn head_on_balls_bounce_with_the_contact_elasticity() {
     // B's velocity minus A's (D89).
     assert!((event.relative_velocity.x + 40.0).abs() < 1e-3);
     let (va, vb) = (world.velocity(a, true), world.velocity(b, true));
-    // Restitution 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`).
+    // The root of 0.9 × 0.9 (`IVP_Material_Manager::get_elasticity`,
+    // `IVP_Impact_Solver::DoImpactSystem`; PT341).
     assert!(
-        (va.x + 16.2).abs() < 1e-3 && (vb.x - 16.2).abs() < 1e-3,
+        (va.x + 18.0).abs() < 1e-3 && (vb.x - 18.0).abs() < 1e-3,
         "{va:?} {vb:?}"
     );
     let damage = crate::physics::CollisionDamage::default();
@@ -361,6 +362,71 @@ fn fast_small_bodies_do_not_tunnel() {
     );
     assert!(world.transform(bullet).unwrap().0.x < 10.0);
     assert!(world.contains(wall));
+}
+
+/// Two boxes that meet face against face, the one 1 m higher: IVP's impact
+/// is at a corner, not in the middle of the shared face, so both turn
+/// (PT341, `ram_ship`). Where two edges cross, the impact is where they do.
+#[test]
+fn faces_and_edges_that_lie_together_meet_at_a_corner() {
+    let boxed = |world: &mut PhysicsWorld, key: u64, [x, y, z]: [f32; 3], position, orientation| {
+        let corners: Vec<_> = [-x, x]
+            .into_iter()
+            .flat_map(|x| [-y, y].map(|y| (x, y)))
+            .flat_map(|(x, y)| [-z, z].map(|z| [x, y, z].into()))
+            .collect();
+        let hull = parry3d::shape::SharedShape::convex_hull(&corners).unwrap();
+        let geometry = Geometry {
+            ledges: std::sync::Arc::new(vec![crate::physics::shape::Ledge::new(0, hull)]),
+            ..Geometry::cuboid(Vector::new(-x, -y, -z), Vector::new(x, y, z))
+        };
+        world.create_body(BodyDesc {
+            user_key: key,
+            geometry,
+            parms: parms(10.0, key.to_string().as_bytes()),
+            position,
+            orientation,
+            pin_mass_center: false,
+        })
+    };
+    let meet = |half: [f32; 3], position, turned: [Matrix; 2]| {
+        let mut world = PhysicsWorld::new(1, &constants());
+        let mut random = IvpRandom::default();
+        let a = boxed(&mut world, 1, half, Vector::ZERO, turned[0]);
+        let b = boxed(&mut world, 2, half, position, turned[1]);
+        world.add_to_velocity(a, Vector::new(20.0, 0.0, 0.0));
+        for _ in 0..10 {
+            step(&mut world, &mut NoControllers, &mut random, 0.05);
+            if !world.collisions().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(world.collisions().len(), 1);
+        let point = world.collisions()[0].point;
+        // B sleeps, and takes its turn when it wakes in the next step.
+        step(&mut world, &mut NoControllers, &mut random, 0.05);
+        (
+            point,
+            world.angular_velocity_os(a),
+            world.angular_velocity_os(b),
+        )
+    };
+    let (point, wa, wb) = meet(
+        [1.0, 2.0, 3.0],
+        Vector::new(6.0, 1.0, 0.0),
+        [Matrix::IDENTITY, Matrix::IDENTITY],
+    );
+    // The shared face is y -1 to 2, z -3 to 3; its corners farthest from A.
+    assert!((point.y - 2.0).abs() < 1e-3, "{point:?}");
+    assert!((point.z.abs() - 3.0).abs() < 1e-3, "{point:?}");
+    assert!(wa != Vector::ZERO && wb != Vector::ZERO, "{wa:?} {wb:?}");
+
+    // A's edge along z against B's edge along y: they cross on the axis.
+    let c = std::f32::consts::FRAC_1_SQRT_2;
+    let about_z = Matrix::from_rows([[c, -c, 0.0], [c, c, 0.0], [0.0, 0.0, 1.0]]);
+    let about_y = Matrix::from_rows([[c, 0.0, c], [0.0, 1.0, 0.0], [-c, 0.0, c]]);
+    let (point, ..) = meet([2.0; 3], Vector::new(8.0, 0.0, 0.0), [about_z, about_y]);
+    assert!(point.y.abs() < 1e-3 && point.z.abs() < 1e-3, "{point:?}");
 }
 
 /// `PhyCollisionStateManager`: a body whose collisions are switched on, or

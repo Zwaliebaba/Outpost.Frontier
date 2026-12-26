@@ -22,7 +22,6 @@ table](README.md#progress); this page does not repeat them.
 
 | Pull request | What | Next step |
 | --- | --- | --- |
-| #1134 (D) | Oracle run jh1, the jump hole within one system | Its run 51686652569 is green. Read iclient's first difference, the shipview records and the four pictures, judge what is steady, then merge. The run's artifacts expire on 2027-01-01; after that, run it again |
 | #1085 (D) | PT141, the players saved when the server's window is closed | The owner's yes (below) |
 
 D's play test of the job boards follows as a pull request of its own.
@@ -33,7 +32,7 @@ D's play test of the job boards follows as a pull request of its own.
 2. Done 2026-12-26: the full comparison on #1139 (run 51901408393), which holds #1138. It found
    PT340 (turning by the keys), which is D1442 at the owner's Turn Sensitivity and no fault; fc1
    saves 0.25 since and is equal in every record (run 51921852345). fc1 and wb1 are judged (#1150).
-3. #1134, then the job boards' play test.
+3. The job boards' play test (#1134's run jh1 landed with #1153).
 4. The base tour's other 46 bases. The 14 it has are done (#1143, run 51901713763 of 2026-12-26:
    all 138 pictures within 0.5 %); their verdicts can go from `reported` to `judged`.
 5. PT316, the sounds and particle systems a docking leaves behind (A): fixed
