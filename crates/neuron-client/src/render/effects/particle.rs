@@ -785,6 +785,59 @@ mod tests {
         );
     }
 
+    /// PT316: the space state's end destroys every effect, whoever still
+    /// holds a reference (the client objects' destructors and
+    /// `EffectTypeListKillAll`): the particle-system effect of one that was
+    /// drawn is cleaned up and its visual effect's reference dropped, and
+    /// the set and its buckets are empty.
+    #[test]
+    fn destroy_all_cleans_up_the_held_effects_too() {
+        let types = types();
+        let f = frame(&types, 0.5);
+        let mut fx = Recorder::default();
+        let mut set = EffectSet::default();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let mut effect = ParticleEffect::new(0);
+            effect.base.local.translation = Vector::new(0.0, 0.0, -100.0);
+            let id = set.insert(effect);
+            assert!(start_particle(
+                &mut set,
+                id,
+                Some(&arch()),
+                &f,
+                &mut fx,
+                |p| p
+            ));
+            // Its object's reference, beside the list's.
+            set.add_ref(id);
+            ids.push(id);
+        }
+        // The first is seen and ticked: its particle-system effect is made.
+        let drawn = set.get_mut(ids[0]).expect("the effect");
+        assert!(drawn.update_visibility(0.1, &CAM, &f));
+        assert!(drawn.tick_draw(0.1, &CAM, &f, &mut fx));
+        assert!(drawn.fx.is_some());
+        assert_eq!(set.bucket(TYPE).len(), 2);
+        fx.calls.clear();
+        set.destroy_all(&mut fx);
+        // The other was never made, so it holds no reference on its look.
+        assert_eq!(fx.calls, ["cleanup 7", "release full"]);
+        assert_eq!(set.iter().count(), 0);
+        assert!(set.bucket(TYPE).is_empty());
+        // The set is used again by the next flight.
+        let again = set.insert(ParticleEffect::new(0));
+        assert!(start_particle(
+            &mut set,
+            again,
+            Some(&arch()),
+            &f,
+            &mut fx,
+            |p| p
+        ));
+        assert_eq!(set.bucket(TYPE).len(), 1);
+    }
+
     /// With notes on, the walk notes each particle effect it looks at
     /// (the oracle's `fxobj` record, D2036): its bucket, visual effect,
     /// translation, visibility and fields; without, none.

@@ -13,8 +13,8 @@
 //! writes its files at the end, the renderer's running counts of the
 //! pipeline states and textures it made, the textures and buffers its
 //! backend holds now, the textures the renderer's model holds now, and how
-//! many names, scene instances, numbered buffers, animations and sound
-//! sources the client has.
+//! many names, scene instances, numbered buffers, animations, sound
+//! sources and particle systems the client has.
 
 use std::io::Write;
 
@@ -78,6 +78,8 @@ pub struct MemExtra {
     pub animations: u64,
     /// The sound sources.
     pub sounds: u64,
+    /// The particle systems.
+    pub effects: u64,
 }
 
 /// The source of the samples: the platform's query, `None` when it cannot
@@ -130,11 +132,11 @@ impl MemoryProbe {
 /// "live_buffers":LB,"live_buffer_bytes":LBB,"model_textures":MT,
 /// "model_texture_bytes":MTB,"font_pages":FP,"font_pages_used":FU,"state":S,
 /// "names":N,"instances":I,"numbered_buffers":NB,"animations":A,
-/// "sounds":SS}`.
+/// "sounds":SS,"effects":FX}`.
 #[must_use]
 pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
     format!(
-        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{},\"font_pages\":{},\"font_pages_used\":{},\"state\":{},\"names\":{},\"instances\":{},\"numbered_buffers\":{},\"animations\":{},\"sounds\":{}}}",
+        "{{\"frame\":{frame},\"rec\":\"mem\",\"ws\":{},\"private\":{},\"heap\":{},\"heap_committed\":{},\"held\":{},\"pipelines\":{},\"textures\":{},\"texture_bytes\":{},\"live_textures\":{},\"live_buffers\":{},\"live_buffer_bytes\":{},\"model_textures\":{},\"model_texture_bytes\":{},\"font_pages\":{},\"font_pages_used\":{},\"state\":{},\"names\":{},\"instances\":{},\"numbered_buffers\":{},\"animations\":{},\"sounds\":{},\"effects\":{}}}",
         sample.working_set,
         sample.private_bytes,
         sample.heap_used,
@@ -155,7 +157,8 @@ pub fn line(frame: u32, sample: MemSample, extra: MemExtra) -> String {
         extra.instances,
         extra.numbered_buffers,
         extra.animations,
-        extra.sounds
+        extra.sounds,
+        extra.effects
     )
 }
 
@@ -282,6 +285,7 @@ mod tests {
                     numbered_buffers: 13,
                     animations: 14,
                     sounds: 15,
+                    effects: 16,
                 }
             });
         }
@@ -289,7 +293,7 @@ mod tests {
         let text = String::from_utf8(sink.0.borrow().clone()).expect("text");
         let extra = |held: u32| {
             format!(
-                ",\"heap\":7,\"heap_committed\":8,\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64,\"font_pages\":6,\"font_pages_used\":1,\"state\":-1,\"names\":11,\"instances\":12,\"numbered_buffers\":13,\"animations\":14,\"sounds\":15}}\n"
+                ",\"heap\":7,\"heap_committed\":8,\"held\":{held},\"pipelines\":22,\"textures\":5,\"texture_bytes\":4096,\"live_textures\":4,\"live_buffers\":3,\"live_buffer_bytes\":300,\"model_textures\":2,\"model_texture_bytes\":64,\"font_pages\":6,\"font_pages_used\":1,\"state\":-1,\"names\":11,\"instances\":12,\"numbered_buffers\":13,\"animations\":14,\"sounds\":15,\"effects\":16}}\n"
             )
         };
         assert_eq!(

@@ -791,6 +791,17 @@ impl CommChannel {
         self.positional = true;
     }
 
+    /// `~FCommChannel`: the lines' sources stopped and released, the ducking
+    /// let go.
+    fn end(&mut self, sound: &mut dyn crate::audio::SoundCalls) {
+        for source in self.lines.drain(..).filter_map(|line| line.source) {
+            sound.release_source(neuron_client::audio::client::SourceKey(source));
+        }
+        if std::mem::take(&mut self.ducking) {
+            sound.pop_ducking();
+        }
+    }
+
     /// `FCommChannel::Reset` (and `PlayNoPortrait`'s head): the voice
     /// stopped, the portrait flag cleared.
     pub fn reset(&mut self, host: &mut dyn CommHost) {
@@ -1186,6 +1197,13 @@ impl CommSlots {
     #[must_use]
     pub fn watched_ids(&self) -> [u32; 2] {
         [self.b.channel.speaker, self.a.channel.speaker]
+    }
+
+    /// `~HUD_Receiver`'s two channels: what still plays ends with the HUD.
+    pub fn end(&mut self, sound: &mut dyn crate::audio::SoundCalls) {
+        for slot in [&mut self.b, &mut self.a] {
+            slot.channel.end(sound);
+        }
     }
 }
 

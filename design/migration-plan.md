@@ -500,9 +500,8 @@ written the last main commit green on Rust CI, the data dumps and the client
 oracle was b558ccf3, and #604's merge (2ce1d01b) started main's first fresh
 C++ client run under the v5 cache key. Where G5 stands: G5.1's screen
 inventory fails CI for any single-player screen outside P5.11 without a tree
-comparison, and P5.11's windows are judged on the mission runs' dumps, all
-but the mission log's `MoveToNNWindow`, which is still planned (no mission
-run's dump holds it); G5.2's save-interchange matrix runs in both directions
+comparison, and P5.11's windows are judged on the port runs' dumps, the
+mission log's `MoveToNNWindow` among them; G5.2's save-interchange matrix runs in both directions
 in the client-oracle job; G5.3 loads and starts the 14 story missions in
 both clients and judges the port's runs; G5.4's screenshot set runs in CI
 with its report (D2034, its buttons, judged since 2026-12-23; D2033 removed 2026-12-16,
