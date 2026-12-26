@@ -22,7 +22,7 @@ fixed on main. Not finished are:
   re-tests [resume.md](resume.md) names.
 - **Known and small, not worked on:** PT67 (the order of two calls in one
   frame).
-- **In pull requests:** PT335 (#1139), PT308 (#1138), PT309 (#1143) and PT336 (#1145).
+- **In a pull request:** PT309 (#1143).
 - **Fix begun on a branch:** PT316 (the sounds a docking leaves behind).
 
 | Item | Reported | What the owner saw | First lead | Package (stream) | State |
