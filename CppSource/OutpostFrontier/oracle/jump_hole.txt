@@ -3,11 +3,14 @@
 # Run from FreeSave's space save (.github/workflows/client-oracle.yml, step "Run the oracle
 # scripts") at 35329,0,75783, 930 m before the hole, with no story mission. No save is committed: it
 # is made from the game data (AGENTS.md, decision O15).
-# In the port's client the tunnels make their draws in frames 634 and 1275, and the ship is at the
-# other hole from the end of frames 890 and 1531 on, when the picture is white. srand there and
+# In the C++ client the tunnels make their draws in frames 640 and 1281, and the ship is at the
+# other hole from the end of frames 896 and 1537 on, when the picture is white. srand there and
 # shipview are jump_gate.txt's: the same tunnels, the same place on the circle about the hole, and
-# the same ships if as many of the old ones are left in both clients. IT HIDES NOTHING BEFORE EACH
-# SWITCH. The ships, the loot and the shots of the place left go with the jump, the solars come
+# the same ships if as many of the old ones are left in both clients. The jump's frame is a matter
+# of the dice too: the ships at the hole fight, nothing hits the player, but with other numbers for
+# the pilots the port jumps up to 13 frames earlier or 8 later. In run 51709934780 it was 6 frames
+# before the C++. The first shipview shows the way to the hole, for that. IT HIDES NOTHING BEFORE
+# EACH SWITCH. The ships, the loot and the shots of the place left go with the jump, the solars come
 # again; `there` and `back` are taken when the jump is over.
 # Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\jump_hole.txt <out>
 # Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
@@ -29,27 +32,28 @@ dump space
 select he01a_to_he01b_hole
 wait 5
 command USER_MANEUVER_DOCK
-waitframe 634
+shipview player 440
+waitframe 640
 srand 1
-waitframe 734
+waitframe 740
 shot tunnel-there
-waitframe 891
+waitframe 897
 srand 1
 shipview player 185
-waitframe 1076
+waitframe 1082
 dump there
 
 select he01b_to_he01a_hole
 wait 5
 command USER_MANEUVER_DOCK
-waitframe 1275
+waitframe 1281
 srand 1
-waitframe 1375
+waitframe 1381
 shot tunnel-back
-waitframe 1532
+waitframe 1538
 srand 1
 shipview player 185
-waitframe 1717
+waitframe 1723
 dump back
 
 quit
