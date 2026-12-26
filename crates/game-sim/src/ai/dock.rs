@@ -820,7 +820,14 @@ impl DockBehavior {
                 self.enter_state(cx, 4);
                 self.flag_39a = 1;
                 let engine_query = self.watched_id(cx);
-                let answers = cx.request(ids::DOCK, slot_mode, engine_query, target_query, 0);
+                let answers = cx.request(
+                    ids::DOCK,
+                    slot_mode,
+                    engine_query,
+                    target_query,
+                    0,
+                    keeps_request,
+                );
                 for a in answers {
                     if !Behavior::<W>::on_request_result(self, cx, a.kind, a.response, a.arg) {
                         cx.end_request();
@@ -1301,8 +1308,32 @@ impl<W: AiEnv + ?Sized> Behavior<W> for DockBehavior {
     }
 
     /// `OnResult(RequestType, Response, Arg3)`: the server's answer to the
-    /// dock or lane request.
+    /// dock or lane request. What it returns is [`keeps_request`].
     fn on_request_result(
+        &mut self,
+        cx: &mut Cx<'_, W>,
+        kind: i32,
+        response: i32,
+        arg: i32,
+    ) -> bool {
+        let keeps = self.result_of_request(cx, kind, response, arg);
+        debug_assert_eq!(keeps, keeps_request(kind, response, arg));
+        keeps
+    }
+}
+
+/// Whether `DockBehavior::OnResult` keeps the request on an answer: only a
+/// dock request that is told to wait (type 0, response 3). The server needs
+/// it while the behaviour is still inside its request
+/// ([`Cx::request`]).
+#[must_use]
+pub fn keeps_request(kind: i32, response: i32, _arg: i32) -> bool {
+    kind == 0 && response == 3
+}
+
+impl DockBehavior {
+    /// The body of `OnResult`.
+    fn result_of_request<W: AiEnv + ?Sized>(
         &mut self,
         cx: &mut Cx<'_, W>,
         kind: i32,

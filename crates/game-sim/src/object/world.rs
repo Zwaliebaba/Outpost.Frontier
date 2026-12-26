@@ -503,14 +503,22 @@ pub struct World {
     pub(crate) time: f64,
     pub(crate) events: Vec<WorldEvent>,
     behavior: Option<Box<dyn BehaviorHook>>,
-    /// The content callback's flee answer for the ship whose behaviour
-    /// tick runs (`ServerHooks::content_answer`, asked before it).
     /// The server at hand while a ship's behaviour ticks
     /// ([`World::set_tick_server`]).
     tick_server: Option<Box<dyn TickServer>>,
     /// The ship whose behaviour ticks with the server at hand: its manager
     /// is out of [`Self::behavior_managers`] until the tick has ended.
     pub(crate) ticking: Option<ObjHandle>,
+    /// The request the ticking ship's behaviour is making
+    /// (`Ship::slot_5c`), while the server at hand works on it: the answers
+    /// it got so far, for the behaviour's `OnResult` when the call returns.
+    tick_request: Option<TickRequest>,
+    /// What the behaviour ticks with the server at hand have done
+    /// ([`World::tick_counts`]).
+    tick_counts: TickCounts,
+    /// The content callback's flee answer for the ship whose behaviour
+    /// tick runs (`ServerHooks::content_answer`, asked before it), for a
+    /// tick without the server at hand.
     pub(crate) content_answer: Option<(ObjHandle, Option<crate::ai::content::FleeAnswer>)>,
     pub(crate) behavior_managers: BTreeMap<ObjHandle, crate::ai::manager::BehaviorManager<World>>,
     /// `TargetManager::set_player_enemy_clamp`'s bounds, the fewest and the
@@ -715,6 +723,8 @@ impl World {
             behavior: None,
             tick_server: None,
             ticking: None,
+            tick_request: None,
+            tick_counts: TickCounts::default(),
             content_answer: None,
             behavior_managers: BTreeMap::new(),
             player_enemy_clamp: (2, 2),
@@ -1197,8 +1207,8 @@ impl World {
         self.server_requests.push(request);
     }
 
-    /// The server for the reports of the behaviour tick about to run, or
-    /// `None` after it ([`ServerHooks::behavior_tick`]).
+    /// The server for the requests and reports of the behaviour tick about
+    /// to run, or `None` after it ([`ServerHooks::behavior_tick`]).
     pub fn set_tick_server(&mut self, server: Option<Box<dyn TickServer>>) {
         self.tick_server = server;
     }
@@ -1210,30 +1220,135 @@ impl World {
         self.ticking
     }
 
-    /// Hands the tick's requests up to now to the server at hand, as the
-    /// reference makes each inside the tick. A docking or a lane request
-    /// among them is answered to the ship's behaviour, which is in its
-    /// tick: from there on they wait for its end, in order.
-    pub(crate) fn serve_tick_requests(&mut self) {
-        let waits = |r: &ServerRequest| {
-            matches!(
-                r,
-                ServerRequest::Request { .. }
-                    | ServerRequest::Cancel { .. }
-                    | ServerRequest::GoTradeLane { .. }
-                    | ServerRequest::StopTradeLane { .. }
-            )
-        };
-        if self.server_requests.iter().any(waits) {
-            return;
+    /// Whether the ticking ship's behaviour is inside its request
+    /// (`Ship::slot_5c`) and takes the answer when the call returns
+    /// ([`World::request_returned`]). Any other answer for the ticking ship
+    /// has to wait for the tick's end.
+    #[must_use]
+    pub fn tick_request_open(&self, h: ObjHandle) -> bool {
+        self.ticking == Some(h) && self.tick_request.is_some()
+    }
+
+    /// What the behaviour ticks with the server at hand have done since
+    /// the world was made.
+    #[must_use]
+    pub fn tick_counts(&self) -> TickCounts {
+        self.tick_counts
+    }
+
+    /// How many calls on a ship's behaviour manager did nothing because
+    /// the manager was in its tick ([`TickCounts::misses`]).
+    #[must_use]
+    pub fn tick_misses(&self) -> u32 {
+        self.tick_counts.misses
+    }
+
+    /// Whether `h`'s behaviour manager is in its tick; counts the call as
+    /// one that did nothing ([`TickCounts::misses`]).
+    pub(crate) fn misses_ticking(&mut self, h: ObjHandle) -> bool {
+        if self.ticking != Some(h) {
+            return false;
         }
-        // A report made while the server works is served after it.
+        self.tick_counts.misses = self.tick_counts.misses.saturating_add(1);
+        true
+    }
+
+    /// Whether the server is at hand for the tick's requests up to now: a
+    /// trade lane's start or end among them is told to the ship's own
+    /// behaviour, which is in its tick, so from there on the requests wait
+    /// for the tick's end, in order (D730).
+    fn tick_server_serves(&self) -> bool {
+        self.tick_server.is_some()
+            && !self.server_requests.iter().any(|r| {
+                matches!(
+                    r,
+                    ServerRequest::GoTradeLane { .. } | ServerRequest::StopTradeLane { .. }
+                )
+            })
+    }
+
+    /// Hands the tick's requests up to now to the server at hand, as the
+    /// reference makes each inside the tick; `false` when they wait for the
+    /// tick's end ([`Self::tick_server_serves`]). A request made while the
+    /// server works is served after it.
+    pub(crate) fn serve_tick_requests(&mut self) -> bool {
+        if !self.tick_server_serves() {
+            if self.tick_server.is_some() {
+                self.tick_counts.held = self.tick_counts.held.saturating_add(1);
+            }
+            return false;
+        }
         let Some(mut server) = self.tick_server.take() else {
-            return;
+            return false;
         };
         let requests = self.take_server_requests();
+        let count = u32::try_from(requests.len()).unwrap_or(u32::MAX);
+        self.tick_counts.served = self.tick_counts.served.saturating_add(count);
         server.server_requests(self, requests);
         self.tick_server = Some(server);
+        true
+    }
+
+    /// `request_flee_destination` of the ticking ship's content callback,
+    /// asked of the server at hand where the flee asks it, with the
+    /// callback's effects; `None` when the server is not at hand (the outer
+    /// `Some`: it was asked).
+    pub(crate) fn tick_flee_destination(
+        &mut self,
+        h: ObjHandle,
+        handle: u32,
+        own: u32,
+        reason: i32,
+    ) -> Option<Option<crate::ai::content::FleeAnswer>> {
+        if self.ticking != Some(h) || !self.serve_tick_requests() {
+            return None;
+        }
+        let mut server = self.tick_server.take()?;
+        let answer = server.flee_destination(self, h, handle, own, reason);
+        self.tick_server = Some(server);
+        Some(answer)
+    }
+
+    /// The ticking ship's behaviour begins a request (`Ship::slot_5c`) that
+    /// the server at hand answers inside the call
+    /// ([`crate::ai::world::AiWorld::begin_request`]).
+    pub(crate) fn begin_tick_request(&mut self, h: ObjHandle, keeps: fn(i32, i32, i32) -> bool) {
+        if self.ticking == Some(h) && self.tick_server.is_some() {
+            self.tick_request = Some(TickRequest {
+                keeps,
+                answers: Vec::new(),
+            });
+        }
+    }
+
+    /// An answer for the request the ticking ship's behaviour is making:
+    /// whether its `OnResult` keeps the request. `None` when no such
+    /// request is open.
+    pub(crate) fn tick_request_answer(
+        &mut self,
+        h: ObjHandle,
+        answer: crate::ai::world::RequestAnswer,
+    ) -> Option<bool> {
+        if self.ticking != Some(h) {
+            return None;
+        }
+        let request = self.tick_request.as_mut()?;
+        request.answers.push(answer);
+        Some((request.keeps)(answer.kind, answer.response, answer.arg))
+    }
+
+    /// The answers the ticking ship's request got inside the call; the
+    /// request is closed.
+    pub(crate) fn end_tick_request(
+        &mut self,
+        h: ObjHandle,
+    ) -> Vec<crate::ai::world::RequestAnswer> {
+        if self.ticking != Some(h) {
+            return Vec::new();
+        }
+        self.tick_request
+            .take()
+            .map_or_else(Vec::new, |r| r.answers)
     }
 
     /// The lane slots of players' ships not handed to the client yet,
@@ -2134,4 +2249,32 @@ impl World {
     pub(crate) fn always_update(&self) -> &[ObjHandle] {
         &self.always_update
     }
+}
+
+/// The request of the ticking ship's behaviour that the server at hand
+/// works on ([`World::tick_request_open`]).
+#[derive(Clone, Debug)]
+struct TickRequest {
+    /// Whether the behaviour's `OnResult` keeps the request on an answer
+    /// (type, response, `Arg3`).
+    keeps: fn(i32, i32, i32) -> bool,
+    /// The answers so far, oldest first.
+    answers: Vec<crate::ai::world::RequestAnswer>,
+}
+
+/// What the behaviour ticks with the server at hand have done
+/// ([`World::tick_counts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickCounts {
+    /// The requests and reports handed to the server inside a tick, where
+    /// the behaviour made them.
+    pub served: u32,
+    /// The times a report or request had to wait for its tick's end behind
+    /// a trade lane's start or end of the same tick (D730).
+    pub held: u32,
+    /// The calls on a ship's behaviour manager that did nothing because the
+    /// manager was in its tick: the server keeps what it knows how to keep
+    /// for the tick's end (an order, an answer, a notification); these are
+    /// the rest, which the reference would have run inside the tick.
+    pub misses: u32,
 }

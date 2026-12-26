@@ -507,23 +507,45 @@ pub fn player_directive(op: &Op) -> Option<Directive> {
     Some(out)
 }
 
-/// An order Content gives a ship from one of its reports, inside the ship's
-/// own behaviour tick: the manager is in its tick, so the order is given
-/// right after it (D852). The answer said that it was taken.
+/// What Content does to a ship from one of its reports or requests, inside
+/// the ship's own behaviour tick: the manager is in its tick, so it is done
+/// right after it (D852). An order's answer said that it was taken.
 #[derive(Clone, Debug)]
 pub enum OwnOrder {
     /// [`submit_state`].
     State(u32, BaseOp),
     /// [`submit_directive`].
     Directive(u32, BaseOp),
+    /// [`crate::dock::request_returned`]: the answer to a request the
+    /// ship's behaviour made in an earlier tick.
+    Answer {
+        /// The ship.
+        ship: ObjHandle,
+        /// The request type.
+        kind: i32,
+        /// The response.
+        response: i32,
+        /// `Arg3`.
+        arg: i32,
+    },
 }
 
 /// Gives the [`OwnOrder`]s of the behaviour tick that has just ended.
 pub fn give_own_orders(cx: &mut Cx<'_>) {
     for order in std::mem::take(&mut cx.logic.own_orders) {
+        cx.logic.own_orders_given = cx.logic.own_orders_given.saturating_add(1);
         match order {
             OwnOrder::State(ship, op) => submit_state(cx, ship, &op),
             OwnOrder::Directive(ship, op) => submit_directive(cx, ship, &op),
+            OwnOrder::Answer {
+                ship,
+                kind,
+                response,
+                arg,
+            } => {
+                crate::dock::request_returned(cx, ship, kind, response, arg);
+                OpRType::SUCCESS
+            }
         };
     }
 }

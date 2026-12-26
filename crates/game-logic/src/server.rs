@@ -365,6 +365,8 @@ pub struct Logic {
     /// The orders Content gave a ship while its behaviour ticked, for the
     /// tick's end ([`crate::api::ai::OwnOrder`]).
     pub own_orders: Vec<crate::api::ai::OwnOrder>,
+    /// How many of them were given since the server's start.
+    pub own_orders_given: u32,
     /// What stands here while a ship's behaviour tick has the server's
     /// state ([`crate::world::Hooks`]).
     pub(crate) stand_in: Option<Box<Logic>>,
@@ -473,6 +475,7 @@ impl Logic {
             stats: ServerStats::default(),
             affect_trace: None,
             own_orders: Vec::new(),
+            own_orders_given: 0,
             stand_in: None,
         }
     }

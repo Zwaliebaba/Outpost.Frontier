@@ -451,6 +451,22 @@ impl TickServer for AtHand {
         };
         crate::dock::server_requests(&mut cx, requests);
     }
+
+    fn flee_destination(
+        &mut self,
+        world: &mut World,
+        ship: ObjHandle,
+        handle: u32,
+        own: u32,
+        reason: i32,
+    ) -> Option<game_sim::ai::content::FleeAnswer> {
+        let mut logic = self.0.borrow_mut();
+        let mut cx = Cx {
+            world,
+            logic: &mut logic,
+        };
+        crate::content::callbacks::request_flee_destination(&mut cx, ship, handle, own, reason)
+    }
 }
 
 impl ServerHooks for Hooks<'_> {

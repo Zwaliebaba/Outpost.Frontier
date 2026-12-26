@@ -837,6 +837,17 @@ pub trait AiWorld {
         }
     }
 
+    /// The behaviour of `h` is about to make a request (`Ship::slot_5c`)
+    /// with itself as the callback; `keeps` tells whether its `OnResult`
+    /// keeps the request on an answer (type, response, `Arg3`). A world
+    /// whose server answers inside the request command needs it there,
+    /// because the behaviour's own `OnResult` only runs when the command
+    /// has returned ([`Self::take_request_answers`]). The default does
+    /// nothing.
+    fn begin_request(&mut self, h: Self::Handle, keeps: fn(i32, i32, i32) -> bool) {
+        let _ = (h, keeps);
+    }
+
     /// The answers the ship's pending request got since the request
     /// command (`Ship::request_returned(RequestType, Response, Arg3)`,
     /// which the server calls during the request when it can answer at
@@ -899,6 +910,29 @@ pub trait AiWorld {
     fn callback_directives(&mut self, h: Self::Handle) -> Vec<(super::behavior::DirectiveOp, i32)> {
         let _ = h;
         Vec::new()
+    }
+
+    /// `request_flee_destination(Own, Reason, ...)` of the content
+    /// callback `handle` of `h`'s manager, as the flee asks it in its first
+    /// tick: the answer (`None` for false). The default takes the answer
+    /// given before the tick ([`Self::content_answer`]) and reports the
+    /// request ([`Self::content_event`], `FleeRequested`), where the
+    /// callback makes the answer's other effects.
+    fn request_flee_destination(
+        &mut self,
+        h: Self::Handle,
+        handle: u32,
+        own: u32,
+        reason: i32,
+    ) -> Option<super::content::FleeAnswer> {
+        let answer = self.content_answer(h);
+        let event = super::content::CombatEvent::FleeRequested {
+            own,
+            reason,
+            answer,
+        };
+        self.content_event(h, handle, event);
+        answer
     }
 
     /// The answer of `h`'s content callback to `request_flee_destination`

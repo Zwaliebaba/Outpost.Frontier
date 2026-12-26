@@ -1118,7 +1118,38 @@ impl AiWorld for World {
             handle,
             event,
         });
-        self.serve_tick_requests();
+        let _ = self.serve_tick_requests();
+    }
+
+    /// With the server at hand the callback is asked here, as the
+    /// reference asks it, and makes its effects in the call; otherwise the
+    /// answer given before the tick and the request queued (D852).
+    fn request_flee_destination(
+        &mut self,
+        h: ObjHandle,
+        handle: u32,
+        own: u32,
+        reason: i32,
+    ) -> Option<crate::ai::content::FleeAnswer> {
+        if let Some(answer) = self.tick_flee_destination(h, handle, own, reason) {
+            return answer;
+        }
+        let answer = self.content_answer(h);
+        let event = crate::ai::content::CombatEvent::FleeRequested {
+            own,
+            reason,
+            answer,
+        };
+        self.content_event(h, handle, event);
+        answer
+    }
+
+    fn begin_request(&mut self, h: ObjHandle, keeps: fn(i32, i32, i32) -> bool) {
+        self.begin_tick_request(h, keeps);
+    }
+
+    fn take_request_answers(&mut self, h: ObjHandle) -> Vec<crate::ai::world::RequestAnswer> {
+        self.end_tick_request(h)
     }
 
     fn content_answer(&self, h: ObjHandle) -> Option<crate::ai::content::FleeAnswer> {
@@ -1246,9 +1277,11 @@ impl AiWorld for World {
             | AiCommand::SetFollowOffset(_)
             | AiCommand::AddFollowFollower(_)
             | AiCommand::RemoveFollowFollower(_) => return self.formation_command(h, command),
-            // `Ship::slot_5c` and `slot_60` are the server's: the request
-            // goes to it after the behaviour tick
-            // ([`super::ServerHooks::server_requests`]); both answer 0.
+            // `Ship::slot_5c` and `slot_60` are the server's: with the
+            // server at hand the request is served here, inside the tick
+            // as in the reference ([`World::serve_tick_requests`]);
+            // otherwise it goes to it after the behaviour tick
+            // ([`super::ServerHooks::server_requests`]). Both answer 0.
             AiCommand::Request {
                 kind,
                 target,
@@ -1262,6 +1295,7 @@ impl AiWorld for World {
                     second,
                     flag,
                 });
+                let _ = self.serve_tick_requests();
                 return 0;
             }
             AiCommand::CancelRequest { kind, target, arg } => {
@@ -1271,6 +1305,7 @@ impl AiWorld for World {
                     target,
                     arg,
                 });
+                let _ = self.serve_tick_requests();
                 return 0;
             }
             // `EqObj::slot_58` is the server's too; its only caller reads
@@ -1817,6 +1852,14 @@ impl World {
             let Some(h) = self.find(n.target) else {
                 continue;
             };
+            // A manager in its tick hears it when the tick has ended, with
+            // the tick's own notifications.
+            if self.ticking == Some(h)
+                && let Some(deferred) = self.deferred_outbox.as_mut()
+            {
+                deferred.push(n);
+                continue;
+            }
             let Some(mut manager) = self.behavior_managers.remove(&h) else {
                 continue;
             };
@@ -1847,8 +1890,8 @@ impl World {
         if self.behavior_managers.contains_key(&h) {
             return true;
         }
-        // It has one, which is in its tick.
-        if self.ticking == Some(h) {
+        // It has one, which is in its tick: the call finds none.
+        if self.misses_ticking(h) {
             return false;
         }
         self.create_behavior_interface(h, 0)
@@ -1890,6 +1933,19 @@ impl World {
         response: i32,
         arg: i32,
     ) -> Option<bool> {
+        // The behaviour is inside its request: it takes the answer when
+        // the call returns ([`World::tick_request_open`]).
+        if self.tick_request_open(h) {
+            let answer = crate::ai::world::RequestAnswer {
+                kind,
+                response,
+                arg,
+            };
+            return self.tick_request_answer(h, answer);
+        }
+        if self.misses_ticking(h) {
+            return None;
+        }
         if self
             .behavior_managers
             .get(&h)
@@ -1923,6 +1979,9 @@ impl World {
     /// `f32::MAX` for none); `None` for an object without a behaviour
     /// manager.
     pub fn closest_trailing_ship(&mut self, h: ObjHandle) -> Option<f32> {
+        if self.misses_ticking(h) {
+            return None;
+        }
         let mut manager = self.behavior_managers.remove(&h)?;
         let distance = manager.state.sys.targets.closest_trailing_ship(self, h);
         self.behavior_managers.insert(h, manager);
@@ -1932,6 +1991,9 @@ impl World {
     /// `get_behavior_interface()->set_turn_sensitivity(value)`: false for
     /// an object without a behaviour manager.
     pub fn set_turn_sensitivity(&mut self, h: ObjHandle, value: f32) -> bool {
+        if self.misses_ticking(h) {
+            return false;
+        }
         match self.behavior_managers.get_mut(&h) {
             Some(manager) => {
                 manager.set_turn_sensitivity(value);
@@ -1952,6 +2014,9 @@ impl World {
     /// [`BehaviorManager::maneuver_event`]): nothing for an object without
     /// a manager (`get_behavior_interface` answers null).
     pub fn maneuver_event(&mut self, h: ObjHandle, behavior: i32) {
+        if self.misses_ticking(h) {
+            return;
+        }
         if let Some(manager) = self.behavior_managers.get_mut(&h) {
             manager.maneuver_event(behavior);
         }
@@ -1978,6 +2043,9 @@ impl World {
     /// each: the client gives it to the player's ship
     /// (`IClientImpl::SendServerSystemSwitchOut`).
     pub fn dock_event_of(&mut self, h: ObjHandle, event: &crate::ai::behavior::DockEvent) {
+        if self.misses_ticking(h) {
+            return;
+        }
         // `Slot00` returns at once without a current behaviour.
         if self
             .behavior_managers
@@ -2010,6 +2078,9 @@ impl World {
         listeners.extend(self.list(system, TickList::Solars));
         for h in listeners {
             if Some(h) == leaving || self.get(h).and_then(|o| o.as_equipped()).is_none() {
+                continue;
+            }
+            if self.misses_ticking(h) {
                 continue;
             }
             if self
