@@ -57,7 +57,8 @@ The next free PT numbers: stream A 317 (to 319), B 336 (to 339), C 341 (to
 ## Questions to the owner
 
 None of these is built or merged before the answer. "Yes" is recommended for
-all.
+all. The owner answered 5, 8, 9, 12, PT114 and D1732 on 2026-12-26 (decision
+O79).
 
 1. PT247: may the multiplayer server leave the same places of asteroid and
    mine fields empty that the players see as empty? Changes the decision of
@@ -69,24 +70,18 @@ all.
    six lines without a matching gate be removed?
 4. May the game ask first and then replace the player's own character when the
    same name is used again on a server?
-5. May these small differences stay for good: D1103, D1109, D1111, D1117,
-   D1220, D1283, D1405's rest, D1429, D1705's rest, D1724, D1726, D1729, and
-   the remainders of D1418, D1427, D1432 and D1435?
+5. Answered: the small differences stay for good (O79 (1)).
 6. D920: may the server keep ignoring a request to leave a base the player is
    not in? The original disconnects the player.
 7. May the multiplayer soak use these limits: server 160 MB and 0.1 MB a minute;
    flying client 640 MB and 0.5 MB; docking client 640 MB and 0.6 MB?
-8. D1404: may the game carry on and write a line to its log when an effect has
-   lost its ship, where the original crashes?
-9. May these lines of the story's data be corrected: PT320 (`universe.ini`),
-   PT321 (Mission 3), PT322 (Mission 6), PT258 (Mission 7), and one line of
-   Mission 2 that only repeats a voice line?
+8. Answered: the game carries on and logs it (D1404).
+9. Answered: the story's data is corrected (D997).
 10. May the load test use its five limits, and may the server skip outdated
     ship positions for a slow player and disconnect one who is more than 30
     seconds behind?
 11. PT315: may ten wrong names in the archetype and effect files be corrected?
-12. PT334: may enemy pilots speak first and then plan their attack, as in the
-    original? D852 was accepted by the owner, so this changes a decision.
+12. Answered: as in the original (PT334, being worked on).
 
 Older ones:
 
@@ -94,9 +89,6 @@ Older ones:
   library list.
 - P6.0: a fifth attempt to join a server with the original game? Without it
   G6.2 has no comparison with the C++.
-- PT114: small text with sharp edges as in the original?
-- D1732: may the light in the bar stay as it is, by Direct3D's documented
-  rule?
 - Two texts for the server list ("This server does not answer. It is asked
   again every few seconds." and "This server runs another version of the
   game.").
@@ -115,9 +107,6 @@ be written again.
 | A | P6.0's prepared fifth run (`p60-spike`, `c92e791a7`; the pushed branch has `34d044dd1`) | [reference-build.md](reference-build.md), P6.0's section |
 | A | PT315's ten names, a patch file | PT315, line by line |
 | B | PT334's trial `in-step-reports` (`9d772aaea`), the patch for D995, the probe test of PT247 | PT334, PT247, D995 |
-| D | The story's data, nine lines (`story-data`, `8f9d7e948`) | PT258, PT320 to PT322 |
-| D | The guard for an effect without its ship (`effect-guard`, `fb390e430`) | D1404 |
-| D | The screenshot test that tells accepted differences from open ones: a reported scene counts as accepted when its reason says "accepted by the owner on" and the date (`accepted-shots`, `7f9e87257`). Needed once the owner has accepted such rows (question 5) | here |
 | D | #1085 with a newer `main` merged in (`server-close`, `e938c9341`) | #1085 |
 
 ## Only the owner can do these

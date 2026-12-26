@@ -835,9 +835,10 @@ fn mission_scripts_on_outdir() {
         total_triggers += s.triggers.len();
         total_actions += actions;
     }
-    // Record 0008, "Mission scripts": 2,984 triggers and 14,203 action lines.
+    // Record 0008, "Mission scripts": 2,984 triggers and 14,203 action lines
+    // in the original; seven more correct its weak spots (D997).
     assert_eq!(total_triggers, 2984);
-    assert_eq!(total_actions, 14203);
+    assert_eq!(total_actions, 14203 + 7);
 }
 
 /// The objects of Mission_01a, field by field, against its file's lines.

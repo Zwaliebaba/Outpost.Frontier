@@ -151,7 +151,7 @@ its tests are `#[ignore]` and no workflow runs them. Run them
 
 with the command at the head of the file. All 14 mission files passed on
 2026-12-24, and all 154 saves written on the way loaded; one of them came up
-where nobody can play on (PT320). A hand answers by clicks and commands, puts
+where nobody can play on (PT320, fixed in the data on 2026-12-26). A hand answers by clicks and commands, puts
 the ship near the next place and removes enemies, and the ship cannot be shot
 down. So the tests show that no mission waits for what cannot come, not that
 a fight or a flight feels as in the original. They found what no comparison
