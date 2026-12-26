@@ -323,6 +323,9 @@ jobs:
         #          open: the jump and its tunnel (Gate G5.4, D1425)
         #   ws1    wide_screen.txt after FreeSave at e1's place in he01: a 1600x900 surface, whose
         #          edges the menu's column and the HUD's corner windows stand at (PT221)
+        #   fc1    flight_commands.txt after FreeSave in open space in dm04, with a thruster on the
+        #          ship, at the owner's options: the afterburner, the brake, the slides, the cruise
+        #          engine, the engine kill, the turning keys and the turret view (P7.0)
         #   dk1    planet_docking.txt after FreeSave 1500 m before the docking ring of Manhattan in
         #          he01: the player docks with the planet itself as the target (PT219)
         #   sp3, sp5, sp7, sp13   point_landing.txt, point_gate.txt, point_battle.txt and
@@ -335,6 +338,8 @@ jobs:
         #   mv1    mission_board.txt after BaseFreeSave: the first base's save with no story
         #          mission and the new player's ship, the bar's mission board's first offer
         #          accepted (D1211)
+        #   wb1    wide_base.txt after BaseFreeSave, at the owner's options: a 1600x900 surface in the
+        #          first base (its city, its bar with a talk, the ship dealer) and in the cockpit (P7.0)
         #   nb2    navbar_rooms.txt after BaseFreeSave with the player docked at he01_08: the
         #          trader's desk there is 1.1 m above the deck (PT226)
         #   ds1    dealer_states.txt after BaseFreeSave with 5000 credits and rank 5: the
@@ -444,7 +449,7 @@ jobs:
             '1' = 'w a m1 s1 s2 bp1 bp1o ng1 l1 r1 b1 v1 j1 nb1 e1 e2 h1 t1 mb1 f1 f2 fp1 n1 neb1 neb2 neb3 rg1 rg2 sun1 wp1 k1 c1 nb2'
             '2' = 'o1 la1 o1b o1c o1d'
             '3' = 'm01a m01b m02 m03 m04 m05 m06 m07 m08 m09 m10 m11 m12 m13 mp1 dk1'
-            '4' = 'wr1 sn1 sn2 ast1 dr1 neb4 jg1 ws1 sp3 sp5 sp7 sp13 mv1 bk1 ds1 lb1'
+            '4' = 'wr1 sn1 sn2 ast1 dr1 neb4 jg1 ws1 fc1 sp3 sp5 sp7 sp13 mv1 wb1 bk1 ds1 lb1'
           }
           $before = @{
             '1' = ''
@@ -818,7 +823,8 @@ jobs:
           # number, at the save point whose trigger has the id -Trigger (sp3 to sp13).
           # With -Dropper the countermeasure dropper is in weapon group 0, which the client switches
           # on as the player's ship appears (sn2).
-          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [string]$Rotate = '0,0,0', [switch]$Open, [switch]$Dropper, [string]$Mission = '', [int]$Number = 4, [long]$Trigger = 0) {
+          # With -Equip the ship has that item more, `archetype, hardpoint, health` (fc1).
+          function FreeSave([string]$Pos, [string]$Cargo, [string]$System = 'he01', [string]$Rotate = '0,0,0', [switch]$Open, [switch]$Dropper, [string]$Equip = '', [string]$Mission = '', [int]$Number = 4, [long]$Trigger = 0) {
             $acctDir = Get-ChildItem $user -Recurse -Filter 'Restart.fl' | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
             if (-not $acctDir -or -not (Test-Path "$env:RUNNER_TEMP\base_autosave.fl")) { Write-Host "FreeSave: no account folder or base save"; return }
             $ship = @()
@@ -829,6 +835,7 @@ jobs:
             }
             if ($Cargo) { $ship += "cargo = $Cargo" }
             if ($Dropper) { $ship += 'wg = 0, HpCM01' }
+            if ($Equip) { $ship += "equip = $Equip" }
             $drop = '^(MissionState|TriggerSave|MObjective|MsnShipSave|MsnWingSave|MsnSolarSave|MsnVibeInfo|NNObjective|Mission\w*Save|BStoryMissionDone|StoryInfo)$'
             $section = ''
             $lines = foreach ($l in Get-Content "$env:RUNNER_TEMP\base_autosave.fl") {
@@ -899,6 +906,15 @@ jobs:
           if (Want 'ws1') {
             FreeSave '-33267,0,-26300' 'commodity_water, 1' -Rotate '0,90,0'
             $result += RunOracle 'ws1' 'wide_screen.txt' 'none'
+          }
+          # The flight commands (flight_commands.txt, P7.0): FreeSave where sun1 starts, 31 km from
+          # dm04's sun with no zone that makes traffic within 4 km, and a thruster, which the new
+          # player's ship lacks.
+          if (Want 'fc1') {
+            FreeSave '4000,8000,30000' 'commodity_water, 1' 'dm04' -Equip 'ge_s_thruster_01, HpThruster01, 1'
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'fc1' 'flight_commands.txt' 'none'
+            $script:perfFile = $null
           }
           # A docking at a planet (planet_docking.txt, PT219): FreeSave 1500 m before the docking
           # ring of Manhattan's base.
@@ -976,6 +992,13 @@ jobs:
           }
           BaseFreeSave
           $result += RunOracle 'mv1' 'mission_board.txt' 'none'
+          # A base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0), from the same save.
+          if (Want 'wb1') {
+            BaseFreeSave
+            $script:perfFile = "$PWD\crates\game-app\tests\fixtures\owner_perf_options.ini"
+            $result += RunOracle 'wb1' 'wide_base.txt' 'none'
+            $script:perfFile = $null
+          }
           # bk1: the bar's characters clicked and their offers accepted, to reach a Know offer's
           # info box (bar_know.txt, D2014). A character's offer is drawn by weight among a
           # mission (its misn lines), a bribe (a bribe group under 0.6), a Know (its level's
@@ -1616,7 +1639,7 @@ jobs:
             'port-m12' = 72; 'port-m13' = 70; 'port-b1' = 54; 'port-k1' = 52; 'port-sn1' = 52; 'port-sn2' = 52
             'port-v1' = 49; 'port-lb1' = 90; 'port-j1' = 44; 'port-mv1' = 41; 'port-ds1' = 300; 'port-t1' = 35; 'port-f2' = 32
             'port-h1' = 31; 'port-nb1' = 27; 'port-nb2' = 27; 'port-wr1' = 27; 'port-e1' = 26; 'port-mb1' = 25; 'port-n1' = 25
-            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-ws1' = 45; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
+            'port-f1' = 24; 'port-ast1' = 24; 'port-fp1' = 26; 'port-neb1' = 24; 'port-neb2' = 24; 'port-neb3' = 24; 'port-neb4' = 24; 'port-rg1' = 24; 'port-rg2' = 24; 'port-sun1' = 24; 'port-wp1' = 34; 'port-dr1' = 28; 'port-jg1' = 60; 'port-ws1' = 45; 'port-fc1' = 110; 'port-wb1' = 120; 'port-dk1' = 45; 'port-sp3' = 28; 'port-sp5' = 65; 'port-sp7' = 60; 'port-sp13' = 55; 'port-m1' = 23; 'port-l1' = 21; 'port-c1' = 13 }
           if ($env:OUTPOST_PORT_RUNS) {
             $only = $env:OUTPOST_PORT_RUNS -split '\s+'
             $list = @($list | Where-Object { $only -contains ($_.Trim() -split '\s+')[0] })

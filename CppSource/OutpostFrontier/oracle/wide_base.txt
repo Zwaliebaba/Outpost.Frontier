@@ -1,0 +1,72 @@
+# Oracle script (P7.0): a base and the cockpit on a 1600x900 surface, as wide_screen.txt is for the
+# menu, space, the windows and the map (PT221). What depends on the surface's shape in a base: the
+# view of a room's camera, the places of its hotspots' labels, the bars above and below a scene, a
+# dealer's window over the room, and in space the cockpit's mesh around the first person's view.
+# The first base's city and bar, a talk with a character, the ship dealer, the launch and the
+# cockpit. `srand` before what chance decides: the bar's cast and the character's offer.
+# Run after mv1 (.github/workflows/client-oracle.yml, step "Run the oracle scripts") from a
+# BaseFreeSave (no story mission) at the owner's options, which turn the cockpit on. No save is
+# committed: it is made from the game data (AGENTS.md, decision O15).
+# Run: bin\OutpostFrontier.exe +oracle <repo>\CppSource\OutpostFrontier\oracle\wide_base.txt <out>
+# Format: CppSource/OutpostFrontier/Client/oracle_mode.cpp, design/reference-build.md section 8.
+
+display 1600 900
+
+waitscreen menu 1 900
+wait 90
+dump wide-menu
+
+click text:LOAD GAME
+waitscreen menu 18 300
+wait 60
+row CharSelDesc 0
+srand 1
+click LoadCharacter
+waitscreen client 3 900
+wait 300
+dump wide-city
+
+# The bar, and a character's talk: the scene with its bars, then the offer over it.
+srand 2
+clickat ButtonControl2
+wait 300
+dump wide-bar
+srand 3
+clickchar 2
+wait 150
+dump wide-talk
+wait 450
+dump wide-offer
+clickat OfferDialogCloseButton
+wait 90
+dump wide-offer-closed
+
+# The ship dealer.
+srand 4
+clickat ButtonControl5
+wait 330
+dump wide-ship-room
+clickat RoomControl3
+wait 180
+dump wide-ship-dealer
+command USER_CANCEL
+wait 120
+
+# The launch from the city, and the first person's view with the cockpit.
+srand 5
+clickat ButtonControl1
+wait 330
+dump wide-city-again
+srand 6
+clickat RoomControl2
+waitscreen client 2 1800
+wait 300
+dump wide-launched
+command USER_COCKPIT_CAMERA_MODE
+wait 60
+dump wide-cockpit
+command USER_COCKPIT_CAMERA_MODE
+wait 60
+dump wide-chase
+
+quit
