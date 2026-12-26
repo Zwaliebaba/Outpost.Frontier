@@ -1672,7 +1672,11 @@ impl<C: Clock> ClientCore<'_, C> {
                 *self.unported_kept.1.entry(name).or_default() += n;
             }
         }
-        self.session = None;
+        // `G_Server->Shutdown()`: the server's own shutdown, whose
+        // controllers' teardown draws from the shared `rand`.
+        if let Some(mut session) = self.session.take() {
+            session.shutdown();
+        }
     }
 
     /// `ConnectToServer` in single player: `StartServer` (the connection
@@ -6185,7 +6189,26 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
         };
         let interface = &mut self.interface;
         session::deliver_to_client(core.session.as_deref_mut(), skip, |s| {
-            link.deliver_all(Some(s.world()));
+            // `HandlePacket`'s handlers draw inside the delivery, before the
+            // server's frame, each before the next message's: the shots
+            // (`slot_34`), the deaths, the munitions and the fuses.
+            let single_player = s.single_player();
+            if let Some(app) = space.as_deref_mut() {
+                app.hud_views = hud_views(interface.ui(), app.closed_views);
+            }
+            link.deliver_each(Some(s.world()), |link, world| {
+                if let (Some(app), Some(world)) = (space.as_deref_mut(), world) {
+                    interface.with_fx(&mut |fx| {
+                        space_state::delivered(
+                            app,
+                            link,
+                            world,
+                            space_state::WeaponsFrame { options, fx },
+                            single_player,
+                        );
+                    });
+                }
+            });
             // `HUD_Maneuvers::OnResult` runs inside the delivery of its
             // `RequestReturned` (the player's ship's request callback): its
             // `SetManeuver` goes before the server's frame, as the
@@ -6208,11 +6231,8 @@ impl<I: Interface, C: Clock> FrameHost for ClientContext<'_, I, C> {
                     link.send(message);
                 }
             }
-            // `RpcClientPump`'s handlers draw inside the delivery, before
-            // the server's frame: the shots it queued (`slot_34`, D1421).
+            // What waited for a camera, and the doors the delivery moved.
             if let Some(app) = space.as_deref_mut() {
-                let single_player = s.single_player();
-                app.hud_views = hud_views(interface.ui(), app.closed_views);
                 interface.with_fx(&mut |fx| {
                     space_state::delivered(
                         app,

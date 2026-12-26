@@ -3959,7 +3959,21 @@ where
     /// every event the transport holds, in order, to the receiver
     /// (rpclocal's client-bound drain, `rpclocal.cpp:536-550`). A closed
     /// connection is `G_bServerDisconnected`.
-    pub fn deliver_all(&mut self, mut world: Option<&mut World>) {
+    pub fn deliver_all(&mut self, world: Option<&mut World>) {
+        self.deliver_each(world, |_, _| {});
+    }
+
+    /// [`Self::deliver_all`] with `handled` after each message: what the
+    /// message's handler does with more than the receiver, before the next
+    /// message's handler runs, as rpclocal's `HandlePacket` calls one
+    /// handler after the other (sp7 f432: the two `SendCommonFireWeapon`s'
+    /// fire sounds draw their pitch before the `SendServerDestroyObject`
+    /// that follows them makes its explosion).
+    pub fn deliver_each(
+        &mut self,
+        mut world: Option<&mut World>,
+        mut handled: impl FnMut(&mut Self, Option<&mut World>),
+    ) {
         while let Some(event) = self.transport.poll() {
             match event {
                 TransportEvent::Connected(connection) => self.server = Some(connection),
@@ -3978,6 +3992,7 @@ where
                     for message in std::mem::take(&mut self.receiver.outbox) {
                         let _ = self.send(message);
                     }
+                    handled(self, world.as_deref_mut());
                 }
             }
         }
