@@ -3695,7 +3695,7 @@ where
             collisions_suppressed: link.receiver.player.collisions_suppressed(dt),
         };
         let requests = crate::space_frame::update_objects(world, &link.receiver.objects, local, dt);
-        let mut reports = requests.messages;
+        let reports = requests.messages;
         link.receiver
             .player
             .nn_voice_requests
@@ -3746,6 +3746,7 @@ where
             world = session.world();
             paused = world.resume_physics(app.system);
         }
+        let mut hit_reports = Vec::new();
         crate::space_frame::end_simulation(
             world,
             &link.receiver.objects,
@@ -3753,7 +3754,7 @@ where
             local,
             dt,
             &mut hits,
-            &mut reports,
+            &mut hit_reports,
         );
         let physics_profile = tick_profile::scope(ClientTickSection::Physics);
         let hits_profile = tick_profile::scope(ClientTickSection::HitDispatch);
@@ -3774,11 +3775,11 @@ where
             };
             app.effects.detach_orphans(&host);
         }
-        frame_hits(app, link, world, &mut weapons, fields, &hits);
-        note_damage_flashes(app, link, &hits);
         for m in reports {
             link.send(m);
         }
+        frame_hits(app, link, world, &mut weapons, fields, &hits, hit_reports);
+        note_damage_flashes(app, link, &hits);
         hits_profile.stop();
         physics_profile.stop();
         let _profile = tick_profile::scope(ClientTickSection::WorldFx);
@@ -5372,7 +5373,9 @@ fn note_damage_flashes<T>(
 
 /// The effects of the collision pass's munition hits and collisions
 /// ([`crate::hit_effects::HitEffects::slot_1a4`] and `slot_1a0`) and the
-/// dynamic asteroids shot ([`rock_hit`]), in the pass's order.
+/// dynamic asteroids shot ([`rock_hit`]), in the pass's order, and the
+/// pass's `reports` for the local server: a rock's request goes out after
+/// the reports of the hits before it, as each `Slot194` sends its own.
 fn frame_hits<T>(
     app: &mut SpaceApp,
     link: &mut ClientLink<T>,
@@ -5380,18 +5383,26 @@ fn frame_hits<T>(
     weapons: &mut WeaponsFrame<'_>,
     fields: &mut crate::environment::entry::EntryFields,
     hits: &crate::space_frame::FrameHits,
+    reports: Vec<ToServer>,
 ) where
     T: Transport<Outgoing = ToServer, Incoming = ToClient>,
 {
     app.hit_effects
         .prune(&link.receiver.objects, &mut *weapons.fx);
-    if hits.order.is_empty() {
+    if hits.order.is_empty() && reports.is_empty() {
         return;
     }
+    let mut reports = reports.into_iter();
+    let mut sent = 0;
     let data = app.weapon_data.clone();
     for call in &hits.order {
         if let crate::space_frame::FrameHit::Rock(i) = *call {
-            rock_hit(app, link, world, weapons, fields, &hits.rocks[i]);
+            let rock = &hits.rocks[i];
+            for m in reports.by_ref().take(rock.reported - sent) {
+                link.send(m);
+            }
+            sent = rock.reported;
+            rock_hit(app, link, world, weapons, fields, rock);
             continue;
         }
         let player = link
@@ -5438,6 +5449,9 @@ fn frame_hits<T>(
                 }
             });
         }
+    }
+    for m in reports {
+        link.send(m);
     }
 }
 

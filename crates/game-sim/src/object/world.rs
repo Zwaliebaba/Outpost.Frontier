@@ -1487,6 +1487,10 @@ impl World {
     /// player's own from the server's destroy on, whose word reaches the
     /// client a frame later. In that frame the reference's ship still
     /// turns its guns, which its death then breaks off (PT307).
+    ///
+    /// No held object is another player's: only a single-player world holds
+    /// any ([`World::hold_for_client`]), and its one player is the local
+    /// one. A hosted game's server and a remote client's world hold none.
     #[must_use]
     pub fn client_updates(&self, h: ObjHandle) -> bool {
         self.held.values().any(|&held| held == h)

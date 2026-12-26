@@ -582,6 +582,7 @@ fn slot_194(
                     rock: own,
                     point: contact.point,
                     shooter: shot.owner_id,
+                    reported: out.len(),
                 });
             }
         }
@@ -643,6 +644,9 @@ pub struct RockHit {
     pub point: Vector,
     /// The projectile's owner (`CProjectile::OwnerId`).
     pub shooter: u32,
+    /// How many of the pass's reports the local server got before it: the
+    /// rock's own request (`IServer::MineAsteroid`) follows them.
+    pub reported: usize,
 }
 
 /// One of [`FrameHits`]' calls: an index into its list.

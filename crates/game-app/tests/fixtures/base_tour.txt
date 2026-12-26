@@ -4,6 +4,9 @@
 # The job docks run nb1's save at the base, without a story mission and with the new player's ship,
 # and runs the script (base_tour/) at the owner's options in the C++ client and in the port.
 # tests/base_tour.rs compares the pictures without the windows, which the other base runs judge.
+# The C++ client runs with Direct3D's software vertex pipeline here: the runner's display driver has a
+# spot light formula of its own, too bright inside the inner cone and black where the script's two
+# cones are equal, which showed in 44 of the first run's 138 pictures (51691476535; D1732).
 # <rooms> is the number of rooms the script enters. A verdict is `judged`, or `reported` until a run
 # is read, or for good because of what follows the colon.
 # The data builds 446 rooms from 139 room scripts (`set_script`), and before the tour the runs had
