@@ -837,6 +837,19 @@ impl WeaponsFx {
         }
     }
 
+    /// The launchers' and the player's ship's part of the space state's end
+    /// (`~FCliLauncherFx`, `~FClientShipGameobj`): their objects went, the
+    /// world may have the equipment still.
+    pub fn end(&mut self, effects: &mut SpaceEffects, fx: &mut dyn crate::fx_host::FxHost) {
+        for state in std::mem::take(&mut self.launchers).into_values() {
+            end_launcher_state(state, effects, fx);
+        }
+        for mut sparks in std::mem::take(&mut self.sparks).into_values() {
+            sparks.clear(effects, fx);
+        }
+        self.fire_failed.follow(None, fx);
+    }
+
     /// The server's reap handed an object over to the client (O64): its
     /// launchers keep their wrappers under its new handle, as its other
     /// equipment does ([`crate::equip_fx`]), and the player's ship its
