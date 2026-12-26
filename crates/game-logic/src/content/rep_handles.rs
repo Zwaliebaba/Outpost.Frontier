@@ -79,6 +79,16 @@ impl RepHandles {
         }
     }
 
+    /// How many named NPCs' handles are alive (`GNpcNameReputationCount`,
+    /// which the C++ only writes).
+    #[must_use]
+    pub fn named_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|e| e.kind == RepKind::Named)
+            .count()
+    }
+
     /// `GetReputation()`: the vibe, -1 for a handle that is gone.
     #[must_use]
     pub fn vibe(&self, handle: Option<RepHandle>) -> i32 {
