@@ -3650,6 +3650,21 @@ fn the_turn_sensitivity_option_reaches_the_ships_manager() {
     let ship = fighter(&mut world, system, Vector::new(15000.0, 3000.0, -25000.0));
     assert!(!world.set_turn_sensitivity(ship, 0.5), "no manager yet");
     assert!(world.ensure_behavior_manager(ship));
+    // A new manager's factor is the option's 0.25: the client oracle's run
+    // fc1 saves that value, so that the port's launch (D1442) leaves the
+    // ship at the factor the C++ client's ship keeps (PT340).
+    let default = world.behavior_manager(ship).unwrap().state.turn_sensitivity;
+    assert_eq!(default, 0.75);
+    assert!(world.set_turn_sensitivity(ship, 0.25));
+    assert_eq!(
+        world
+            .behavior_manager(ship)
+            .unwrap()
+            .state
+            .turn_sensitivity
+            .to_bits(),
+        default.to_bits()
+    );
     assert!(world.set_turn_sensitivity(ship, 0.5));
     assert_eq!(
         world.behavior_manager(ship).unwrap().state.turn_sensitivity,

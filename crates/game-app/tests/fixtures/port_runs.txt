@@ -268,11 +268,16 @@ port-neb4  environment_visit.txt  neb4  main-menu  main-menu  fade
 port-ws1   wide_screen.txt        ws1   wide-map-universe  wide-menu,wide-load-page,wide-space,wide-contacts,wide-panel-opening,wide-panel,wide-panel-closing,wide-panel-closed,wide-map,wide-map-zooming,wide-map-zoomed,wide-map-switching,wide-map-universe  fade
 # port-fc1 gives the flight commands no other run gives (flight_commands.txt, P7.0): the afterburner
 # to its energy's end, the brake, the slides, the turning keys, the cruise engine, the engine kill and
-# the turret view, in open space in dm04 at the owner's options. Judged to the main menu until its
-# first run is read; the rest is reported. Branches leave it out (OUTPOST_PORT_RUNS).
-port-fc1   flight_commands.txt    fc1   main-menu  main-menu  fade
+# the turret view, in open space in dm04 at the owner's options but for the Turn Sensitivity, 0.25
+# (D1442, PT340). Judged to its end since run 51921852345: the session, the client's calls, the
+# sounds, the fades and every tree equal, and the ship's 2320 shipview records equal in every value.
+# Branches leave it out (OUTPOST_PORT_RUNS).
+port-fc1   flight_commands.txt    fc1   chase  main-menu,space,afterburner,afterburner-empty,cruise-charging,cruise,drift,turret,turret-rolled,chase  iclient,audio,fade
 # port-wb1 is a base and the cockpit on a 1600x900 surface (wide_base.txt, P7.0), as port-ws1 is the
 # menu, space and the windows there: the first base's city and bar, a talk, the ship dealer, the
-# launch and the first person's view. Judged to its first dump until its first run is read; the rest
-# is reported. Branches leave it out (OUTPOST_PORT_RUNS).
-port-wb1   wide_base.txt          wb1   wide-menu  wide-menu  fade
+# launch and the first person's view. Judged to its end since its first run was read (51901408393:
+# session, the client's calls, the sounds and the fades equal), with the trees of the menu and of
+# space. The base's trees are left out: in each the walk toggle's offset is one ulp from the C++
+# client's (be7c0669 against be7c0668; the C++ client's main thread computes in 24 bits, D11), and
+# everything else in them is equal. Branches leave the run out (OUTPOST_PORT_RUNS).
+port-wb1   wide_base.txt          wb1   wide-chase  wide-menu,wide-launched,wide-cockpit,wide-chase  iclient,audio,fade
